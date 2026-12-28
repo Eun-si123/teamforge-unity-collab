@@ -42,6 +42,7 @@ namespace EunSung.TeamForge.Tests
                 yield return live.LeaveAndReopen();
                 Assert.That(GameObject.Find("Shelf"), Is.Not.Null);
                 GameObject.Find("Crate").name = "Crate of mine";
+                Undo.AddComponent<SpriteRenderer>(GameObject.Find("Crate of mine"));
                 GameObject.Find("Door").transform.localPosition = new Vector3(3f, 1f, 0f);
                 Undo.DestroyObjectImmediate(GameObject.Find("Box"));
                 var mine = new GameObject("Mine");
@@ -63,6 +64,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Mine"), "what I made to be shared");
                 yield return live.UntilSameAsServer(GameObject.Find("Lamp").scene);
                 Assert.That(teammate.Rows[crateId].name, Is.EqualTo("Crate of mine"));
+                Assert.That(teammate.Rows[crateId].componentEdits.Any(edit => edit.type.StartsWith("UnityEngine.SpriteRenderer,")), Is.True);
                 Assert.That(TeamForgeHierarchySyncService.RecoveryRenameRows().Any(row => row.sceneId == teammate.SceneId), Is.False, "Nothing is left to review.");
                 Assert.That(teammate.Rows[shelfId].name, Is.EqualTo("Tall shelf"));
                 Assert.That(PositionOf(teammate.Rows[doorId]), Is.EqualTo(new Vector3(3f, 1f, 0f)));
@@ -103,6 +105,41 @@ namespace EunSung.TeamForge.Tests
                 teammate.Deselect(groupId);
                 yield return Until(() => teammate.Rows.Count == 2, "what I made to be shared");
                 yield return live.UntilSameAsServer(GameObject.Find("Mine").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // Found by two Editors at work: every attempt to connect again was refused.
+        [UnityTest]
+        public IEnumerator RealServer_WhatWasDraggedToAnotherSceneStaysThereWhenATeammateDeletedItMeanwhile()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground")))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-dragged-and-deleted");
+                var home = GameObject.Find("Ground").scene;
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Shelf"), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, $"{live.Folder}/Cave.unity"), Is.True);
+                var rock = new GameObject("Rock");
+                SceneManager.MoveGameObjectToScene(rock, home);
+                new GameObject("Moss").transform.SetParent(rock.transform, false);
+                Undo.RegisterCreatedObjectUndo(rock, "Create");
+                yield return Until(() => SharedRow(GameObject.Find("Shelf")) != null && SharedRow(GameObject.Find("Rock/Moss")) != null && teammate.IsAnswered, "both Scenes to be shared");
+                var (caveId, rockId) = (SharedRow(GameObject.Find("Shelf")).SceneId, SharedRow(rock).ObjectId);
+                teammate.SceneId = SharedRow(rock).SceneId;
+
+                yield return live.Drop();
+                teammate.Delete(rockId);
+                yield return Until(() => teammate.IsAnswered && !teammate.Rows.ContainsKey(rockId), "the teammate's deletion");
+                Undo.MoveGameObjectToScene(rock, cave, "Move");
+                yield return live.Connect("ci-dragged-and-deleted");
+                yield return Until(() => teammate.Rows.Values.Count(row => row.sceneId == caveId && (row.name == "Rock" || row.name == "Moss")) == 2, "it to be shared where it is now");
+                Assert.That(rock != null && rock.scene == cave && rock.transform.Find("Moss") != null, Is.True);
+                yield return live.UntilSameAsServer(home);
+                yield return live.UntilSameAsServer(cave);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
