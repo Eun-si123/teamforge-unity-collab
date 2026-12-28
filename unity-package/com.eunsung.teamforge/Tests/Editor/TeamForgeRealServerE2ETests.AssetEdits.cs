@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -658,7 +659,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
+        [Category("Trial")] public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
         {
             TeamForgeAssetEditProbe tuning = null;
             var cleanup = new List<string>();
@@ -718,8 +719,9 @@ namespace EunSung.TeamForge.Tests
                     finally { TeamForgeConnectionService.AssetMessageReceived -= Observe; }
 
                     // Reuse the test Editor with a clean baseline and a different participant identity.
-                    // A distinct loopback proxy to the same Coordinator exercises the normal session-cache reset.
                     yield return live.LeaveAndReopen();
+                    // Nothing is known of the Session there. By its address alone it is the same one where the Host keeps Sessions.
+                    typeof(TeamForgeAssetEditService).GetField("_session", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, string.Empty);
                     // Reset the serialized settings to the same bytes a clean Project would have.
                     EditorUtility.ClearDirty(tuning);
                     File.WriteAllText(tuningPath, baselineSettings);

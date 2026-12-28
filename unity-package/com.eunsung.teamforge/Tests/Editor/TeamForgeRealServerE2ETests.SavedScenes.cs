@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -149,7 +150,7 @@ namespace EunSung.TeamForge.Tests
         // Found by two Editors at work, with the same refusals. The file is from before the
         // Rock was made, so nothing there says that it was in that Scene.
         [UnityTest]
-        public IEnumerator RealServer_WhatWasDraggedOutOfASceneThatIsOpenedAgainStaysWhereItIs([Values] bool isShape)
+        [Category("Trial")] public IEnumerator RealServer_WhatWasDraggedOutOfASceneThatIsOpenedAgainStaysWhereItIs([Values] bool isShape, [Values] bool isNoticedBefore)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {
@@ -172,6 +173,8 @@ namespace EunSung.TeamForge.Tests
 
                 yield return live.Drop();
                 Undo.MoveGameObjectToScene(rock, home, "Move");
+                if (isNoticedBefore)
+                    typeof(TeamForgeHierarchySyncService).GetMethod("FollowObjectsDraggedOffline", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
                 EditorSceneManager.CloseScene(cave, true);
                 cave = EditorSceneManager.OpenScene($"{live.Folder}/Cave.unity", OpenSceneMode.Additive);
                 yield return live.Connect("ci-dragged-and-opened");

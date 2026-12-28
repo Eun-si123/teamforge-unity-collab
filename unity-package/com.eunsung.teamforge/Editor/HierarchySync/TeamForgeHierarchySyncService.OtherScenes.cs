@@ -24,7 +24,8 @@ namespace EunSung.TeamForge
             {
                 var target = Held.InOtherScene[key];
                 var parts = SplitKey(key);
-                if (target == null || !Authoritative.TryPeekByKey(key, out _))
+                // Without a connection, the rows are only of what the Scene's file has when it was opened again.
+                if (target == null || (_receivedSnapshot && !Authoritative.TryPeekByKey(key, out _)))
                 {
                     Held.InOtherScene.Remove(key);
                     continue;
