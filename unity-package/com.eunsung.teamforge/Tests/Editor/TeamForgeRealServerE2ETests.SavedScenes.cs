@@ -146,6 +146,47 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Found by two Editors at work, with the same refusals. The file is from before the
+        // Rock was made, so nothing there says that it was in that Scene.
+        [UnityTest]
+        public IEnumerator RealServer_WhatWasDraggedOutOfASceneThatIsOpenedAgainStaysWhereItIs([Values] bool isShape)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-dragged-and-opened");
+                var home = GameObject.Find("Ground").scene;
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Shelf"), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, $"{live.Folder}/Cave.unity"), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Shelf")) != null, "the other Scene to be shared");
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                var rock = isShape ? GameObject.CreatePrimitive(PrimitiveType.Cube) : new GameObject("Rock");
+                rock.name = "Rock";
+                SceneManager.MoveGameObjectToScene(rock, cave);
+                Undo.RegisterCreatedObjectUndo(rock, "Create");
+                yield return Until(() => SharedRow(rock) != null && teammate.IsAnswered, "the Rock to be shared");
+                var (caveId, homeId) = (SharedRow(rock).SceneId, SharedRow(GameObject.Find("Ground")).SceneId);
+
+                yield return live.Drop();
+                Undo.MoveGameObjectToScene(rock, home, "Move");
+                EditorSceneManager.CloseScene(cave, true);
+                cave = EditorSceneManager.OpenScene($"{live.Folder}/Cave.unity", OpenSceneMode.Additive);
+                yield return live.Connect("ci-dragged-and-opened");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && teammate.Rows.Values.Any(row => row.sceneId == homeId && row.name == "Rock"), "it to be shared where it is now");
+                yield return live.UntilSameAsServer(home);
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(rock != null && rock.scene == home, Is.True);
+                // A shared shape is only deleted from TeamForge's own menu.
+                if (!isShape) Assert.That(teammate.Rows.Values.Any(row => row.sceneId == caveId && row.name == "Rock"), Is.False);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset($"{live.Folder}/Cave.unity");
+            }
+        }
+
         // As in a duplicated Scene. Unity gives one of the two another number when the Scene is saved,
         // and that is the one that was there before.
         [UnityTest]

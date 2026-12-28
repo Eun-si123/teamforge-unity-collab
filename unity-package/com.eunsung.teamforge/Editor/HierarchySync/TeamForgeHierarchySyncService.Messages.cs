@@ -147,6 +147,7 @@ namespace EunSung.TeamForge
                 TeamForgeTransformSyncService.HoldOwnedPlaySnapshotPose(protectedPlayRow, snapshot.serverRevision);
             Dictionary<string, GameObject> gone = null;
             var rows = !firstSnapshot ? WithoutHeldChanges(states, out gone) : LastShared.Plan != null ? LastShared.Plan.RowsFor(states) : states;
+            if (firstSnapshot) RenewInOtherScenes(rows);
             if (!ApplyAuthoritativeSnapshot(rows, deleted, firstSnapshot, out var applyError))
             {
                 RejectSnapshot(applyError);
