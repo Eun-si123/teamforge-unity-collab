@@ -42,13 +42,24 @@ jobs:
           fi
 
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            git diff --name-only "$PR_BASE" "$PR_HEAD" > changed-files.txt
+            scope_base="$PR_BASE"
+            # GitHub checks out the proposed merge. Compare that exact tree
+            # with its verified base, not two divergent branch tips.
+            if [[ "$(git rev-parse HEAD^1 2>/dev/null || true)" != "$PR_BASE" ||
+                  "$(git rev-parse HEAD^2 2>/dev/null || true)" != "$PR_HEAD" ]]; then
+              echo "::warning::Unexpected PR merge parents; run full validation."
+              echo "heavy=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git diff --no-renames --name-only "$PR_BASE" HEAD > changed-files.txt
           elif [[ -n "$PUSH_BEFORE" && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
-            if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null &&
+            if [[ "$(git rev-parse HEAD)" == "$PUSH_SHA" ]] &&
+               git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null &&
                git merge-base --is-ancestor "$PUSH_BEFORE" "$PUSH_SHA"; then
-              git diff --name-only "$PUSH_BEFORE" "$PUSH_SHA" > changed-files.txt
+              scope_base="$PUSH_BEFORE"
+              git diff --no-renames --name-only "$PUSH_BEFORE" "$PUSH_SHA" > changed-files.txt
             else
-              echo "::warning::Push before commit is missing or not an ancestor; run full validation."
+              echo "::warning::Push checkout or ancestor is unavailable; run full validation."
               echo "heavy=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -58,15 +69,31 @@ jobs:
           fi
 
           heavy=false
+          standards_lock=false
           if [[ ! -s changed-files.txt ]]; then
             heavy=true
           else
             while IFS= read -r file; do
               case "$file" in
                 *.md) ;;
+                .agents/standards-lock.json) standards_lock=true ;;
                 *) heavy=true; break ;;
               esac
             done < changed-files.txt
+          fi
+
+          # The lock describes agent guidance, not runtime input. Only a
+          # verified metadata-only refresh follows the existing docs-only
+          # path. Any checker/config/source change still runs all product CI.
+          if [[ "$heavy" == false && "$standards_lock" == true ]]; then
+            if checker="$(mktemp "$RUNNER_TEMP/standards-check.XXXXXX.py")" &&
+               git show "$scope_base:.agents/check_standards.py" > "$checker" &&
+               python3 "$checker" .; then
+              echo "Managed guidance integrity verified with base checker; product source unchanged."
+            else
+              echo "::warning::Unable to verify managed guidance; run full product validation."
+              heavy=true
+            fi
           fi
 
           echo "Changed files:"
