@@ -483,7 +483,7 @@ namespace EunSung.TeamForge
             var activeAvailable = TeamForgeConnectionService.HierarchyActiveStateAvailable;
             var definedTags = TeamForgeConnectionService.HierarchyObjectSettingsAvailable
                 ? TeamForgeHierarchyState.DefinedTags() : null;
-            bool Differs(TeamForgeHierarchyState state, GameObject target) =>
+            bool Differs(TeamForgeHierarchyState state, GameObject target) => state.Name != NameOf(target) ||
                 (activeAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf) &&
                     target.activeSelf != activeSelf && !TeamForgeAnimationPreview.DrivesActive(target)) ||
                 (definedTags != null && state.ObjectSettingsDiffer(target, definedTags)) ||
