@@ -397,7 +397,7 @@ namespace EunSung.TeamForge
                 if (lastSessionId.Length != 0)
                 {
                     var choice = EditorUtility.DisplayDialogComplex("Continue the last Session?",
-                        ContinueSessionText(plan.review), "Continue Session", "Cancel", "Start New Session");
+                        ContinueSessionText(plan.review, TeamForgeAssetEditService.Knows(exportedSettings.projectId, lastSessionId)), "Continue Session", "Cancel", "Start New Session");
                     approved = choice != 1;
                     if (choice == 0) continuedSessionId = lastSessionId;
                 }
@@ -1743,12 +1743,15 @@ namespace EunSung.TeamForge
             }
         }
 
-        internal static string ContinueSessionText(Review review) =>
+        internal static string ContinueSessionText(Review review, bool knowsLastSession) =>
             (review.reuseExistingBaseline ? "The saved files are the ones that the last Session started from.\n\n"
                 : $"Since the last Session started, {review.added} files were added, {review.changed} changed and {review.deleted} deleted.\n\n") +
             "Continue Session: it goes on where it ended. Edits that were shared but not saved in their Scenes come back, " +
             "and teammates who are still in it rejoin by themselves. " +
-            (review.reuseExistingBaseline ? "\n\n" : "What you saved without a connection is shared with them.\n\n") +
+            (review.reuseExistingBaseline ? "\n\n"
+                : knowsLastSession ? "What you saved without a connection is shared with them, unless it is a kind of file that is only shared with a new Session.\n\n"
+                : "Unity was not closed normally after the last Session, or you joined another one since. So files that you changed after it are not sent. " +
+                  "If there are any, start a new Session.\n\n") +
             "Start New Session: it starts from the saved files alone. Those edits stay in the last Session on this PC, " +
             "and everyone needs a new invitation." + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
 

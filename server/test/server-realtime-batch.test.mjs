@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
 import { WebSocket } from "ws";
+import { DEFAULTS } from "../src/config.mjs";
+import { createSessionAuthority, makeSessionKey } from "../src/session-authority.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 import { LEGACY_SERVER_CONNECTION_DEFAULTS } from "../src/policy-profile.mjs";
 import {
@@ -305,6 +307,29 @@ test("one frame makes all the objects of a paste, each shared and answered as if
     editor.socket.close();
     teammate.socket.close();
   });
+});
+
+test("what was put in a part of a Prefab instance can be sent again with the instance (#1143)", () => {
+  const authority = createSessionAuthority({ ...DEFAULTS });
+  const join = (connectionId, userId) => {
+    const connection = { connectionId, userId, userName: userId, userColor: "#336699", projectId: "project", sessionId: "session",
+      sessionKey: makeSessionKey("project", "session"), supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true,
+      supportsPrefabInstanceCreate: true, supportsPrefabSourceOrder: true };
+    authority.dispatch({ type: "register_presence", connection, requestId: "hello", nowUnixMs: 1000 });
+    return connection;
+  };
+  const [editor, teammate] = [join("a", "editor-a"), join("b", "editor-b")];
+  const shelf = "GlobalObjectId_V1-2-0123456789abcdef0123456789abcdef-1-0";
+  authority.dispatch({ type: "hierarchy_seed", connection: editor, nowUnixMs: 2000, message: { requestId: "seed", userId: "editor-a", sceneId, baseRevision: 0,
+    objects: [{ objectId: shelf, name: "Shelf", parentObjectId: "", siblingIndex: 0, ...pose }] } });
+  authority.dispatch({ type: "lock_request", connection: teammate, nowUnixMs: 2500,
+    message: { type: "lock_request", requestId: "lock", userId: "editor-b", sceneId, objectId: shelf } });
+  const sent = { revisions: new Set(), refused: new Map() };
+  const base = authority.sessions.get(editor.sessionKey).revision;
+  const answerOf = message => authority.dispatch({ type: "hierarchy_operation", connection: editor, batch: sent, nowUnixMs: 3000, message }).effects.at(-1).message;
+  assert.equal(answerOf(create(1, base, shelf, 0, { prefabAssetGuid: "0123456789abcdef0123456789abcdef",
+    prefabParts: [{ objectId: madeId(2), name: "Body", parentObjectId: madeId(1), siblingIndex: 0, ...pose }] })).reason, "parent_locked_by_other_user");
+  assert.equal(answerOf(create(3, base, madeId(2))).reason, "stale_revision");
 });
 
 test("batched items still count toward the message rate", async () => {

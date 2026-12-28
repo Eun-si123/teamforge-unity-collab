@@ -31,7 +31,16 @@ namespace EunSung.TeamForge
             private static double _at;
             private static double _took;
 
-            internal static bool IsRecent => GoesOn && EditorApplication.timeSinceStartup - _at < GoodForSeconds;
+            // A script can destroy one that it found. Unity tells of that later.
+            internal static bool IsRecent
+            {
+                get
+                {
+                    if (!GoesOn || EditorApplication.timeSinceStartup - _at >= GoodForSeconds) return false;
+                    foreach (var target in Objects.Values) if (target == null) return false;
+                    return true;
+                }
+            }
 
             internal static bool Take()
             {

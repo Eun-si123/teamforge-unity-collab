@@ -1256,9 +1256,10 @@ export class SessionAuthority {
     const objectId = message.objectId.trim();
     const objectKey = objectKeyForHierarchy(sceneId, objectId);
     const existing = session.hierarchyObjects.get(objectKey) ?? null;
+    const createdIds = [objectId, ...(message.prefabParts ?? []).map(part => part.objectId)];
     const conflict = (code, reason, authoritative = existing) => {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(session, message, code, reason, authoritative, timestamp)));
-      if (message.kind === "create_object") batch?.refused.set(objectId, session.revision);
+      if (message.kind === "create_object") for (const id of createdIds) batch?.refused.set(id, session.revision);
       return { effects };
     };
     // Nobody has the object that this one was made in, and its sender does not know that yet.
@@ -1345,7 +1346,7 @@ export class SessionAuthority {
       session.revision = prepared.serverRevision;
       noteHierarchyStructureChange(session, message.kind, sceneId, prepared);
       batch?.revisions.add(prepared.serverRevision);
-      batch?.refused.delete(objectId);
+      for (const id of createdIds) batch?.refused.delete(id);
       const released = [];
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);

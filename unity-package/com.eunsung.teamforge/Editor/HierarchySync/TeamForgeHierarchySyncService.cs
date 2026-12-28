@@ -45,6 +45,8 @@ namespace EunSung.TeamForge
         // Those with an edit in the Inspector since the last comparison, and whether to compare all others too.
         private static readonly HashSet<GameObject> EditedObjects = new HashSet<GameObject>();
         private static bool _comparesAllObjects;
+        // Only the edited objects were compared since the last time.
+        private static bool _owesFullComparison;
         private const double SecondsBetweenFullComparisons = 5.0;
         private static double _nextFullComparisonAt;
         private static bool _colliderSceneReady = true;
@@ -443,7 +445,7 @@ namespace EunSung.TeamForge
             }
             if (PlayEdits.Count != 0 || !ReconcileReopenedScenes()) return;
             TickExpectedValues();
-            if (_comparesAllObjects || EditedObjects.Count != 0)
+            if (_comparesAllObjects || EditedObjects.Count != 0 || (_owesFullComparison && EditorApplication.timeSinceStartup >= _nextFullComparisonAt))
             {
                 if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
                 _comparesAllObjects = false;
@@ -492,6 +494,7 @@ namespace EunSung.TeamForge
             // can change others without telling, which is noticed now and then.
             var now = EditorApplication.timeSinceStartup;
             if (now >= _nextFullComparisonAt) _comparesAllObjects = true;
+            _owesFullComparison = !_comparesAllObjects;
             if (_comparesAllObjects) _nextFullComparisonAt = now + SecondsBetweenFullComparisons;
             else
             {
