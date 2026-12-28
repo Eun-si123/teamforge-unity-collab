@@ -262,6 +262,53 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The Session has the instance, and the file does not say so.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsTakenOutOfAPrefabThatWasSharedAsItsSceneClosedIsDeletedForEveryone()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-taken-out");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var tower = new GameObject("Tower");
+                foreach (var name in new[] { "Base", "Top" }) new GameObject(name).transform.SetParent(tower.transform, false);
+                new GameObject("Flag").transform.SetParent(tower.transform.Find("Top"), false);
+                var asset = PrefabUtility.SaveAsPrefabAsset(tower, $"{live.Folder}/{Guid.NewGuid():N}.prefab");
+                UnityEngine.Object.DestroyImmediate(tower);
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Jar"), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Jar")) != null && teammate.IsAnswered, "the second Scene to be shared");
+                var record = $"Library/TeamForge/saved-scenes/{SharedRow(GameObject.Find("Jar")).SceneId}.json";
+                teammate.SceneId = SharedRow(GameObject.Find("Jar")).SceneId;
+
+                var placed = (GameObject)PrefabUtility.InstantiatePrefab(asset, cave);
+                Undo.RegisterCreatedObjectUndo(placed, "Place");
+                TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(placed);
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                var asItWasSaved = File.ReadAllText(record);
+                yield return Until(() => teammate.Rows.Values.Count(row => row.sceneId == teammate.SceneId) == 5 && teammate.IsAnswered, "the instance to be shared");
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                yield return live.Drop();
+                EditorSceneManager.CloseScene(cave, true);
+                File.WriteAllText(record, asItWasSaved);
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                Undo.DestroyObjectImmediate(cave.GetRootGameObjects().First(root => root.name == "Tower").transform.Find("Top").gameObject);
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+
+                yield return live.Connect("ci-taken-out");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && teammate.Rows.Values.Count(row => row.sceneId == teammate.SceneId) == 3 && teammate.IsAnswered,
+                    "it to be gone for everyone");
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
         // Neither the new Component nor those of the new object are sent yet when the Scene closes.
         [UnityTest]
         public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()
