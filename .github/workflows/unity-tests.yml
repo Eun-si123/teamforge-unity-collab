@@ -90,10 +90,10 @@ jobs:
     # Also when that job was skipped or could not tell.
     if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-latest
-    # Cold startup/import took over 23 minutes in the experimental lane,
-    # and the LTS lane also approached 30 minutes. Reserve time for unchanged
-    # evidence gates and artifact upload after the Editor has finished.
-    timeout-minutes: 40
+    # The 6.3.28 LTS full run timed out at 40 minutes while still importing
+    # disposable test scenes (run 52282377385). Keep a bounded margin for
+    # the complete unchanged tests and evidence gates, not a test filter.
+    timeout-minutes: 60
     # Every run in this repository uses the same few Unity license seats, so
     # those of all branches take turns. Nothing that waits is canceled.
     concurrency:
