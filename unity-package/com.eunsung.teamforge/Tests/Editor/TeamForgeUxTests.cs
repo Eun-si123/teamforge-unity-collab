@@ -950,7 +950,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void DoctorSummaryForStaleProjectDoesNotClaimReadiness()
+        public void DoctorSummaryForStaleProjectDoesNotClaimReadiness()
         {
             var result = TeamForgeDoctor.CaptureProjectBootstrap(TeamForgeProjectBootstrapState.SyncRequired,
                 TeamForgeConnectionState.Connected, true, syncReason: "baseline_outdated");

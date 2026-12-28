@@ -91,7 +91,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APasteWhoseAnswersWereLostIsNotSharedTwice()
+        public IEnumerator RealServer_APasteWhoseAnswersWereLostIsNotSharedTwice()
         {
             GameObject hut = null;
             using (var live = new SavedSceneSession(() =>

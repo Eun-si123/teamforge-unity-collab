@@ -72,7 +72,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void LookingForManyAtOnceFindsWhatIsThereAndWhatAnUndoBringsBack()
+        public void LookingForManyAtOnceFindsWhatIsThereAndWhatAnUndoBringsBack()
         {
             EnsureTemporaryFolder();
             var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";

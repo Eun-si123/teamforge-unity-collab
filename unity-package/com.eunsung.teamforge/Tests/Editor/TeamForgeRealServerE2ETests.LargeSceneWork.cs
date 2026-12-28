@@ -53,6 +53,14 @@ namespace EunSung.TeamForge.Tests
                 var room = new GameObject("Room");
                 for (var index = 1; index < made; index++) new GameObject("Chair " + index, typeof(MeshRenderer)).transform.SetParent(room.transform);
                 Undo.RegisterCreatedObjectUndo(room, "Paste");
+                var pasted = room.GetComponentsInChildren<Transform>().Select(one => one.gameObject).ToArray();
+                var pastedIds = new List<string>();
+                Clock(" of it, their file ids", () => { foreach (var one in pasted) if (TeamForgeObjectIdentity.TryGetFileObjectId(one, out var id)) pastedIds.Add(id); });
+                Clock(" of it, their file ids again", () => { foreach (var one in pasted) TeamForgeObjectIdentity.TryGetFileObjectId(one, out _); });
+                Clock(" of it, looking for " + pastedIds.Count + " together", () => TeamForgeObjectIdentity.LookForAll(pastedIds, true).Dispose());
+                Clock(" of it, looking for 20 one by one", () => { foreach (var id in pastedIds.Take(20)) TeamForgeObjectIdentity.TryResolveGameObject(id, out _); });
+                Clock(" of it, one look", () => Call("TryCaptureAllLoadedScenes", false, null, null, null));
+                Clock(" of it, one more look", () => Call("TryCaptureAllLoadedScenes", false, null, null, null));
                 watch.Restart();
                 yield return Longest("Sharing " + made + " pasted objects", () => teammate.Rows.Count == existing + made && IsSettled, 240);
                 yield return Settle();
@@ -117,8 +125,16 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.IsAnswered && GameObject.Find("Their room") != null, "their room");
                 var theirRoom = SharedRow(GameObject.Find("Their room")).ObjectId;
                 yield return Settle();
-                foreach (var index in Enumerable.Range(0, made)) teammate.Create("Their chair " + index, theirRoom, (message, _) => message.siblingIndex = index);
-                yield return Longest("A teammate makes " + made, () => GameObject.Find("Their room").transform.childCount == made && IsSettled, 60);
+                var sent = 0;
+                yield return Longest("A teammate makes " + made, () =>
+                {
+                    for (var end = teammate.IsAnswered ? Math.Min(made, sent + 32) : sent; sent < end; sent++)
+                    {
+                        var index = sent;
+                        teammate.Create("Their chair " + index, theirRoom, (message, _) => message.siblingIndex = index);
+                    }
+                    return GameObject.Find("Their room").transform.childCount == made && IsSettled;
+                }, 60);
                 yield return Settle();
                 var roots = EditorSceneManager.GetActiveScene().rootCount;
                 foreach (var index in Enumerable.Range(0, 20)) teammate.Create("Their root " + index, string.Empty, (message, _) => message.siblingIndex = roots + index);

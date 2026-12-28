@@ -247,7 +247,7 @@ jobs:
       - name: Add URP and HDRP to the test project
         # Both packages more than double the time of every other test: 3,900
         # more files to import and slower script reloads. One Editor has them.
-        if: matrix.editor == '6000.3.28f1'
+        if: matrix.editor == 'none'
         run: node scripts/add-render-pipelines.mjs
 
       - name: Initialize owned clone Editor probe
