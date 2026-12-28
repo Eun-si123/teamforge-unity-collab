@@ -55,6 +55,7 @@ namespace EunSung.TeamForge
             // told first. Otherwise this goes on as if connected, and gives new
             // objects another identity that the next snapshot does not know.
             RuntimeHelpers.RunClassConstructor(typeof(TeamForgeAuthorityView).TypeHandle);
+            TeamForgeSavedIdentityOwners.Initialize();
             TeamForgeConnectionService.Changed += OnConnectionChanged;
             TeamForgeConnectionService.HierarchyMessageReceived += OnHierarchyMessageReceived;
             TeamForgeConnectionService.ProtocolErrorReceived += OnProtocolErrorReceived;
@@ -64,6 +65,7 @@ namespace EunSung.TeamForge
             EditorApplication.playModeStateChanged += ResumeSeedScanInEditMode;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneClosing += RememberCleanInspectorFlags;
+            EditorSceneManager.sceneClosing += (scene, _) => NoteSentWork(scene);
             EditorSceneManager.sceneClosed += OnSceneClosed;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             Undo.undoRedoPerformed += OnUndoRedo;
@@ -197,6 +199,9 @@ namespace EunSung.TeamForge
             }
 
             PrepareRenameConnection(connected);
+            if (!connected)
+                for (var index = 0; index < SceneManager.sceneCount; index++) NoteSentWork(SceneManager.GetSceneAt(index));
+            SavedToNote.Clear();
             ClosedInspectorFlags.Clear();
             _wasConnected = connected;
             if (connected) Held.StartConnection();
@@ -355,6 +360,7 @@ namespace EunSung.TeamForge
             TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             PreserveSavedRenames(scene);
             KeepSavedScene(scene);
+            if (_receivedSnapshot && TryGetSceneId(scene, out var savedId)) SavedToNote.Add(savedId);
             // Unity can publish final saved file IDs after the save callback.
             EditorApplication.delayCall += () =>
             {
@@ -409,6 +415,7 @@ namespace EunSung.TeamForge
             if ((!_scanScheduled && !LastLook.GoesOn) || EditorApplication.timeSinceStartup < LastLook.NextAt)
             {
                 TickComponentEdits();
+                TickSavedScenes();
                 return;
             }
 

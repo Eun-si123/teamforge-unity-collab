@@ -150,7 +150,7 @@ namespace EunSung.TeamForge.Tests
         // and that is the one that was there before.
         [UnityTest]
         public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
-            [Values] bool isConnected, [Values] bool isSaved, [Values] bool isPrefab)
+            [Values("connected", "disconnected", "opened without a connection")] string when, [Values] bool isSaved, [Values] bool isPrefab)
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -173,7 +173,17 @@ namespace EunSung.TeamForge.Tests
                 var crate = home.GetRootGameObjects().First(root => root.name == "Crate");
                 teammate.SceneId = SharedRow(crate).SceneId;
 
+                var isConnected = when == "connected";
                 if (!isConnected) yield return live.Drop();
+                if (when == "opened without a connection")
+                {
+                    Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                    Assert.That(EditorSceneManager.SaveScene(home), Is.True);
+                    home = EditorSceneManager.OpenScene(home.path, OpenSceneMode.Single);
+                    cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                    crate = home.GetRootGameObjects().First(root => root.name == "Crate");
+                    moved = cave.GetRootGameObjects().First(root => root.name == "Crate of the copy");
+                }
                 Undo.MoveGameObjectToScene(moved, home, "Move");
                 crate.transform.localPosition = new Vector3(4f, 0f, 0f);
                 if (isConnected) yield return Until(() => teammate.Rows.Values.Count(row => row.sceneId == teammate.SceneId) == 6, "what was dragged to be shared");
@@ -202,6 +212,53 @@ namespace EunSung.TeamForge.Tests
                     Is.EquivalentTo(new[] { "Shelf0", "Leaf0", "Crate7", "Leaf0", "Crate of the copy9", "Leaf0" }));
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
+        // The file says that this was changed while disconnected. It was shared since.
+        [UnityTest]
+        public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-shared-once");
+                var jar = GameObject.Find("Jar");
+                var path = jar.scene.path;
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(jar) != null && teammate.Rows.Count == 1, "the Session");
+                var id = SharedRow(jar).ObjectId;
+                teammate.SceneId = SharedRow(jar).SceneId;
+                string Flipped(string axis) => teammate.Rows[id].componentEdits?.SelectMany(edit => edit.values).FirstOrDefault(value => value.path == "m_Flip" + axis)?.value;
+                Selection.activeGameObject = jar;
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                yield return live.Drop();
+                Undo.RecordObject(jar.GetComponent<SpriteRenderer>(), "Flip");
+                jar.GetComponent<SpriteRenderer>().flipX = true;
+                Undo.RecordObject(jar.transform, "Move");
+                jar.transform.localPosition = new Vector3(2f, 0f, 0f);
+                Undo.FlushUndoRecordObjects();
+                Assert.That(EditorSceneManager.SaveScene(jar.scene), Is.True);
+                yield return live.Connect("ci-shared-once");
+                Selection.activeGameObject = null;
+                yield return Until(() => Flipped("X") == "1" && teammate.Rows[id].localPosition.x == 2f && teammate.IsAnswered, "both changes to be shared");
+                // Else what the teammate does marks the Scene as changed before its file is known to be shared.
+                for (var end = EditorApplication.timeSinceStartup + (isDirty ? 0 : 2); EditorApplication.timeSinceStartup < end;) yield return null;
+                teammate.SetText(id, typeof(SpriteRenderer), "m_FlipX", "0", TeamForgeComponentEdits.Boolean);
+                yield return Until(() => !jar.GetComponent<SpriteRenderer>().flipX && teammate.IsAnswered, "the teammate's change");
+
+                for (var time = 0; time < 2; time++)
+                {
+                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                    EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                    yield return Until(() => GameObject.Find("Jar") is { } back && SharedRow(back) != null && !back.GetComponent<SpriteRenderer>().flipX, "the Scene as everyone has it");
+                    for (var end = EditorApplication.timeSinceStartup + 1; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(Flipped("X"), Is.EqualTo("0"));
+                    Assert.That(GameObject.Find("Jar").GetComponent<SpriteRenderer>().flipX, Is.False);
+                }
+                yield return live.UntilSameAsServer(GameObject.Find("Jar").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
             }
         }
 

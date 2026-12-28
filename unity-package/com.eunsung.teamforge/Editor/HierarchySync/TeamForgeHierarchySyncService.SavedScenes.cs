@@ -67,10 +67,15 @@ namespace EunSung.TeamForge
         {
             // With changes it is a copy that was saved, or something changed right after.
             if (IsPlayScene || scene.isDirty || !TryGetSceneId(scene, out var sceneId)) return;
+            WriteSavedScene(sceneId, scene, () => CaptureSavedScene(sceneId, scene));
+        }
+
+        private static void WriteSavedScene(string sceneId, Scene scene, Func<SavedScene> capture)
+        {
             var path = SavedScenePath(sceneId);
             try
             {
-                if (CaptureSavedScene(sceneId, scene) is { } saved)
+                if (capture() is { } saved)
                 {
                     Directory.CreateDirectory(SavedScenesFolder);
                     File.WriteAllText(path, JsonUtility.ToJson(saved));
@@ -81,6 +86,43 @@ namespace EunSung.TeamForge
             {
                 TeamForgeDiagnostics.Warning($"What was shared of '{scene.name}' could not be written down: {exception.Message}");
             }
+        }
+
+        private static readonly HashSet<string> SavedToNote = new HashSet<string>(StringComparer.Ordinal);
+        private static double _noteSavedAt;
+
+        // What was still on its way when a Scene was saved, or when it joined, is shared once there
+        // is nothing more to send. Then its file is as everyone has it.
+        private static void TickSavedScenes()
+        {
+            if (SavedToNote.Count == 0 || EditorApplication.timeSinceStartup < _noteSavedAt) return;
+            _noteSavedAt = EditorApplication.timeSinceStartup + 0.5;
+            if (!_receivedSnapshot || _recoveryBlocked || IsPlayScene || _scanScheduled || _pendingOperation != null || PendingSeeds.Count != 0 ||
+                ReopenedSceneIds.Count != 0 || HasUnsentComponents) return;
+            foreach (var sceneId in new List<string>(SavedToNote))
+            {
+                if (Held.HasUnsent(sceneId)) continue;
+                SavedToNote.Remove(sceneId);
+                if (TryFindLoadedScene(sceneId, out var scene)) KeepSavedScene(scene);
+            }
+        }
+
+        private static bool HasUnsentComponents =>
+            ComponentEdits.InFlight.Count != 0 || ComponentEdits.Tracker.Changed.Count != 0 || ComponentEdits.StructureChanged.Count != 0;
+
+        // With what teammates did since, the Scene shows more than its file. What the file has was
+        // sent all the same, and would otherwise be sent again each time it is opened.
+        private static void NoteSentWork(Scene scene)
+        {
+            if (!_receivedSnapshot || IsPlayScene || HasUnsentComponents || !TryGetSceneId(scene, out var sceneId) ||
+                !(TryReadSavedScene(sceneId, scene) is { unsent: true } saved)) return;
+            if (!scene.isDirty) KeepSavedScene(scene);
+            else WriteSavedScene(sceneId, scene, () =>
+            {
+                if (CaptureSavedScene(sceneId, scene) is { unsent: false } now)
+                    (saved.unsent, saved.edits, saved.inOtherScene) = (false, now.edits, now.inOtherScene);
+                return saved;
+            });
         }
 
         // Null when nothing is known of what the Session has.
@@ -215,7 +257,9 @@ namespace EunSung.TeamForge
         // The file is as everyone has the Scene, which it says by itself only now.
         private static void KeepSavedSceneAsJoined(Scene scene)
         {
-            if (!scene.isDirty && TryGetSceneId(scene, out var sceneId) && TryReadSavedScene(sceneId, scene) == null) KeepSavedScene(scene);
+            if (scene.isDirty || !TryGetSceneId(scene, out var sceneId)) return;
+            if (TryReadSavedScene(sceneId, scene) == null) KeepSavedScene(scene);
+            SavedToNote.Add(sceneId);
         }
 
         private static void TakeSavedScene(string sceneId, Scene scene)

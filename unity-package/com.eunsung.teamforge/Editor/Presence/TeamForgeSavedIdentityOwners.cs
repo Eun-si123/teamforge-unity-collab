@@ -31,24 +31,40 @@ namespace EunSung.TeamForge
         // knows the one before by it: its deletion waits for a teammate.
         private static readonly HashSet<string> Reused = new HashSet<string>(StringComparer.Ordinal);
 
+        private static bool _isInitialized;
+        private static bool _isLeavingEditMode;
+
+        // Whoever asks for identities at such a moment calls this first, so that they are known by then.
         [InitializeOnLoadMethod]
-        private static void Initialize()
+        internal static void Initialize()
         {
+            if (_isInitialized) return;
+            _isInitialized = true;
             AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
             AssemblyReloadEvents.afterAssemblyReload += RestoreAfterReload;
             EditorSceneManager.sceneClosing += (scene, _) => SceneRead(scene);
-            EditorSceneManager.sceneOpened += (scene, _) => SceneRead(scene);
-            EditorApplication.playModeStateChanged += state =>
+            EditorSceneManager.sceneOpened += (scene, _) => SceneSaved(scene);
+            // What is there now was there before anything that is dragged in later.
+            EditorApplication.delayCall += () =>
             {
-                if (state != PlayModeStateChange.ExitingEditMode) return;
-                ById.Clear();
-                IdOf.Clear();
-                Borrowed.Clear();
+                for (var index = 0; index < SceneManager.sceneCount; index++)
+                    if (SceneManager.GetSceneAt(index) is { isLoaded: true } scene)
+                        foreach (var (target, id) in IdsIn(scene)) Owns(target, id, id.ToString());
             };
         }
 
         // Play Mode replaces everything.
-        private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && !EditorApplication.isPlayingOrWillChangePlaymode;
+        internal static void LeaveEditMode(Action withIdentities)
+        {
+            _isLeavingEditMode = true;
+            try { withIdentities(); }
+            finally { _isLeavingEditMode = false; }
+            ById.Clear();
+            IdOf.Clear();
+            Borrowed.Clear();
+        }
+
+        private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && (_isLeavingEditMode || !EditorApplication.isPlayingOrWillChangePlaymode);
 
         // Prefab instances get new objects for the same parts whenever their
         // asset changes. Only another instance is another object then.
@@ -98,6 +114,14 @@ namespace EunSung.TeamForge
         internal static bool IsKept(GameObject target, GlobalObjectId id, string candidate, out string kept) =>
             IdOf.TryGetValue(target.GetEntityId(), out kept) && kept != candidate && Applies(id) && IsRenumbered(kept, id) && !IsReused(kept) &&
             ById.TryGetValue(kept, out var owner) && owner.SceneGuid == id.assetGUID.ToString() && IsStillThere(owner);
+
+        // After compiling or Play Mode, for one that had this identity before.
+        internal static void Rebind(GameObject target, string objectId)
+        {
+            var id = GlobalObjectId.GetGlobalObjectIdSlow(target);
+            if (Applies(id) && id.ToString() != objectId && GlobalObjectId.TryParse(objectId, out var before) &&
+                before.assetGUID.Equals(id.assetGUID) && IsRenumbered(objectId, id)) SetOwner(objectId, new Owner(target, id.assetGUID.ToString()));
+        }
 
         // One that was unpacked, or placed from another Prefab, has another identity indeed.
         private static bool IsRenumbered(string kept, GlobalObjectId id) => GlobalObjectId.TryParse(kept, out var before) &&
@@ -181,7 +205,6 @@ namespace EunSung.TeamForge
             var kept = TeamForgeKeptObjects.instance;
             kept.Borrowers.Clear();
             kept.BorrowedIds.Clear();
-            kept.Owners.Clear();
             kept.ReusedIds = new List<string>(Reused);
             foreach (var pair in Borrowed)
             {
@@ -189,7 +212,6 @@ namespace EunSung.TeamForge
                 if (target == null) continue;
                 kept.Borrowers.Add(target);
                 kept.BorrowedIds.Add(pair.Value);
-                kept.Owners.Add(ById.TryGetValue(pair.Value, out var owner) && IsStillThere(owner) ? Find(owner.Entity) : null);
             }
         }
 
@@ -197,14 +219,9 @@ namespace EunSung.TeamForge
         {
             var kept = TeamForgeKeptObjects.instance;
             for (var index = 0; index < kept.Borrowers.Count && index < kept.BorrowedIds.Count; index++)
-            {
                 if (kept.Borrowers[index] != null) Borrowed[kept.Borrowers[index].GetEntityId()] = kept.BorrowedIds[index];
-                if (index < kept.Owners.Count && kept.Owners[index] is var owner && owner != null)
-                    SetOwner(kept.BorrowedIds[index], new Owner(owner, AssetDatabase.AssetPathToGUID(owner.scene.path)));
-            }
             kept.Borrowers.Clear();
             kept.BorrowedIds.Clear();
-            kept.Owners.Clear();
             Reused.UnionWith(kept.ReusedIds);
         }
     }
