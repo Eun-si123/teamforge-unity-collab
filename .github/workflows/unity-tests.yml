@@ -121,15 +121,15 @@ jobs:
       - name: Prepare disposable Unity runner disk
         run: bash scripts/prepare-unity-runner.sh
 
-      # Unity 6000.6 wants 1 GB of it for each Editor and Docker gives 64 MB, with
-      # which one Editor runs and a second in the same container ends at its start.
+      # Unity 6000.6 wants 1 GB of it for each Editor. The test runner always asks
+      # Docker for 1025 MB, so a second Editor in the container ended at its start.
       - name: Give two Editors in one container enough shared memory
         run: |
           set -euo pipefail
-          { sudo cat /etc/docker/daemon.json || true; } | jq -s '(.[0] // {}) + {"default-shm-size": "2200m"}' > "$RUNNER_TEMP/daemon.json"
-          sudo install -D -m 644 "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
-          sudo systemctl restart docker
-          docker info --format 'Docker {{.ServerVersion}} runs again.'
+          mkdir -p "$RUNNER_TEMP/two-editors"
+          printf '#!/usr/bin/env bash\nexec %q "${@/1025m/2200m}"\n' "$(command -v docker)" > "$RUNNER_TEMP/two-editors/docker"
+          chmod +x "$RUNNER_TEMP/two-editors/docker"
+          echo "$RUNNER_TEMP/two-editors" >> "$GITHUB_PATH"
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
