@@ -1,0 +1,194 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.TestTools;
+using Debug = UnityEngine.Debug;
+
+namespace EunSung.TeamForge.Tests
+{
+    // How long everyday work holds up the Editor in a Scene with a lot in it (#1143).
+    public sealed partial class TeamForgeRealServerE2ETests
+    {
+        [UnityTest, Timeout(900000), Category("Trial")]
+        public IEnumerator RealServer_EverydayWorkInALargeSceneTakes()
+        {
+            const int existing = 5000;
+            const int made = 300;
+            using (var live = new SavedSceneSession(() =>
+            {
+                for (var group = 0; group < existing / 20; group++)
+                {
+                    var parent = new GameObject("Group " + group);
+                    for (var index = 1; index < 20; index++)
+                    {
+                        var item = index % 3 == 0 ? new GameObject("Item " + group + " " + index, typeof(MeshFilter), typeof(MeshRenderer), typeof(BoxCollider)) :
+                            index % 7 == 0 ? new GameObject("Item " + group + " " + index, typeof(Light)) : new GameObject("Item " + group + " " + index);
+                        item.transform.SetParent(parent.transform);
+                    }
+                }
+            }))
+            {
+                var teammate = live.Teammate;
+                Clock("Saving before joining", () => SaveNow());
+                yield return live.JoinTeammate();
+                var watch = Stopwatch.StartNew();
+                var longest = 0.0;
+                yield return live.Connect("ci-large");
+                yield return Until(() => { longest = Math.Max(longest, watch.Elapsed.TotalMilliseconds); watch.Restart(); return teammate.Rows.Count == existing && SharedRow(GameObject.Find("Group 0")) != null; }, "the saved Scene to be shared");
+                Note("Joining, longest frame", longest);
+                yield return Settle();
+                yield return Frames("Nothing", 60, null);
+
+                Clock("One look", () => Call("TryCaptureAllLoadedScenes", false, null, null, null));
+                Clock("One comparison of all objects", () => Call("LocalObjectFlagsDiffer"));
+                Clock("Keeping the Transform baseline", () => typeof(TeamForgeTransformSyncService).GetMethod("PersistBaseline", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null));
+
+                var room = new GameObject("Room");
+                for (var index = 1; index < made; index++) new GameObject("Chair " + index, typeof(MeshRenderer)).transform.SetParent(room.transform);
+                Undo.RegisterCreatedObjectUndo(room, "Paste");
+                watch.Restart();
+                yield return Longest("Sharing " + made + " pasted objects", () => teammate.Rows.Count == existing + made, 240);
+                yield return Settle();
+
+                for (var time = 0; time < 2; time++)
+                {
+                    var kind = time == 0 ? "Saving with new objects" : "Saving again";
+                    GameObject.Find("Group 1").transform.localPosition += Vector3.up;
+                    EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
+                    Clock(kind, () => SaveNow());
+                    yield return Longest(kind + ", after it", () => IsSettled, 30);
+                }
+                var scene = EditorSceneManager.GetActiveScene();
+                Clock(" of it, reused identities", () => Call("NoteReusedIdentities", new[] { scene.GetType() }, scene));
+                Clock(" of it, aliases", () => TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene));
+                Clock(" of it, renames", () => Call("PreserveSavedRenames", new[] { scene.GetType() }, scene));
+                Clock(" of it, the record", () => Call("KeepSavedScene", new[] { scene.GetType() }, scene));
+
+                var renderer = GameObject.Find("Item 5 3").GetComponent<MeshRenderer>();
+                Selection.activeGameObject = renderer.gameObject;
+                yield return Settle();
+                yield return Frames("Dragging a Component value", 60, index =>
+                {
+                    Undo.RecordObject(renderer, "Drag");
+                    renderer.sortingOrder = index;
+                });
+                yield return Settle();
+                var moved = renderer.transform;
+                yield return Frames("Dragging a Transform", 60, index =>
+                {
+                    Undo.RecordObject(moved, "Drag");
+                    moved.localPosition = new Vector3(index * 0.1f, 0f, 0f);
+                });
+                Selection.activeObject = null;
+                yield return Settle();
+
+                var many = Enumerable.Range(10, 20).Select(index => GameObject.Find("Group " + index)).ToArray();
+                Undo.RecordObjects(many, "Rename");
+                for (var index = 0; index < many.Length; index++) many[index].name = "Renamed " + index;
+                yield return Longest("Renaming 20 objects", () => teammate.Rows.Values.Count(row => row.name.StartsWith("Renamed ")) == 20, 60);
+                yield return Settle();
+                Undo.RecordObjects(many, "Hide");
+                foreach (var one in many) one.SetActive(false);
+                yield return Longest("Hiding 20 objects", () => teammate.Rows.Values.Count(row => row.activeState == TeamForgeHierarchyState.Inactive) >= 20, 60);
+                yield return Settle();
+                foreach (var one in many) Undo.SetTransformParent(one.transform, room.transform, "Move");
+                yield return Longest("Moving 20 objects into another", () => many.All(one => SharedRow(one)?.ParentObjectId == SharedRow(room).ObjectId), 60);
+                yield return Settle();
+
+                teammate.SceneId = SharedRow(room).SceneId;
+                var theirs = many.Select(one => SharedRow(one).ObjectId).ToArray();
+                for (var index = 0; index < 10; index++)
+                {
+                    teammate.Rename(theirs[index], "Theirs " + index);
+                    yield return Until(() => teammate.IsAnswered, "the answer");
+                }
+                yield return Longest("A teammate renames 10", () => many.Take(10).All(one => one.name.StartsWith("Theirs ")), 30);
+                yield return Longest("A teammate renames 10, after it", () => IsSettled, 30);
+
+                watch.Restart();
+                var paint = new Material(Shader.Find("Standard"));
+                AssetDatabase.CreateAsset(paint, live.Folder + "/Paint.mat");
+                Note("Making a Material", watch.Elapsed.TotalMilliseconds);
+                yield return Longest("Making a Material, after it", () => !TeamForgeNewAssets.HasUnsent && IsSettled, 30);
+
+                Undo.DestroyObjectImmediate(room);
+                yield return Longest("Deleting " + (made + 400) + " objects", () => teammate.Rows.Count == existing - 400, 60);
+                yield return Settle();
+                TeamForgeConnectionService.Disconnect();
+                yield return Longest("Leaving", () => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, 10);
+                Clock("Saving without a connection", () => { EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene()); SaveNow(); });
+                yield return live.Connect("ci-large");
+                yield return Longest("Joining again", () => TeamForgeHierarchySyncService.SnapshotReady && IsSettled, 60);
+            }
+        }
+
+        private static void SaveNow() => Assert.That(EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()), Is.True);
+
+        private static void Note(string what, double milliseconds) =>
+            Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] {0}: {1:F1} ms", what, milliseconds);
+
+        private static void Clock(string what, Action act)
+        {
+            var watch = Stopwatch.StartNew();
+            act();
+            Note(what, watch.Elapsed.TotalMilliseconds);
+        }
+
+        private static object Call(string name, params object[] arguments) =>
+            typeof(TeamForgeHierarchySyncService).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, arguments);
+
+        private static object Call(string name, Type[] types, params object[] arguments) =>
+            typeof(TeamForgeHierarchySyncService).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic, null, types, null).Invoke(null, arguments);
+
+        private static bool Flag(string name) => typeof(TeamForgeHierarchySyncService).GetField(name, BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) is object value &&
+            (value is not bool isOn || isOn);
+
+        private static bool IsSettled => !Flag("_scanScheduled") && !Flag("_pendingOperation");
+
+        private static IEnumerator Settle()
+        {
+            var quiet = 0;
+            yield return Until(() => (quiet = IsSettled ? quiet + 1 : 0) > 20, "nothing left to do");
+        }
+
+        // Its longest frame, and all of them together.
+        private static IEnumerator Longest(string what, Func<bool> isDone, double seconds)
+        {
+            var end = EditorApplication.timeSinceStartup + seconds;
+            var all = Stopwatch.StartNew();
+            var frame = Stopwatch.StartNew();
+            var (longest, count, slow) = (0.0, 0, 0);
+            while (!isDone() && EditorApplication.timeSinceStartup < end)
+            {
+                yield return null;
+                var took = frame.Elapsed.TotalMilliseconds;
+                frame.Restart();
+                longest = Math.Max(longest, took);
+                count++;
+                if (took > 50) slow++;
+            }
+            Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] {0}: {1:F0} ms in {2} frames, longest {3:F1} ms, {4} above 50 ms{5}", what, all.Elapsed.TotalMilliseconds, count, longest, slow, isDone() ? "" : ", NOT DONE");
+        }
+
+        private static IEnumerator Frames(string what, int count, Action<int> act)
+        {
+            var took = new List<double>();
+            for (var index = 0; index < count; index++)
+            {
+                var frame = Stopwatch.StartNew();
+                act?.Invoke(index);
+                yield return null;
+                took.Add(frame.Elapsed.TotalMilliseconds);
+            }
+            took.Sort();
+            Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] {0}: a frame takes {1:F1} ms, the longest {2:F1} ms", what, took[count / 2], took[count - 1]);
+        }
+    }
+}

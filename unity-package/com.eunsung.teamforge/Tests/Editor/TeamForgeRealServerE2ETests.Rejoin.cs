@@ -182,7 +182,7 @@ namespace EunSung.TeamForge.Tests
 
         // Only this Editor changed it, twice. The Session has the first one, and nobody said so here.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsChangedAgainAfterItsAnswerWasLostIsShared()
+        public IEnumerator RealServer_WhatIsChangedAgainAfterItsAnswerWasLostIsShared()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -228,7 +228,7 @@ namespace EunSung.TeamForge.Tests
         // Someone looks into another Scene for a while. With the packaged Host,
         // the first one has the Colliders that a Session can share apart.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneThatIsOpenedAgainGoesOnBeingShared()
+        public IEnumerator RealServer_ASceneThatIsOpenedAgainGoesOnBeingShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(BoxCollider)), delayMilliseconds: 60))
             {

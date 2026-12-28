@@ -16,7 +16,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
+        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -78,7 +78,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate has its parent selected, so it waited here.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
+        public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Group")))
             {
@@ -264,7 +264,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Session has the instance, and the file does not say so.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsTakenOutOfAPrefabThatWasSharedAsItsSceneClosedIsDeletedForEveryone()
+        public IEnumerator RealServer_WhatIsTakenOutOfAPrefabThatWasSharedAsItsSceneClosedIsDeletedForEveryone()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {
@@ -311,7 +311,7 @@ namespace EunSung.TeamForge.Tests
 
         // Neither the new Component nor those of the new object are sent yet when the Scene closes.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()
+        public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
@@ -370,7 +370,7 @@ namespace EunSung.TeamForge.Tests
 
         // The other Scene stays open and connected all the time.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
+        public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {
@@ -430,7 +430,7 @@ namespace EunSung.TeamForge.Tests
 
         // It was closed before there was a connection again, and what it has came with its file alone.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
+        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {

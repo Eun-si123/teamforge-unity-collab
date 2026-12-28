@@ -656,7 +656,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void ReopenedChildExchangeRespectsLocalSiblingsBeforeAnyMove(bool extraLocalSibling)
+        [Category("Trial")] public void ReopenedChildExchangeRespectsLocalSiblingsBeforeAnyMove(bool extraLocalSibling)
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -687,7 +687,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void MissingLogicalParentRefusesBeforeAnyReopenedRename()
+        [Category("Trial")] public void MissingLogicalParentRefusesBeforeAnyReopenedRename()
         {
             using (var scenario = new SceneLifecycleScenario())
             {
@@ -699,12 +699,19 @@ namespace EunSung.TeamForge.Tests
                 var root = scenario.OpenFirstScene();
                 scenario.Update();
 
-                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("missing or ambiguous"));
+                AssertJoinsAgain();
                 Assert.That(root.name, Is.EqualTo("First Scene Root"));
                 Assert.That(root.scene.isDirty, Is.False);
                 Assert.That(scenario.SentOperations, Is.Empty);
             }
+        }
+
+        // The shared state cannot just be put over the file of a Scene. Joining once more brings both together.
+        private static void AssertJoinsAgain()
+        {
+            Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+            Assert.That(TeamForgeConnectionService.State, Is.Not.EqualTo(TeamForgeConnectionState.Connected));
+            Assert.That(TeamForgeHierarchySyncService.Status, Is.EqualTo("Offline"));
         }
 
         [Test]
@@ -837,7 +844,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, false, false)]
         [TestCase(false, true, false)]
         [TestCase(true, false, true)]
-        public void MovingSharedRootBetweenScenesKeepsTheOldOneUntilTheNewOneIsShared(
+        [Category("Trial")] public void MovingSharedRootBetweenScenesKeepsTheOldOneUntilTheNewOneIsShared(
             bool originAwaitingAdmission, bool unsavedDestination, bool reopenOrigin)
         {
             using (var scenario = new SceneLifecycleScenario())
@@ -864,8 +871,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     // Its file is read again first, and that needs what was moved out.
                     Assert.That(scenario.SentOperations, Is.Empty);
-                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Hierarchy is paused"));
+                    AssertJoinsAgain();
                 }
                 else
                 {
@@ -2904,7 +2910,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("matching", true)]
         [TestCase("unpacked", false)]
         [TestCase("different-source", true)]
-        public void ReopenedBoundPrefabChecksSourceBeforeUnrelatedLeafDeletion(string localState, bool witnessed) =>
+        [Category("Trial")] public void ReopenedBoundPrefabChecksSourceBeforeUnrelatedLeafDeletion(string localState, bool witnessed) =>
             CheckBoundPrefabSourceAndTombstone(localState, witnessed, mixedTombstone: true, reopen: true);
 
         private static void CheckBoundPrefabSourceAndTombstone(string localState, bool witnessed, bool mixedTombstone, bool reopen)
@@ -3014,8 +3020,8 @@ namespace EunSung.TeamForge.Tests
                         scenario.Update();
                         Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.EqualTo(!refuse),
                             TeamForgeHierarchySyncService.Status);
-                        Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(refuse ? 1 : 0));
-                        if (refuse) Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("no longer uses the shared Prefab"));
+                        Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.Zero);
+                        if (refuse) AssertJoinsAgain();
                     }
                     else
                     {
@@ -6530,7 +6536,8 @@ namespace EunSung.TeamForge.Tests
                 if (extraLocalSibling)
                 {
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("local-only"));
+                    if (initial) Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("local-only"));
+                    else AssertJoinsAgain();
                     Assert.That(_firstScene.isDirty, Is.False, "No mutation before refusing the exchange.");
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(FirstRootId, out var p), Is.True);
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherId, out var q), Is.True);

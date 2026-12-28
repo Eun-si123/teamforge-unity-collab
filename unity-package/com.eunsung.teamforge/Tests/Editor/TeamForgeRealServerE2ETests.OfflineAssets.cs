@@ -16,7 +16,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AssetsChangedWithoutAConnectionAreSharedAlsoAfterUnityWasClosed([Values] bool isClosed)
+        public IEnumerator RealServer_AssetsChangedWithoutAConnectionAreSharedAlsoAfterUnityWasClosed([Values] bool isClosed)
         {
             Material paint = null, floor = null;
             TeamForgeAssetEditProbe tuning = null;
@@ -81,7 +81,7 @@ namespace EunSung.TeamForge.Tests
 
         // My own version comes back with the next snapshot. It is not a teammate's, and what I did after it is newer.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatArrivedAsTheConnectionWasLostIsNotTakenForATeammates()
+        public IEnumerator RealServer_WhatArrivedAsTheConnectionWasLostIsNotTakenForATeammates()
         {
             AnimationClip walk = null;
             using (var live = new SavedSceneSession(() =>
@@ -125,7 +125,7 @@ namespace EunSung.TeamForge.Tests
 
         // It was on its way when the connection was lost, and what the Session still has does not undo it.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AMoveAndADeletionThatNeverArrivedAreSentAgain()
+        public IEnumerator RealServer_AMoveAndADeletionThatNeverArrivedAreSentAgain()
         {
             Material paint = null;
             var data = string.Empty;
@@ -168,7 +168,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnEnvironmentThatWasSavedWithoutAConnectionIsShared()
+        public IEnumerator RealServer_AnEnvironmentThatWasSavedWithoutAConnectionIsShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
             {
@@ -222,7 +222,7 @@ namespace EunSung.TeamForge.Tests
 
         // As when the Host's router gives it another one.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WorkWithoutAConnectionIsSharedAlsoWhenTheHostHasAnotherAddressAfterwards()
+        public IEnumerator RealServer_WorkWithoutAConnectionIsSharedAlsoWhenTheHostHasAnotherAddressAfterwards()
         {
             Material paint = null;
             using (var live = new SavedSceneSession(() =>

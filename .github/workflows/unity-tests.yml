@@ -229,7 +229,7 @@ jobs:
       - name: Start a Coordinator as the packaged Host does
         # Users run the packaged Host, so two of the three Editors run the
         # two-Editor tests beside this one. The other keeps the plain server.
-        if: matrix.editor != 'none'
+        if: matrix.editor != '6000.3.28f1'
         shell: bash
         run: |
           set -euo pipefail
@@ -247,7 +247,7 @@ jobs:
       - name: Add URP and HDRP to the test project
         # Both packages more than double the time of every other test: 3,900
         # more files to import and slower script reloads. One Editor has them.
-        if: matrix.editor == '6000.3.28f1'
+        if: matrix.editor == 'none'
         run: node scripts/add-render-pipelines.mjs
 
       - name: Initialize owned clone Editor probe
@@ -283,10 +283,6 @@ jobs:
           echo "system_file_nr=$(cat /proc/sys/fs/file-nr 2>/dev/null || true)"
           echo "runner_pid=$$"
 
-      - name: More shared memory for a second Editor
-        run: |
-          nohup bash -c 'for i in $(seq 900); do for c in $(docker ps -q); do p=$(docker inspect -f "{{.State.Pid}}" $c); sudo nsenter -t $p -m mount -o remount,size=2200m /dev/shm; done; sleep 2; done' > /tmp/shm.log 2>&1 &
-
       - name: Run Unity EditMode tests
         id: tests
         uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
@@ -301,7 +297,7 @@ jobs:
           artifactsPath: ${{ steps.clone-init.outputs.sourceResultsPath || 'unity-test-results' }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
           checkName: TeamForge Unity Realtime Authority E2E${{ matrix.nameSuffix }}
-          customParameters: -testCategory Trial -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E -teamforgePrefabPlacementE2E' || '' }} ${{ matrix.editor != 'none' && '-teamforgePackagedHostE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
+          customParameters: -testCategory Trial -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E -teamforgePrefabPlacementE2E' || '' }} ${{ matrix.editor != '6000.3.28f1' && '-teamforgePackagedHostE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
           useHostNetwork: true
 
       - name: Verify actual WP6 EditMode NUnit execution evidence
