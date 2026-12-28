@@ -397,8 +397,7 @@ namespace EunSung.TeamForge
             NoteReusedIdentities(scene);
             TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             PreserveSavedRenames(scene);
-            KeepSavedScene(scene);
-            if (_receivedSnapshot && TryGetSceneId(scene, out var savedId)) SavedToNote.Add(savedId);
+            if (!KeepSavedScene(scene) && _receivedSnapshot && TryGetSceneId(scene, out var savedId)) SavedToNote.Add(savedId);
             // Unity can publish final saved file IDs after the save callback.
             EditorApplication.delayCall += () =>
             {

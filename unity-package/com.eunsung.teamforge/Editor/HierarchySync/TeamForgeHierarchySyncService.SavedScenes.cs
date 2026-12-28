@@ -33,6 +33,8 @@ namespace EunSung.TeamForge
             public string edits;
             // Not everything in the file was shared when it was saved.
             public bool unsent;
+            // All of the file was shared, and each object has the identity that it has there.
+            [NonSerialized] public bool isFinal;
             // Rows whose object was in another Scene by then, and in which run of Unity.
             public List<string> inOtherScene = new List<string>();
             public string run;
@@ -70,14 +72,15 @@ namespace EunSung.TeamForge
                     TeamForgeSavedIdentityOwners.NoteReused(kept.fileIds[index]);
         }
 
-        private static void KeepSavedScene(Scene scene)
+        // Whether there is nothing to add to it later.
+        private static bool KeepSavedScene(Scene scene)
         {
             // With changes it is a copy that was saved, or something changed right after.
-            if (IsPlayScene || scene.isDirty || !TryGetSceneId(scene, out var sceneId)) return;
-            WriteSavedScene(sceneId, scene, () => CaptureSavedScene(sceneId, scene));
+            if (IsPlayScene || scene.isDirty || !TryGetSceneId(scene, out var sceneId)) return false;
+            return WriteSavedScene(sceneId, scene, () => CaptureSavedScene(sceneId, scene));
         }
 
-        private static void WriteSavedScene(string sceneId, Scene scene, Func<SavedScene> capture)
+        private static bool WriteSavedScene(string sceneId, Scene scene, Func<SavedScene> capture)
         {
             var path = SavedScenePath(sceneId);
             try
@@ -86,13 +89,15 @@ namespace EunSung.TeamForge
                 {
                     Directory.CreateDirectory(SavedScenesFolder);
                     File.WriteAllText(path, JsonUtility.ToJson(saved));
+                    return saved.isFinal;
                 }
-                else if (File.Exists(path)) File.Delete(path);
+                if (File.Exists(path)) File.Delete(path);
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
             {
                 TeamForgeDiagnostics.Warning($"What was shared of '{scene.name}' could not be written down: {exception.Message}");
             }
+            return false;
         }
 
         private static readonly HashSet<string> SavedToNote = new HashSet<string>(StringComparer.Ordinal);
@@ -259,10 +264,12 @@ namespace EunSung.TeamForge
                         if (pair.Value != null && pair.Value.scene == scene) KeepObject(edits, pair.Key, pair.Value);
                 }
                 var inOtherScene = Held.InOtherSceneFrom(sceneId);
+                var unsent = inOtherScene.Count != 0 || DiffersFromRows(kept, objects) || Held.HasUnsent(sceneId) || edits.rows.Count != 0 || edits.components.Exists(entry => entry.isChanged) ||
+                    edits.structures.Exists(entry => !ComponentEdits.Refused.ContainsKey(entry.key));
                 return new SavedScene
                 {
-                    unsent = inOtherScene.Count != 0 || DiffersFromRows(kept, objects) || Held.HasUnsent(sceneId) || edits.rows.Count != 0 || edits.components.Exists(entry => entry.isChanged) ||
-                        edits.structures.Exists(entry => !ComponentEdits.Refused.ContainsKey(entry.key)),
+                    unsent = unsent,
+                    isFinal = _receivedSnapshot && !unsent && !HasUnsentComponents && !kept.fileIds.Contains(string.Empty),
                     inOtherScene = inOtherScene,
                     run = RunOfUnity(),
                     hash = HashOfScene(scene),
