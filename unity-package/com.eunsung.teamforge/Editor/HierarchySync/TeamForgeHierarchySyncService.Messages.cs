@@ -437,6 +437,7 @@ namespace EunSung.TeamForge
             if (!ownPending && isWritten) ArrangeHeldGroups(placed);
             // A shared value can refer to an object that is here only now.
             if (message.kind == "create_object") RetryWaitingComponentEdits();
+            using var gone = TeamForgeObjectIdentity.LookForAll(ownPending ? message.deletedObjectIds : Array.Empty<string>());
             foreach (var deletedObjectId in message.deletedObjectIds)
             {
                 Authoritative.Remove(message.sceneId, deletedObjectId, true);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -334,7 +335,7 @@ namespace EunSung.TeamForge
             var targets = new List<GameObject>();
             var named = new HashSet<GameObject>();
             var renewed = new HashSet<GameObject>();
-            foreach (var row in sceneAndObjectIds)
+            using (TeamForgeObjectIdentity.LookForAll(sceneAndObjectIds.Select(row => row.Value))) foreach (var row in sceneAndObjectIds)
             {
                 if (IsRetired(row.Key, row.Value) || !TeamForgeObjectIdentity.TryResolveGameObject(row.Value, out var target) || target == null) continue;
                 if (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != row.Key)

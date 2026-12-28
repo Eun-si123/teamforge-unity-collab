@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
@@ -82,10 +83,43 @@ namespace EunSung.TeamForge
             return TryResolveSaved(globalObjectId, objectId, out gameObject);
         }
 
+        // For each identity that no object has, Unity looks through everything that is open. For all
+        // deleted objects of a Session that takes long, so this looks for them once. It holds until it
+        // is disposed: for a loop that makes no objects.
+        internal static GoneIdentities LookForAll(IEnumerable<string> objectIds)
+        {
+            var (names, ids) = (new List<string>(), new List<GlobalObjectId>());
+            foreach (var objectId in objectIds)
+            {
+                if (!(TeamForgeHierarchyIdentityRegistry.SavedIdOf(objectId) is { } saved) || !GlobalObjectId.TryParse(saved, out var id) || id.identifierType == 0 ||
+                    TeamForgeSavedIdentityOwners.TryFindOwner(id, saved, out _)) continue;
+                names.Add(saved);
+                ids.Add(id);
+            }
+            var before = new GoneIdentities(_gone);
+            if (ids.Count < 2) return before;
+            var found = new UnityEngine.Object[ids.Count];
+            GlobalObjectId.GlobalObjectIdentifiersToObjectsSlow(ids.ToArray(), found);
+            _gone = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < found.Length; index++) if (found[index] == null) _gone.Add(names[index]);
+            return before;
+        }
+
+        private static HashSet<string> _gone;
+
+        internal readonly struct GoneIdentities : IDisposable
+        {
+            private readonly HashSet<string> _before;
+            internal GoneIdentities(HashSet<string> before) => _before = before;
+            public void Dispose() => _gone = _before;
+        }
+
         internal static bool TryResolveSaved(GlobalObjectId globalObjectId, string objectId, out GameObject gameObject)
         {
             if (TeamForgeSavedIdentityOwners.TryFindOwner(globalObjectId, objectId, out gameObject) && gameObject.scene.isLoaded &&
                 TryGetFileObjectId(gameObject, out var current) && current == objectId) return true;
+            gameObject = null;
+            if (_gone != null && _gone.Contains(objectId)) return false;
             var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(globalObjectId);
             gameObject = resolved as GameObject;
             if (gameObject == null && resolved is Component component)

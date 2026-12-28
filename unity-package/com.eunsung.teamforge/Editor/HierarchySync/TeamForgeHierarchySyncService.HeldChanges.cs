@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -612,7 +613,7 @@ namespace EunSung.TeamForge
         private static void MoveOutOfDeleted(TeamForgeHierarchyTombstoneRecord[] tombstones, List<TeamForgeHierarchyState> states)
         {
             var deleted = new HashSet<GameObject>();
-            foreach (var row in tombstones)
+            using (TeamForgeObjectIdentity.LookForAll(tombstones.Select(row => row.objectId))) foreach (var row in tombstones)
                 if (!IsRetired(row.sceneId, row.objectId) && TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null &&
                     TryGetSceneId(target.scene, out var sceneId) && sceneId == row.sceneId) deleted.Add(target);
             if (deleted.Count == 0) return;

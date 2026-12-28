@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -670,6 +671,7 @@ namespace EunSung.TeamForge
                     deletedByScene.Add(row.sceneId, ids = new HashSet<string>(StringComparer.Ordinal));
                 ids.Add(row.objectId);
             }
+            using var gone = TeamForgeObjectIdentity.LookForAll(deletedByScene.Values.SelectMany(ids => ids));
             foreach (var pair in deletedByScene)
                 foreach (var id in pair.Value)
                     if (!ValidateResolvedDeletion(pair.Key, id, pair.Value, out error, validateNativeSubtree)) return false;
