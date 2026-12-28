@@ -11,9 +11,14 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // and replies. A batch adds no meaning of its own. It is not atomic.
 export const REALTIME_BATCH_TYPE = "realtime_batch";
 
-// Only the per-object Transform authority messages may be batched. Their
-// replies are already addressed by each item's own requestId.
+// Only the per-object Transform authority messages and new objects may be
+// batched. Their replies are already addressed by each item's own requestId.
 export const REALTIME_BATCH_ITEM_TYPES = Object.freeze(new Set(["lock_request", "lock_release", "transform_update"]));
+
+// Everything that one paste makes comes in one frame, parents first, so that
+// each object does not wait for the answer to the one before it. A built-in
+// shape comes alone, since its Collider has to be answered with it.
+export const isBatchedCreation = item => item.type === "hierarchy_operation" && item.kind === "create_object" && !item.primitiveTemplate;
 
 // Every batched item still counts toward the message rate limit, at one unit
 // per started group of this many items. A frame of up to sixteen items costs
@@ -54,7 +59,7 @@ export function realtimeBatchError(message, limit) {
     const item = items[index];
     const envelopeError = validateEnvelope(item);
     if (envelopeError) return `messages[${index}]: ${envelopeError}`;
-    if (!REALTIME_BATCH_ITEM_TYPES.has(item.type)) {
+    if (!REALTIME_BATCH_ITEM_TYPES.has(item.type) && !isBatchedCreation(item)) {
       return `messages[${index}]: ${item.type} cannot be sent in a realtime batch.`;
     }
   }

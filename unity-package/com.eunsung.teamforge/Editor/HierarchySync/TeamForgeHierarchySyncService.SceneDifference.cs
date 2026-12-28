@@ -8,8 +8,8 @@ namespace EunSung.TeamForge
     public static partial class TeamForgeHierarchySyncService
     {
         // What differs here from the shared rows in one open Scene. One change
-        // is sent at a time, and what it leaves is found by the next look. Each
-        // step returns true when this look is over.
+        // is sent at a time, or the new objects of one paste together, and what it leaves
+        // is found by the next look. Each step returns true when this look is over.
         private sealed class SceneDifference
         {
             private readonly string _sceneId;
@@ -27,6 +27,10 @@ namespace EunSung.TeamForge
             private Dictionary<string, int> _prefabSlots;
             private HashSet<string> _groupsWithUnsharedSlots, _movingSharedGroups;
             private Dictionary<string, int> _lastSharedLocalSlots;
+
+            // A frame in which a teammate gets all of these is still a short one.
+            private const int MaximumNewAtOnce = 32;
+            private int _sentNew;
 
             // The first shared object that is not here any more.
             internal TeamForgeHierarchyState MissingRoot { get; private set; }
@@ -287,6 +291,28 @@ namespace EunSung.TeamForge
 
             private bool SendNew()
             {
+                // What is in a new object can come before it here.
+                using (TeamForgeConnectionService.BatchRealtime())
+                    for (var sent = -1; sent != _sentNew;)
+                    {
+                        sent = _sentNew;
+                        if (SendNextNew()) return true;
+                    }
+                return _sentNew != 0;
+            }
+
+            // What comes after it in this look builds on it.
+            private bool SendAsNew(HierarchyOperationMessage message, TeamForgeHierarchyState state)
+            {
+                if (!SendOperation(message, isMore: _sentNew != 0)) return false;
+                _previousById[state.ObjectId] = state;
+                foreach (var part in message.prefabParts ?? Array.Empty<TeamForgePrefabPartDto>())
+                    if (_currentById.TryGetValue(part.objectId, out var row)) _previousById[part.objectId] = row;
+                return TeamForgeConnectionService.CreationBatchesAvailable && ++_sentNew < MaximumNewAtOnce;
+            }
+
+            private bool SendNextNew()
+            {
                 // Create parents before children so every destination parent already exists authoritatively.
                 foreach (var state in _current)
                 {
@@ -298,6 +324,9 @@ namespace EunSung.TeamForge
                     {
                         continue;
                     }
+                    // Of what is in an object that was sent just now, only plain ones are known well enough.
+                    if (_sentNew != 0 && _objects.TryGetValue(Key(_sceneId, state.ObjectId), out var next) &&
+                        _prefabPlacements?.ContainsKey(state.ObjectId) != true && (IsUnsafePrefabContext(next) || IsSharedAsPrimitive(next, state) || !CanShareAsHierarchyOnly(next))) return true;
                     PrefabPlacement placement = null;
                     if (!_objects.TryGetValue(Key(_sceneId, state.ObjectId), out var target) ||
                         (IsUnsafePrefabContext(target) && _prefabPlacements?.TryGetValue(state.ObjectId, out placement) != true))
@@ -336,7 +365,7 @@ namespace EunSung.TeamForge
                     NotePrefabLink(state, target);
                     if (placement != null)
                     {
-                        SendOperation(PrefabPlacementOperation(state, placement));
+                        if (SendAsNew(PrefabPlacementOperation(state, placement), state)) continue;
                         return true;
                     }
                     if (IsSharedAsPrimitive(target, state) || !CanShareAsHierarchyOnly(target))
@@ -383,8 +412,7 @@ namespace EunSung.TeamForge
                         // block independent supported edits in the same Scene.
                         continue;
                     }
-                    SendOperation(CreateOperation("create_object", state, null));
-                    return true;
+                    if (!SendAsNew(CreateOperation("create_object", state, null), state)) return true;
                 }
                 return false;
             }

@@ -278,8 +278,7 @@ namespace EunSung.TeamForge
                      MarkReparentForReview(_pendingOperation, "The Coordinator returned a historical reparent receipt.") ||
                      MarkSiblingForReview(_pendingOperation, "The Coordinator returned a historical sibling receipt.")))
                 {
-                    PendingByRequestId.Remove(_pendingOperation.RequestId);
-                    _pendingOperation = null;
+                    FinishPending();
                 }
                 return;
             }
@@ -476,8 +475,7 @@ namespace EunSung.TeamForge
                 if (_renamePending?.OperationId == completed.OperationId) _renamePending = null;
                 if (_reparentPending?.OperationId == completed.OperationId) _reparentPending = null;
                 if (_siblingPending?.OperationId == completed.OperationId) _siblingPending = null;
-                PendingByRequestId.Remove(_pendingOperation.RequestId);
-                _pendingOperation = null;
+                FinishPending();
                 _primitiveOperationJson = null;
                 TeamForgeTransformSyncService.CompleteHierarchyReconciliation(
                     completed.SceneId,
@@ -503,8 +501,7 @@ namespace EunSung.TeamForge
                 (!string.IsNullOrWhiteSpace(message.operationId) && message.operationId == _pendingOperation.OperationId))
             {
                 var rejected = _pendingOperation;
-                PendingByRequestId.Remove(rejected.RequestId);
-                _pendingOperation = null;
+                FinishPending();
                 if (SendsAgain(rejected, message)) return;
                 if (MarkRenameForReview(rejected, "The Coordinator rejected the rename (" + message.reason + ").") ||
                     MarkReparentForReview(rejected, "The Coordinator rejected the reparent (" + message.reason + ").") ||
@@ -640,11 +637,8 @@ namespace EunSung.TeamForge
             if (RefuseComponentEdits(message.requestId, message.code, message.message)) return;
             if (PendingByRequestId.TryGetValue(message.requestId, out var pending))
             {
-                PendingByRequestId.Remove(message.requestId);
-                if (_pendingOperation?.RequestId == message.requestId)
-                {
-                    _pendingOperation = null;
-                }
+                if (_pendingOperation == pending) FinishPending();
+                else PendingByRequestId.Remove(message.requestId);
                 _conflictCount += 1;
                 if (MarkRenameForReview(pending, "The Coordinator rejected the rename (" + message.code + ").") ||
                     MarkReparentForReview(pending, "The Coordinator rejected the reparent (" + message.code + ").") ||

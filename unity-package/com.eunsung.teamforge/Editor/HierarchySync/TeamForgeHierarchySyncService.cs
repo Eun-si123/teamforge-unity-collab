@@ -32,6 +32,8 @@ namespace EunSung.TeamForge
         private static IAuthorityView Authority => TeamForgeAuthorityView.Current;
 
         private static TeamForgePendingHierarchyOperation _pendingOperation;
+        // Sent together with it. They are answered in this order.
+        private static readonly Queue<TeamForgePendingHierarchyOperation> PendingAfter = new Queue<TeamForgePendingHierarchyOperation>();
         private static bool _wasConnected;
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
@@ -111,9 +113,24 @@ namespace EunSung.TeamForge
 
         internal static bool IsOperationPendingFor(string sceneId, string objectId)
         {
-            return _pendingOperation != null &&
-                   _pendingOperation.SceneId == sceneId &&
-                   _pendingOperation.ObjectId == objectId;
+            foreach (var pending in AllPending())
+                if (pending.SceneId == sceneId && pending.ObjectId == objectId) return true;
+            return false;
+        }
+
+        private static IEnumerable<TeamForgePendingHierarchyOperation> AllPending()
+        {
+            if (_pendingOperation == null) yield break;
+            yield return _pendingOperation;
+            foreach (var pending in PendingAfter) yield return pending;
+        }
+
+        // The oldest one was answered, or is given up.
+        private static void FinishPending()
+        {
+            if (_pendingOperation == null) return;
+            PendingByRequestId.Remove(_pendingOperation.RequestId);
+            _pendingOperation = PendingAfter.Count != 0 ? PendingAfter.Dequeue() : null;
         }
 
         internal static bool IsReconciliationPendingFor(
@@ -228,6 +245,7 @@ namespace EunSung.TeamForge
                 AuthoritativeSceneIds.Clear();
                 if (LastShared.SceneIds.Count == 0) ForgetExpectedValues();
                 _pendingOperation = null;
+                PendingAfter.Clear();
                 _receivedSnapshot = false;
                 _scanScheduled = false;
                 _recoveryBlocked = false;
@@ -241,6 +259,7 @@ namespace EunSung.TeamForge
                 var reopened = new List<string>(ReopenedSceneIds);
                 ReopenedSceneIds.Clear();
                 _pendingOperation = null;
+                PendingAfter.Clear();
                 _receivedSnapshot = false;
                 _scanScheduled = false;
                 _recoveryBlocked = false;
@@ -673,9 +692,9 @@ namespace EunSung.TeamForge
             return message;
         }
 
-        private static void SendOperation(HierarchyOperationMessage message)
+        private static bool SendOperation(HierarchyOperationMessage message, bool isMore = false)
         {
-            if (message == null) return;
+            if (message == null) return false;
             var pending = new TeamForgePendingHierarchyOperation(
                 message.operationId,
                 message.requestId,
@@ -685,27 +704,27 @@ namespace EunSung.TeamForge
                 baseRevision: message.baseRevision);
             if (message.prefabParts != null) pending.PartIds = Array.ConvertAll(message.prefabParts, part => part.objectId);
             if (message.kind is "rename_object" or "set_active_state" or "set_object_settings" or "reparent_object") pending.Edit = message;
-            TrySendOperation(message, pending);
+            return TrySendOperation(message, pending, isMore);
         }
 
-        private static bool TrySendOperation(object message, TeamForgePendingHierarchyOperation pending)
+        // With `isMore`, together with those that were sent just before.
+        private static bool TrySendOperation(object message, TeamForgePendingHierarchyOperation pending, bool isMore = false)
         {
-            if (_pendingOperation != null) return false;
+            if (_pendingOperation != null && !isMore) return false;
             if (!TeamForgeColliderSyncService.IsSceneEditReady(pending.SceneId))
             {
                 _colliderSceneReady = false;
                 SetStatus("Waiting for Collider Scene admission; the local Hierarchy delta is preserved.");
                 return false;
             }
-            _pendingOperation = pending;
-            PendingByRequestId[pending.RequestId] = pending;
             if (!TeamForgeConnectionService.SendHierarchy(message, "Hierarchy operation"))
             {
-                PendingByRequestId.Remove(pending.RequestId);
-                _pendingOperation = null;
                 SetStatus("Hierarchy operation could not be sent; local change remains pending review.");
                 return false;
             }
+            PendingByRequestId[pending.RequestId] = pending;
+            if (_pendingOperation == null) _pendingOperation = pending;
+            else PendingAfter.Enqueue(pending);
             SetStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
             RaiseChanged();
             return true;

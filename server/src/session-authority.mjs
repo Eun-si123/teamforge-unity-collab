@@ -694,7 +694,7 @@ export class SessionAuthority {
       case "hierarchy_seed":
         return this.#handleHierarchySeed(command.connection, command.message, command.nowUnixMs);
       case "hierarchy_operation":
-        return this.#handleHierarchyOperation(command.connection, command.message, command.nowUnixMs);
+        return this.#handleHierarchyOperation(command.connection, command.message, command.nowUnixMs, command.batch);
       case "asset_edit":
         return this.#handleAssetEdit(command.connection, command.message);
       case "asset_file":
@@ -1206,7 +1206,8 @@ export class SessionAuthority {
     return { effects };
   }
 
-  #handleHierarchyOperation(connection, message, timestamp) {
+  // `batch` has the revisions that the creations before this one, in the same frame, made.
+  #handleHierarchyOperation(connection, message, timestamp, batch) {
     const missingCapability = this.#requireCapability(connection, "supportsHierarchySync", message.requestId);
     if (missingCapability) return { effects: [missingCapability] };
     const effects = [];
@@ -1279,7 +1280,7 @@ export class SessionAuthority {
     const unsupported = unsupportedHierarchyChange(session, connection, message, existing);
     if (unsupported) return (unsupported.isPeer ? conflict : refuse)(unsupported.code, unsupported.detail);
 
-    const prepared = prepareHierarchyOperation(session, message, connection, this.config, targetLockedByOther, timestamp);
+    const prepared = prepareHierarchyOperation(session, message, connection, this.config, targetLockedByOther, timestamp, batch?.revisions);
     if (prepared.conflict) return conflict(prepared.conflict, prepared.reason, prepared.authoritativeObject ?? null);
     if (message.kind === "delete_object" && prepared.deletedObjectIds.some(id => isLockedByOther(objectKeyForHierarchy(sceneId, id))))
       return conflict("subtree_locked_by_other_user", "Delete was blocked because an object in the subtree is locked by another connection.");
@@ -1338,6 +1339,7 @@ export class SessionAuthority {
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
       noteHierarchyStructureChange(session, message.kind, sceneId, prepared);
+      batch?.revisions.add(prepared.serverRevision);
       const released = [];
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);

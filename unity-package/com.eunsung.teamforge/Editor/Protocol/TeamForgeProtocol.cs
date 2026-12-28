@@ -225,6 +225,8 @@ namespace EunSung.TeamForge
         // realtimeBatchEnabled, which needs Transform Sync.
         public bool realtimeBatchEnabled;
         public int maxRealtimeBatchItems;
+        // Whether new objects can come in batches too.
+        public bool realtimeBatchCreations;
         public int maxLocksPerConnection;
         // Sent with realtimeBatchEnabled by newer servers only; 0 otherwise.
         // How many batched items one rate unit covers, and the units allowed

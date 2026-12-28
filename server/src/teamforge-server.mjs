@@ -978,11 +978,12 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
-  function handleHierarchyOperation(socket, state, message) {
+  function handleHierarchyOperation(socket, state, message, batch = undefined) {
     withDurableSource(socket,state,message,() => executeAuthorityCommand({
       type: "hierarchy_operation",
       connection: state,
       message,
+      batch,
       nowUnixMs: Date.now(),
     }));
   }
@@ -1149,12 +1150,13 @@ export function createTeamForgeServer(options = {}) {
       socket.close(1008, "rate_limited");
       return;
     }
+    const batch = { revisions: new Set() };
     inDurableGroup(state, () => {
       for (const item of message.messages) {
         if (socket.readyState !== WebSocket.OPEN) break;
         if (!admitRealtimeRequest(socket, state, item)) continue;
-        // The batch was validated to hold only lock and Transform items.
-        messageHandlers.get(item.type)(socket, state, item);
+        // The batch was validated to hold only lock, Transform and creation items.
+        messageHandlers.get(item.type)(socket, state, item, batch);
       }
     });
   }
@@ -1720,6 +1722,7 @@ export function createTeamForgeServer(options = {}) {
       // own message budget instead of a guess that fits every server.
       ...(state.supportsRealtimeBatch ? { realtimeBatchEnabled: true,
         maxRealtimeBatchItems: realtimeBatchItemLimit(config),
+        realtimeBatchCreations: state.supportsHierarchySync === true,
         maxLocksPerConnection: config.maxLocksPerConnection,
         realtimeBatchItemsPerRateUnit: REALTIME_BATCH_ITEMS_PER_RATE_UNIT,
         rateLimitPerSecond: config.rateLimitPerSecond } : {}),
