@@ -27,6 +27,8 @@ namespace EunSung.TeamForge
             // happened meanwhile can be put into the Scene that comes back.
             // Joining again merges it, as it does after compiling.
             internal static bool RejoinsAfterPlay;
+            // Made without a connection, on objects that Play Mode replaces.
+            internal static KeptEdits EditsBeforePlay;
         }
 
         // The open Scene is, or is about to be, the one that Play Mode throws away.
@@ -126,6 +128,7 @@ namespace EunSung.TeamForge
                 TeamForgeSavedIdentityOwners.LeaveEditMode(() =>
                 {
                     NoteReferencesToRenewed();
+                    KeptScenes.EditsBeforePlay = !_wasConnected && ComponentEdits.Session.Length != 0 ? CaptureEdits() : null;
                     KeptScenes.Kept = CaptureKeptScenes();
                 });
                 // An object that no file has is another one afterwards, and
@@ -264,8 +267,16 @@ namespace EunSung.TeamForge
             foreach (var scene in kept.scenes) RestoreKeptScene(scene, references, compiled);
             if (LastShared.SceneIds.Contains(kept.deletingSceneId)) LastShared.OwnDeletion = (kept.deletingSceneId, kept.deletingObjectId);
             LastShared.OwnCreation.UnionWith(kept.creating);
-            if (!compiled) return;
-            TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;
+            if (compiled) TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;
+            else
+            {
+                if (KeptScenes.EditsBeforePlay == null) return;
+                var session = ComponentEdits.Session;
+                ComponentEdits.Clear();
+                ComponentEdits.Session = session;
+                ComponentEdits.Kept = KeptScenes.EditsBeforePlay;
+            }
+            KeptScenes.EditsBeforePlay = null;
             // What the user does before there is a connection again is an edit too.
             if (_wasConnected) return;
             foreach (var sceneId in new List<string>(LastShared.SceneIds))

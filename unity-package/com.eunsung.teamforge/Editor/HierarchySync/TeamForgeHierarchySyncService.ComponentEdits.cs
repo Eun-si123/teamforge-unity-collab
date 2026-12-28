@@ -51,6 +51,8 @@ namespace EunSung.TeamForge
                 new Dictionary<string, HashSet<(string, int)>>(StringComparer.Ordinal);
             // From before scripts were compiled, until the first snapshot.
             internal static KeptEdits Kept;
+            // As of the connection, whose first snapshot has not come yet. Until then nothing tells what an edit is.
+            internal static KeptEdits AtConnection;
             // The Session these edits belong to, also while the connection is gone.
             internal static string Session = string.Empty;
 
@@ -112,6 +114,7 @@ namespace EunSung.TeamForge
             ComponentEdits.Refused.Clear();
             if (ComponentEdits.Kept?.session != session) ComponentEdits.Kept = null;
             ComponentEdits.Session = session;
+            ComponentEdits.AtConnection = LastShared.SceneIds.Count == 0 ? null : CaptureEdits();
         }
 
         // Without a connection, only a change to what this Editor saw before it

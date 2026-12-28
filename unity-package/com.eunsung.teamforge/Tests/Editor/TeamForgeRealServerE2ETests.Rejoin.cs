@@ -347,6 +347,40 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Play Mode replaces the objects on which these edits were noted.
+        [UnityTest]
+        public IEnumerator RealServer_WhatWasChangedWithoutAConnectionBeforePlayModeIsShared()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Lamp", typeof(TeamForgeComponentEditProbe))))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-before-play");
+                yield return Until(() => SharedRow(GameObject.Find("Lamp")) != null, "the saved Scene to be shared");
+                var made = new GameObject("Made");
+                Undo.RegisterCreatedObjectUndo(made, "Create");
+                yield return Until(() => teammate.Rows.Count == 2 && SharedRow(made) != null, "a new object to be shared");
+                yield return live.Leave();
+                Edit(GameObject.Find("Lamp").GetComponent<TeamForgeComponentEditProbe>(), "title", property => property.stringValue = "Before");
+                foreach (var name in new[] { "Lamp", "Made" }) Undo.AddComponent<Rigidbody>(GameObject.Find(name));
+                yield return null;
+                EditorSettings.enterPlayModeOptionsEnabled = true;
+                EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload;
+                yield return new EnterPlayMode(false);
+                yield return null;
+                yield return new ExitPlayMode();
+                Edit(GameObject.Find("Lamp").GetComponent<TeamForgeComponentEditProbe>(), "speed", property => property.floatValue = 7f);
+                yield return null;
+                yield return live.Connect("ci-before-play");
+                bool HasBody(string name) => SharedRow(GameObject.Find(name))?.ComponentEdits is { } edits && Array.Exists(edits, edit => edit.type.StartsWith("UnityEngine.Rigidbody,"));
+                yield return Until(() => HasBody("Lamp") && HasBody("Made"), "the Components from before Play Mode");
+                var lamp = SharedRow(GameObject.Find("Lamp"));
+                yield return Until(() => HasShared(lamp.SceneId, lamp.ObjectId, "title", "Before") && HasShared(lamp.SceneId, lamp.ObjectId, "speed", "7"), "the values");
+                yield return live.UntilSameAsServer(GameObject.Find("Lamp").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
         {

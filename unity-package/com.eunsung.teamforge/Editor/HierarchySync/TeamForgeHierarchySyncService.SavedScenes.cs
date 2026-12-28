@@ -103,7 +103,9 @@ namespace EunSung.TeamForge
             {
                 if (Held.HasUnsent(sceneId)) continue;
                 SavedToNote.Remove(sceneId);
-                if (TryFindLoadedScene(sceneId, out var scene)) KeepSavedScene(scene);
+                if (!TryFindLoadedScene(sceneId, out var scene)) continue;
+                if (scene.isDirty) NoteSentWork(scene);
+                else KeepSavedScene(scene);
             }
         }
 
@@ -114,15 +116,47 @@ namespace EunSung.TeamForge
         // sent all the same, and would otherwise be sent again each time it is opened.
         private static void NoteSentWork(Scene scene)
         {
-            if (!_receivedSnapshot || IsPlayScene || HasUnsentComponents || !TryGetSceneId(scene, out var sceneId) ||
-                !(TryReadSavedScene(sceneId, scene) is { unsent: true } saved)) return;
-            if (!scene.isDirty) KeepSavedScene(scene);
-            else WriteSavedScene(sceneId, scene, () =>
+            // One that was just opened, or that waits for something else, does not show yet what was shared.
+            if (!_receivedSnapshot || _recoveryBlocked || PlayEdits.Count != 0 || IsPlayScene || HasUnsentComponents ||
+                !TryGetSceneId(scene, out var sceneId) || ReopenedSceneIds.Contains(sceneId) ||
+                !(TryReadSavedScene(sceneId, scene) is { unsent: true } saved) || !(CaptureSavedScene(sceneId, scene) is { unsent: false } now)) return;
+            if (scene.isDirty) (saved.unsent, saved.edits, saved.inOtherScene) = (false, now.edits, now.inOtherScene);
+            else saved = now;
+            WriteSavedScene(sceneId, scene, () => saved);
+        }
+
+        // Whether the Scene shows other objects than the rows, or shows them in another way.
+        private static bool DiffersFromRows(KeptScene kept, List<GameObject> objects)
+        {
+            var idOf = new Dictionary<GameObject, string>();
+            for (var index = 0; index < objects.Count; index++)
+                if (kept.ids[index].Length != 0) idOf[objects[index]] = kept.ids[index];
+            var orders = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var rows = new List<TeamForgeHierarchyState>();
+            for (var index = 0; index < objects.Count; index++)
             {
-                if (CaptureSavedScene(sceneId, scene) is { unsent: false } now)
-                    (saved.unsent, saved.edits, saved.inOtherScene) = (false, now.edits, now.inOtherScene);
-                return saved;
-            });
+                var target = objects[index];
+                if (!LastShared.Rows.TryGetValue(Key(kept.sceneId, kept.ids[index]), out var row))
+                {
+                    // What no file has is of no matter here.
+                    if (index < kept.saved) return true;
+                    continue;
+                }
+                rows.Add(row);
+                if (row.Name != NameOf(target) ||
+                    (!string.IsNullOrEmpty(row.ActiveState) && row.ActiveState != TeamForgeHierarchyState.ActiveStateOf(target)) ||
+                    (row.TracksObjectSettings &&
+                        (row.Tag != target.tag || row.Layer != target.layer || row.StaticFlags != TeamForgeHierarchyState.StaticFlagsOf(target))) ||
+                    (OwnPose(target, row) is { } pose && SharedPoseFor(row, target) is { } shared && !pose.ApproximatelyEquals(shared))) return true;
+                var parent = target.transform.parent;
+                var parentId = parent == null || !idOf.TryGetValue(parent.gameObject, out var known) ? string.Empty : known;
+                if (!orders.TryGetValue(parentId, out var ids)) orders.Add(parentId, ids = new List<string>());
+                ids.Add(row.ObjectId);
+            }
+            if (rows.Count != kept.rows.Count) return true;
+            foreach (var order in SiblingOrders(rows))
+                if (!orders.TryGetValue(order.Key, out var ids) || string.Join("\n", ids) != string.Join("\n", order.Value)) return true;
+            return false;
         }
 
         // Null when nothing is known of what the Session has.
@@ -157,7 +191,7 @@ namespace EunSung.TeamForge
                 var inOtherScene = Held.InOtherSceneFrom(sceneId);
                 return new SavedScene
                 {
-                    unsent = inOtherScene.Count != 0 || Held.HasUnsent(sceneId) || edits.rows.Count != 0 || edits.components.Exists(entry => entry.isChanged) ||
+                    unsent = inOtherScene.Count != 0 || DiffersFromRows(kept, objects) || Held.HasUnsent(sceneId) || edits.rows.Count != 0 || edits.components.Exists(entry => entry.isChanged) ||
                         edits.structures.Exists(entry => !ComponentEdits.Refused.ContainsKey(entry.key)),
                     inOtherScene = inOtherScene,
                     run = RunOfUnity(),
@@ -259,8 +293,8 @@ namespace EunSung.TeamForge
         // The file is as everyone has the Scene, which it says by itself only now.
         private static void KeepSavedSceneAsJoined(Scene scene)
         {
-            if (scene.isDirty || !TryGetSceneId(scene, out var sceneId)) return;
-            if (TryReadSavedScene(sceneId, scene) == null) KeepSavedScene(scene);
+            if (!TryGetSceneId(scene, out var sceneId)) return;
+            if (!scene.isDirty && TryReadSavedScene(sceneId, scene) == null) KeepSavedScene(scene);
             SavedToNote.Add(sceneId);
         }
 

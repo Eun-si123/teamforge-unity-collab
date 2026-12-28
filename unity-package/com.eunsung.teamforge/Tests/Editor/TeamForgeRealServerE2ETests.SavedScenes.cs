@@ -428,6 +428,64 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // It was closed before there was a connection again, and what it has came with its file alone.
+        [UnityTest]
+        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground")))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-opened-later");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Jar", typeof(TeamForgeComponentEditProbe)), cave);
+                foreach (var name in new[] { "Rock", "Old" }) SceneManager.MoveGameObjectToScene(new GameObject(name), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Old")) != null && teammate.IsAnswered, "the second Scene to be shared");
+                var (caveId, jarId, rockId, oldId) = (SharedRow(GameObject.Find("Jar")).SceneId, SharedRow(GameObject.Find("Jar")).ObjectId,
+                    SharedRow(GameObject.Find("Rock")).ObjectId, SharedRow(GameObject.Find("Old")).ObjectId);
+                teammate.SceneId = caveId;
+
+                foreach (var isDeleted in new[] { false, true })
+                {
+                    yield return live.Leave();
+                    cave = SceneManager.GetSceneByPath(cavePath);
+                    if (!isDeleted)
+                    {
+                        // Only this, as nothing else says that there is something to share.
+                        Undo.RecordObject(GameObject.Find("Rock"), "Hide");
+                        GameObject.Find("Rock").SetActive(false);
+                    }
+                    else
+                    {
+                        Edit(GameObject.Find("Jar").GetComponent<TeamForgeComponentEditProbe>(), "title", property => property.stringValue = "Honey");
+                        Undo.AddComponent<Rigidbody>(GameObject.Find("Jar"));
+                        Undo.DestroyObjectImmediate(GameObject.Find("Old"));
+                    }
+                    Undo.FlushUndoRecordObjects();
+                    yield return null;
+                    Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                    EditorSceneManager.CloseScene(cave, true);
+                    yield return live.Connect("ci-opened-later");
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Session again");
+                    teammate.Move(jarId, new Vector3(0f, isDeleted ? 2f : 1f, 0f));
+                    yield return Until(() => teammate.IsAnswered, "the teammate's move");
+                    cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                    if (!isDeleted) yield return Until(() => teammate.Rows[rockId].activeState == TeamForgeHierarchyState.Inactive, "the hidden object");
+                    else
+                        yield return Until(() => !teammate.Rows.ContainsKey(oldId) && HasShared(caveId, jarId, "title", "Honey") &&
+                            SharedRow(GameObject.Find("Jar")).ComponentEdits.Any(edit => edit.type.StartsWith("UnityEngine.Rigidbody,")), "what was changed in it");
+                    yield return live.UntilSameAsServer(cave);
+                    Assert.That(GameObject.Find("Jar").transform.localPosition.y, Is.EqualTo(isDeleted ? 2f : 1f));
+                }
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
         // Such as version control. What was known is of the file before that.
         [UnityTest]
         public IEnumerator RealServer_ASceneFileThatSomethingElseWroteFollowsTheSession()

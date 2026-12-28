@@ -179,7 +179,7 @@ namespace EunSung.TeamForge
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, string.Empty, null);
             if (firstSnapshot) FinishRejoin();
             ConfirmPrimitiveDeletes();
-            ComponentEdits.Kept = null;
+            (ComponentEdits.Kept, ComponentEdits.AtConnection) = (null, null);
             ObserveSelectedComponents();
             RecordAllComponents();
             SetStatus(
