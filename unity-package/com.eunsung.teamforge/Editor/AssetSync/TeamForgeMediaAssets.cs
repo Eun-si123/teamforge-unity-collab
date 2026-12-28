@@ -828,9 +828,9 @@ namespace EunSung.TeamForge
             var (guid, path) = (_sent.Guid, _sent.Path);
             _sent = null;
             // For the other, the teammate's file came first and takes its place.
-            if (error.code != "asset_media_outdated")
-                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge
-                    : error.code == "asset_media_limit" ? "this Session cannot hold more files" : "the Coordinator did not take it");
+            if (error.code == "asset_media_limit") TeamForgeNewAssets.NoticeFull(path);
+            else if (error.code != "asset_media_outdated")
+                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge : "the Coordinator did not take it");
             TeamForgeNewAssets.MediaSettled();
         }
 
