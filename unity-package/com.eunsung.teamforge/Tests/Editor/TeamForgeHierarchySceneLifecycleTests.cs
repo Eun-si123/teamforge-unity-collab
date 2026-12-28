@@ -6094,7 +6094,7 @@ namespace EunSung.TeamForge.Tests
                     Registry = (TeamForgeHierarchyRegistry)Field(hierarchy, "Authoritative").GetValue(null);
                     foreach (var name in new[] { "_objects", "_children", "_tombstones" })
                         SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), name).GetValue(Registry));
-                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "RetriedSeedSceneIds", "RejectedSeedSceneIds", "LocalObjectByKey", "KeptValuesByKey", "ReportedMissingAssets", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
+                    foreach (var name in new[] { "PendingByRequestId", "PendingAfter", "PendingSeeds", "RetriedSeedSceneIds", "RejectedSeedSceneIds", "LocalObjectByKey", "KeptValuesByKey", "ReportedMissingAssets", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
                         SaveAndClear(Field(hierarchy, name).GetValue(null));
 
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeHierarchySceneLifecycleTests");
@@ -6723,7 +6723,7 @@ namespace EunSung.TeamForge.Tests
                 }
                 else
                 {
-                    var add = _collection.GetType().GetMethod("Add");
+                    var add = _collection.GetType().GetMethod("Add") ?? _collection.GetType().GetMethod("Enqueue");
                     foreach (var item in _items) add.Invoke(_collection, new[] { item });
                 }
             }
