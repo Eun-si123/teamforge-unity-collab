@@ -185,6 +185,8 @@ namespace EunSung.TeamForge
             SetStatus(
                 $"Hierarchy snapshot ready at revision {snapshot.serverRevision} " +
                 $"({states.Count} object(s), {snapshot.tombstones.Length} tombstone(s)).");
+            foreach (var sceneId in snapshotSceneIds)
+                if (TryFindLoadedScene(sceneId, out var joined)) KeepSavedSceneAsJoined(joined);
             TrySeedMissingCleanScenes();
             _scanScheduled = true;
         }
@@ -211,6 +213,7 @@ namespace EunSung.TeamForge
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(pending.States, pending.SceneId, null);
             RecordAllComponents();
+            if (TryFindLoadedScene(pending.SceneId, out var seeded)) KeepSavedSceneAsJoined(seeded);
             SetStatus(message.idempotent
                 ? $"Hierarchy baseline for {ShortId(pending.SceneId)} already matched the server."
                 : $"Hierarchy baseline for {ShortId(pending.SceneId)} was seeded.");

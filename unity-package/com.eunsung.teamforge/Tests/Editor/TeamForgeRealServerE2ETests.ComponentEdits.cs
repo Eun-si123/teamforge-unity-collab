@@ -563,7 +563,9 @@ namespace EunSung.TeamForge.Tests
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
                 $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
-                (SavedSceneSession.Open is { } open ? "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
+                $"Waiting: {TeamForgeHierarchySyncService.Waiting}. " +
+                (SavedSceneSession.Open is { } open ? $"The teammate has {string.Join(", ", open.Teammate.Rows.Values.Take(20).Select(row => row.name))}. " +
+                    "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
         }
 
         private static HierarchyOperationMessage TeammateEdit(GameObject target, Component component, string path, string kind, string value)
