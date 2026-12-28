@@ -473,6 +473,48 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // How its instance there changes is not known without the Scene, so the Prefab waits for it.
+        [UnityTest]
+        public IEnumerator RealServer_APrefabEditedWhileItsSceneWasClosedIsSharedOnceItIsOpened()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-closed-prefab");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var tower = new GameObject("Tower");
+                new GameObject("Base").transform.SetParent(tower.transform, false);
+                var path = $"{live.Folder}/{Guid.NewGuid():N}.prefab";
+                var asset = PrefabUtility.SaveAsPrefabAsset(tower, path);
+                UnityEngine.Object.DestroyImmediate(tower);
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Jar"), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Jar")) != null && teammate.IsAnswered, "the second Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Jar")).SceneId;
+                int InCave() => teammate.Rows.Values.Count(row => row.sceneId == teammate.SceneId);
+                Undo.RegisterCreatedObjectUndo((GameObject)PrefabUtility.InstantiatePrefab(asset, cave), "Place");
+                yield return Until(() => InCave() == 3 && teammate.IsAnswered, "the instance to be shared");
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                EditorSceneManager.CloseScene(cave, true);
+
+                using (var edited = new PrefabUtility.EditPrefabContentsScope(path))
+                    new GameObject("Middle").transform.SetParent(edited.prefabContentsRoot.transform, false);
+                AssetDatabase.SaveAssets();
+                for (var end = EditorApplication.timeSinceStartup + 2.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(InCave(), Is.EqualTo(3));
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                yield return Until(() => InCave() == 4 && teammate.Rows.Values.Any(row => row.name == "Middle") && teammate.IsAnswered, "the new part to be shared");
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
         // Neither the new Component nor those of the new object are sent yet when the Scene closes.
         [UnityTest]
         public IEnumerator RealServer_ComponentsOfASceneThatIsSavedAndClosedAtOnceAreSharedOnceItIsOpenedAgain()

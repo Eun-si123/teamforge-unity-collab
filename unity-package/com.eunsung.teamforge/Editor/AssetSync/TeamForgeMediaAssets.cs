@@ -380,6 +380,15 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // One of these files that had to wait. False for any other.
+        internal static bool SendAgain(string guid)
+        {
+            if (!Shared.ContainsKey(guid)) return false;
+            Changed.Add(guid);
+            ToRead.Add(guid);
+            return true;
+        }
+
         // As a teammate did.
         internal static void NoteMoved(string guid, string path, string stampBefore)
         {
@@ -562,6 +571,11 @@ namespace EunSung.TeamForge
                 NotShared(guid, path, reason);
                 TeamForgeNewAssets.MediaSettled();
             }
+            else if (Shared.ContainsKey(guid) && TeamForgeMediaFiles.IsModel(path) && TeamForgeHierarchySyncService.IsPlacedInClosedScene(path))
+            {
+                TeamForgeNewAssets.WaitForScene(guid, path);
+                TeamForgeNewAssets.MediaSettled();
+            }
             else
             {
                 ToSend.RemoveAll(file => file.Guid == guid);
@@ -578,8 +592,7 @@ namespace EunSung.TeamForge
             if (!_hasScripts && TeamForgeMediaFiles.IsCode(path, version.Meta)) return "it writes a C# script";
             if (!TeamForgeMediaFiles.IsValidMeta(version.Meta, guid, path)) return "only a file that Unity's own importer imports can be";
             if (Encoding.UTF8.GetByteCount(JsonUtility.ToJson(FileOf(guid, path, version))) > MaximumStateBytes) return "it has too many import settings";
-            return Shared.ContainsKey(guid) && TeamForgeMediaFiles.IsModel(path) && TeamForgeHierarchySyncService.IsPlacedInClosedScene(path)
-                ? "a shared Scene that is not open here has an instance with other parts" : null;
+            return null;
         }
 
         private static string TooLarge => $"it is larger than {TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB";

@@ -378,6 +378,7 @@ namespace EunSung.TeamForge
                     }
                     TrySeedMissingCleanScenes();
                 }
+                TeamForgeNewAssets.SceneOpened();
             }
         }
 

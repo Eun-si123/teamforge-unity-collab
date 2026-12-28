@@ -97,6 +97,8 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, string> Scenes = new Dictionary<string, string>(StringComparer.Ordinal);
         // Prefabs with a model in them that is still on its way to the Coordinator.
         private static readonly List<string> AfterMedia = new List<string>();
+        // Prefabs and models with an instance in a shared Scene that is not open here.
+        private static readonly HashSet<string> AfterScene = new HashSet<string>(StringComparer.Ordinal);
 
         // Hierarchy edits wait for these: they can use what is on its way.
         internal static bool HasUnsent => TeamForgeConnectionService.AssetFilesAvailable && (ToSend.Count != 0 || SentByRequest.Count != 0);
@@ -154,6 +156,7 @@ namespace EunSung.TeamForge
             ToRead.Clear();
             Scenes.Clear();
             AfterMedia.Clear();
+            AfterScene.Clear();
             OtherKinds.Clear();
         }
 
@@ -196,6 +199,7 @@ namespace EunSung.TeamForge
             public List<string> deferredText = new List<string>();
             public List<string> deferredMedia = new List<string>();
             public List<string> toSend = new List<string>();
+            public List<string> afterScene = new List<string>();
             public List<string> toRead = new List<string>();
             public List<string> shared = new List<string>();
             public List<string> hashes = new List<string>();
@@ -227,6 +231,7 @@ namespace EunSung.TeamForge
             foreach (var sent in SentByRequest.Values) kept.toSend.Add(sent.Guid);
             kept.toSend.AddRange(ToSend);
             kept.toSend.AddRange(AfterMedia);
+            kept.afterScene.AddRange(AfterScene);
             kept.media = TeamForgeMediaAssets.Keep();
             kept.toRead.AddRange(ToRead);
             kept.shared.AddRange(Shared.Keys);
@@ -264,6 +269,7 @@ namespace EunSung.TeamForge
             if (kept.deferredText != null) DeferredText.UnionWith(kept.deferredText);
             if (kept.deferredMedia != null) DeferredMedia.UnionWith(kept.deferredMedia);
             ToSend.AddRange(kept.toSend);
+            if (kept.afterScene != null) AfterScene.UnionWith(kept.afterScene);
             foreach (var guid in kept.toRead) ToRead.Enqueue(guid);
             for (var index = 0; index < kept.shared.Count; index++) Shared[kept.shared[index]] = kept.hashes[index];
             for (var index = 0; index < kept.renamed.Count; index++) Renamed[kept.renamed[index]] = (kept.renamedTexts[index], kept.renamedVersions[index]);
@@ -413,6 +419,20 @@ namespace EunSung.TeamForge
         {
             foreach (var guid in AfterMedia) if (!ToSend.Contains(guid)) ToSend.Add(guid);
             AfterMedia.Clear();
+        }
+
+        // How its instances there would change is only known with the Scene.
+        internal static void WaitForScene(string guid, string path)
+        {
+            if (AfterScene.Add(guid)) TeamForgeDiagnostics.Warning(
+                $"'{path}' is not shared yet: a shared Scene that is not open here has an instance with other parts. Teammates get it once you open that Scene.");
+        }
+
+        internal static void SceneOpened()
+        {
+            foreach (var guid in AfterScene)
+                if (!TeamForgeMediaAssets.SendAgain(guid) && !ToSend.Contains(guid)) ToSend.Add(guid);
+            AfterScene.Clear();
         }
 
         // A Prefab or model inside this Prefab. Without a texture or script it
@@ -790,7 +810,7 @@ namespace EunSung.TeamForge
                 if (hash == shared || VersionOf(guid, path) == shared) return;
                 if (TeamForgeHierarchySyncService.IsPlacedInClosedScene(path))
                 {
-                    NotShared(path, "a shared Scene that is not open here has an instance with other parts");
+                    WaitForScene(guid, path);
                     return;
                 }
             }
