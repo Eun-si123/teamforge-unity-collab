@@ -17,16 +17,19 @@ namespace EunSung.TeamForge
 
     public sealed class TeamForgeDoctorResult
     {
-        public TeamForgeDoctorResult(string name, TeamForgeDoctorLevel level, string message)
+        public TeamForgeDoctorResult(string name, TeamForgeDoctorLevel level, string message, string korean = null)
         {
             Name = name;
             Level = level;
             Message = message;
+            Korean = korean;
         }
 
         public string Name { get; }
         public TeamForgeDoctorLevel Level { get; }
         public string Message { get; }
+        // For the window, with what it is about. The report is the same for everyone.
+        internal string Korean { get; }
     }
 
     public static class TeamForgeDoctor
@@ -88,11 +91,12 @@ namespace EunSung.TeamForge
         }
 
         // Without them, a number of warnings tells nobody what to look at.
-        internal static string ToReview(IEnumerable<TeamForgeDoctorResult> results)
+        internal static string ToReview(IEnumerable<TeamForgeDoctorResult> results, bool korean = false)
         {
             var lines = new StringBuilder();
             foreach (var result in results)
-                if (result.Level is TeamForgeDoctorLevel.Fail or TeamForgeDoctorLevel.Warning) lines.Append("\n· ").Append(result.Name).Append(": ").Append(result.Message);
+                if (result.Level is TeamForgeDoctorLevel.Fail or TeamForgeDoctorLevel.Warning)
+                    lines.Append("\n· ").Append(korean && result.Korean != null ? result.Korean : result.Name + ": " + result.Message);
             return lines.ToString();
         }
 
@@ -156,7 +160,10 @@ namespace EunSung.TeamForge
                 pass ? TeamForgeDoctorLevel.Pass : TeamForgeDoctorLevel.Warning,
                 pass ? version : experimental
                     ? $"{version} · experimental Unity 6000.6; verify this exact Editor and workflow before relying on it."
-                    : $"{version} · package targets Unity 6000.3; stable Unity 6000.6 is experimental.");
+                    : $"{version} · package targets Unity 6000.3; stable Unity 6000.6 is experimental.",
+                experimental
+                    ? $"Unity {version}: 시험 지원 버전입니다. 중요한 작업 전에 이 버전에서 잘 되는지 확인하세요."
+                    : $"Unity {version}: 지원 버전이 아닙니다. 6000.3을 권장합니다.");
         }
 
         private static void CheckPackage(List<TeamForgeDoctorResult> results)
@@ -168,7 +175,8 @@ namespace EunSung.TeamForge
             results.Add(new TeamForgeDoctorResult(
                 "Package",
                 pass ? TeamForgeDoctorLevel.Pass : TeamForgeDoctorLevel.Fail,
-                pass ? $"{packageInfo.name} {packageInfo.version}" : "TeamForge package metadata does not match the running assembly."));
+                pass ? $"{packageInfo.name} {packageInfo.version}" : "TeamForge package metadata does not match the running assembly.",
+                "Package: 실행 중인 TeamForge가 설치된 Package와 다릅니다. Unity를 다시 시작하세요."));
         }
 
         private static void CheckProjectIdentity(List<TeamForgeDoctorResult> results)
@@ -188,7 +196,8 @@ namespace EunSung.TeamForge
                 descriptor == null ? TeamForgeDoctorLevel.Warning : TeamForgeDoctorLevel.Pass,
                 descriptor == null
                     ? "Not initialized yet. Start Collaboration or use Fix Safe Issues."
-                    : $"UUID {descriptor.projectUuid}"));
+                    : $"UUID {descriptor.projectUuid}",
+                "Project 정보: 아직 만들지 않았습니다. 협업을 시작하거나 안전한 문제 수정을 누르세요."));
         }
 
         private static void CheckSceneBaseline(List<TeamForgeDoctorResult> results)
@@ -256,7 +265,10 @@ namespace EunSung.TeamForge
                 uri.IsLoopback ? TeamForgeDoctorLevel.Warning : TeamForgeDoctorLevel.Fail,
                 uri.IsLoopback
                     ? "No token configured. Acceptable only for a loopback development server."
-                    : "No token configured for a non-loopback server."));
+                    : "No token configured for a non-loopback server.",
+                uri.IsLoopback
+                    ? "접속 코드: 없습니다. 이 PC에서만 쓰는 개발용 서버일 때만 괜찮습니다."
+                    : "접속 코드: 다른 PC에서 접속할 수 있는 서버인데 접속 코드가 없습니다."));
         }
 
         internal static TeamForgeDoctorResult CaptureProjectPath(string assetsPath)
@@ -286,7 +298,8 @@ namespace EunSung.TeamForge
                 level,
                 level == TeamForgeDoctorLevel.Warning
                     ? $"{root.Length} chars · a shorter Windows path is safer for managed copies/PackageCache."
-                    : root);
+                    : root,
+                $"Project 경로: {root.Length}자입니다. Windows에서는 짧은 경로가 더 안전합니다.");
         }
 
         private static void CheckConnection(List<TeamForgeDoctorResult> results,
@@ -297,7 +310,8 @@ namespace EunSung.TeamForge
                 results.Add(new TeamForgeDoctorResult(
                     "Realtime",
                     IsStandalone(state, transferExpected) ? TeamForgeDoctorLevel.Info : TeamForgeDoctorLevel.Warning,
-                    $"{state} · connect when you are ready to collaborate."));
+                    $"{state} · connect when you are ready to collaborate.",
+                    "실시간 연결: 연결되어 있지 않습니다."));
                 return;
             }
 
@@ -319,7 +333,10 @@ namespace EunSung.TeamForge
                 "Realtime",
                 pass ? TeamForgeDoctorLevel.Pass : TeamForgeDoctorLevel.Warning,
                 $"Presence {Flag(presence)}, Transform {Flag(transform)}, " +
-                $"Hierarchy {hierarchyStatus}, Project Transfer {Flag(transfer)}");
+                $"Hierarchy {hierarchyStatus}, Project Transfer {Flag(transfer)}",
+                !presence || !transform || !hierarchy ? "실시간 연결: 서버가 일부 공유 기능을 지원하지 않습니다. 호스트의 TeamForge를 업데이트하세요."
+                : !snapshotReady ? "실시간 연결: Hierarchy를 아직 공유할 수 없습니다. 창 > TeamForge > 고급에서 Hierarchy Sync를 확인하세요."
+                : "실시간 연결: 씬을 처음 공유하는 응답이 늦어지고 있습니다. 작업한 내용은 그대로 두세요.");
         }
 
         private static bool IsStandalone(TeamForgeConnectionState state, bool transferExpected)
@@ -349,8 +366,22 @@ namespace EunSung.TeamForge
                 !string.IsNullOrWhiteSpace(descriptorError)
                 ? TeamForgeQuickStartUtility.FriendlyConnectionError(descriptorError)
                 : TeamForgeQuickStartUtility.ProjectBootstrapSummary(state, syncReason);
-            return new TeamForgeDoctorResult("Project Bootstrap", level, detail);
+            return new TeamForgeDoctorResult("Project Bootstrap", level, detail, KoreanBootstrap(state) is { } korean ? "Project 전송: " + korean : null);
         }
+
+        private static string KoreanBootstrap(TeamForgeProjectBootstrapState state) => state switch
+        {
+            TeamForgeProjectBootstrapState.Offline => "연결하면 Project가 같은지 확인합니다.",
+            TeamForgeProjectBootstrapState.CapabilityUnavailable => "서버가 Project 전송을 지원하지 않습니다.",
+            TeamForgeProjectBootstrapState.DescriptorMissing => "이 Project에 TeamForge 정보가 없습니다. 호스트에게 받은 Project를 여세요.",
+            TeamForgeProjectBootstrapState.WaitingForRegistry => "서버에서 Project 정보를 기다리고 있습니다.",
+            TeamForgeProjectBootstrapState.BaselineUnavailable => "호스트가 아직 Project를 올리지 않았습니다.",
+            TeamForgeProjectBootstrapState.BaselineAvailableNoSeed => "Project는 같지만, 지금 보내 줄 수 있는 PC가 없습니다.",
+            TeamForgeProjectBootstrapState.SyncRequired => "호스트의 Project와 다릅니다. TeamForge Launcher로 새로 받으세요.",
+            TeamForgeProjectBootstrapState.ProjectUuidMismatch => "다른 Project입니다. 맞는 Project를 여세요.",
+            TeamForgeProjectBootstrapState.InvitationMismatch => "초대와 맞지 않는 Project입니다. 받기와 열기를 막았습니다.",
+            _ => null,
+        };
 
         private static void CheckTestLab(List<TeamForgeDoctorResult> results)
         {
