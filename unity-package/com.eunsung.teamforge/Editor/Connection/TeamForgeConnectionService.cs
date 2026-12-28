@@ -225,6 +225,18 @@ namespace EunSung.TeamForge
         internal static int ServerRateLimitPerSecond { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
+
+        // Where work from without a connection belongs. The Host can have another address the next time.
+        internal static string SessionIdentity =>
+            Settings.ServerAddress + "\n" + Settings.ProjectId + "\n" + Settings.SessionId + "\n" + DurableSessionId;
+
+        internal static bool IsSameSession(string one, string other)
+        {
+            if (one == other) return true;
+            var (before, now) = (one.Split('\n'), other.Split('\n'));
+            return before.Length == 4 && now.Length == 4 && before[1] == now[1] && before[2] == now[2] &&
+                (before[0] == now[0] || (before[3].Length != 0 && before[3] == now[3]));
+        }
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
         internal static string RequiredComponentSceneId { get; private set; } = string.Empty;
         // M1-M3 are on by default; the Collider Collaboration window can turn

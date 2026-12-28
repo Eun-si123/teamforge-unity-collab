@@ -259,7 +259,7 @@ namespace EunSung.TeamForge
             KeptScenes.Compiled = false;
             // A connection that is still there, or was made while playing, goes
             // on by itself.
-            if (_receivedSnapshot || (LastShared.Session.Length != 0 && LastShared.Session != kept.session)) return;
+            if (_receivedSnapshot || (LastShared.Session.Length != 0 && !TeamForgeConnectionService.IsSameSession(LastShared.Session, kept.session))) return;
             foreach (var entry in kept.elsewhere)
                 if (FindElsewhere(entry, references) is { } target) Held.InOtherScene[entry.key] = target;
             LastShared.Clear();

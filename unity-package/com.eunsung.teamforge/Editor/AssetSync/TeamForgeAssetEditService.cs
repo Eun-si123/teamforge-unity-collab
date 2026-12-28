@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 using Values = System.Collections.Generic.Dictionary<string, EunSung.TeamForge.TeamForgePropertyValue>;
 
@@ -84,6 +86,7 @@ namespace EunSung.TeamForge
                 foreach (var reference in TeamForgeProjectSettings.References) NoteUnseen(reference);
             };
             EditorApplication.update += Update;
+            EditorSceneManager.sceneClosing += (scene, _) => ForgetUnsavedEnvironment(scene);
             AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
             EditorApplication.quitting += KeepForRestart;
             RestoreAfterReload();
@@ -138,9 +141,8 @@ namespace EunSung.TeamForge
                     AssetDatabase.SaveAssets();
                     break;
                 }
+                for (var index = 0; index < SceneManager.sceneCount; index++) ForgetUnsavedEnvironment(SceneManager.GetSceneAt(index));
                 var kept = Keep(true);
-                // An Environment is in its Scene, which nobody has to save.
-                kept.entries.RemoveAll(entry => TeamForgeSceneEnvironment.IsReference(entry.reference));
                 Directory.CreateDirectory(Path.GetDirectoryName(KeptFile));
                 File.WriteAllText(KeptFile, JsonUtility.ToJson(kept));
             }
@@ -150,17 +152,17 @@ namespace EunSung.TeamForge
             }
         }
 
-        // Read only once: when Unity ends in another way next time, the files are newer than this.
-        private static string TakeKeptFile()
+        private static string ReadKeptFile()
         {
-            try
-            {
-                if (!File.Exists(KeptFile)) return string.Empty;
-                var text = File.ReadAllText(KeptFile);
-                File.Delete(KeptFile);
-                return text;
-            }
+            try { return File.Exists(KeptFile) ? File.ReadAllText(KeptFile) : string.Empty; }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return string.Empty; }
+        }
+
+        // It holds until teammates' changes come in: when Unity ends in another way after that, the files are newer.
+        private static void ForgetKeptFile()
+        {
+            try { if (File.Exists(KeptFile)) File.Delete(KeptFile); }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
         }
 
         private static Kept Keep(bool isRestarted)
@@ -189,7 +191,7 @@ namespace EunSung.TeamForge
         {
             var text = SessionState.GetString(KeptKey, string.Empty);
             SessionState.EraseString(KeptKey);
-            if (text.Length == 0) text = TakeKeptFile();
+            if (text.Length == 0) text = ReadKeptFile();
             if (text.Length == 0 || !(JsonUtility.FromJson<Kept>(text) is { } kept) || string.IsNullOrEmpty(kept.session)) return;
             _session = kept.session;
             _isRestarted = kept.isRestarted;
@@ -242,11 +244,13 @@ namespace EunSung.TeamForge
             TeamForgeNewAssets.Lost();
             if (connection.Length == 0) return;
             var settings = TeamForgeConnectionService.Settings;
-            var session = settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
+            var session = TeamForgeConnectionService.SessionIdentity;
             // By then the same Host can have another address.
-            var isSame = session == _session || (_isRestarted && _session.EndsWith("\n" + settings.ProjectId + "\n" + settings.SessionId, StringComparison.Ordinal));
+            var isSame = TeamForgeConnectionService.IsSameSession(session, _session) ||
+                (_isRestarted && _session.Contains("\n" + settings.ProjectId + "\n" + settings.SessionId + "\n"));
             _session = session;
             _isRestarted = false;
+            ForgetKeptFile();
             if (isSame) return;
             Entries.Clear();
             _unanswered = null;
@@ -356,15 +360,22 @@ namespace EunSung.TeamForge
             {
                 OfScene[localFileId] = (environment, reference);
                 if (environment == null) return;
-                // Before scripts were compiled, it was the same one.
-                if (Entries.TryGetValue(reference, out var known) && known.Asset is null) known.Asset = environment;
+                // Before scripts were compiled, or its Scene was saved and closed, it was the same one.
+                if (Entries.TryGetValue(reference, out var known) && known.Asset == null) known.Asset = environment;
                 else if (known == null || known.Asset != environment)
                     Entries[reference] = new Entry { Asset = environment, Shared = TeamForgeAssetEdits.Read(environment) };
-                if (Environments.TryGetValue(reference, out var changed)) Apply(changed, false);
+                if (_connection.Length != 0 && Environments.TryGetValue(reference, out var changed)) Apply(changed, false);
             }
             if (environment == null || !Entries.TryGetValue(reference, out var entry) || entry.Changed || entry.Shared == null ||
                 _inFlight?.Reference == reference) return;
             NoteDifference(reference, entry);
+        }
+
+        // One closed without saving has what its file says when it is opened again.
+        private static void ForgetUnsavedEnvironment(Scene scene)
+        {
+            if (!scene.isDirty) return;
+            foreach (var id in TeamForgeSceneEnvironment.LocalFileIds) Entries.Remove(AssetDatabase.AssetPathToGUID(scene.path) + id);
         }
 
         // Nor that a Layer got a name, or that another setting changed.
@@ -419,7 +430,8 @@ namespace EunSung.TeamForge
             TeamForgeSharedScripts.Update();
             TeamForgeSharedDeletes.Refresh();
             TeamForgeSharedPackages.Refresh();
-            if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
+            // Also without a connection: the Scene can be closed, or a game run, before there is one again.
+            if ((_ready || (_connection.Length == 0 && _session.Length != 0)) && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
                 NoteEnvironment();

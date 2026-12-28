@@ -28,6 +28,7 @@ namespace EunSung.TeamForge
             public string hash;
             public string projectId;
             public string sessionId;
+            public string session;
             public string shared;
             public string edits;
             // Not everything in the file was shared when it was saved.
@@ -198,6 +199,7 @@ namespace EunSung.TeamForge
                     hash = HashOfScene(scene),
                     projectId = TeamForgeConnectionService.Settings.ProjectId,
                     sessionId = TeamForgeConnectionService.Settings.SessionId,
+                    session = LastShared.Session,
                     shared = JsonUtility.ToJson(shared),
                     edits = JsonUtility.ToJson(edits),
                 };
@@ -301,8 +303,8 @@ namespace EunSung.TeamForge
         private static void TakeSavedScene(string sceneId, Scene scene)
         {
             if (!(ReadSavedScene(sceneId, scene) is { } saved)) return;
-            var session = SessionOfSettings();
-            if (LastShared.Session != session)
+            var session = _wasConnected || string.IsNullOrEmpty(saved.session) ? SessionOfSettings() : saved.session;
+            if (!TeamForgeConnectionService.IsSameSession(LastShared.Session, session))
             {
                 // Another Scene here still waits for the Session it was in.
                 if (LastShared.SceneIds.Count != 0) return;
@@ -343,7 +345,7 @@ namespace EunSung.TeamForge
         // From here on as if the connection had just ended.
         private static void GoOnWithoutConnection(string sceneId, Scene scene)
         {
-            if (ComponentEdits.Session != LastShared.Session) ComponentEdits.Clear();
+            if (!TeamForgeConnectionService.IsSameSession(ComponentEdits.Session, LastShared.Session)) ComponentEdits.Clear();
             ComponentEdits.Session = LastShared.Session;
             foreach (var old in Authoritative.SceneSnapshot(sceneId)) Authoritative.Remove(sceneId, old.ObjectId, false);
             foreach (var row in LastShared.Rows.Values)

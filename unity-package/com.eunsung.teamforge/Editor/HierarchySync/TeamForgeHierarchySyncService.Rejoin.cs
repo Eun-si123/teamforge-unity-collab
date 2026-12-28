@@ -79,11 +79,6 @@ namespace EunSung.TeamForge
         private static bool RejoinsScene(string sceneId) => !_receivedSnapshot &&
             (LastShared.SceneIds.Contains(sceneId) || LastShared.Plan?.SceneIds.Contains(sceneId) == true);
 
-        private static string SessionOfSettings()
-        {
-            var settings = TeamForgeConnectionService.Settings;
-            return settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
-        }
 
         private const double SecondsBetweenMissedChanges = 10d;
         private static bool _missesChange;
@@ -92,6 +87,8 @@ namespace EunSung.TeamForge
         // What a teammate did cannot be done here beside an edit that is still
         // on its way, such as one object put into the other by each. Once that
         // is answered, joining again merges both.
+        private static string SessionOfSettings() => TeamForgeConnectionService.SessionIdentity;
+
         private static void RejoinForMissedChange()
         {
             if (!_missesChange || _pendingOperation != null || PendingSeeds.Count != 0 || _recoveryBlocked || IsPlayScene ||
@@ -108,7 +105,7 @@ namespace EunSung.TeamForge
             {
                 RestoreKeptScenes();
                 var session = SessionOfSettings();
-                if (session != LastShared.Session)
+                if (!TeamForgeConnectionService.IsSameSession(session, LastShared.Session))
                 {
                     LastShared.Clear();
                     LastShared.BroughtBack.Clear();

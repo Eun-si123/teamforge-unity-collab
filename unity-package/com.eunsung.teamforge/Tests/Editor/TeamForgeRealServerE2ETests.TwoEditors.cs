@@ -1124,6 +1124,9 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
+            // What was sent arrives, and nobody hears of it. Only until the link breaks.
+            internal volatile bool LosesAnswers;
+
             internal string Address => "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
 
             internal SlowLink(int delayMilliseconds)
@@ -1139,20 +1142,20 @@ namespace EunSung.TeamForge.Tests
                         await far.ConnectAsync(IPAddress.Loopback, EditorPort);
                         near.NoDelay = far.NoDelay = true;
                         lock (_ends) _ends.AddRange(new[] { near, far });
-                        _ = Pass(near, far);
-                        _ = Pass(far, near);
+                        _ = Pass(near, far, false);
+                        _ = Pass(far, near, true);
                     }
                 });
             }
 
-            private async Task Pass(TcpClient from, TcpClient to)
+            private async Task Pass(TcpClient from, TcpClient to, bool isAnswer)
             {
                 try
                 {
                     var arrived = Task.CompletedTask;
                     var buffer = new byte[65536];
                     for (int count; (count = await from.GetStream().ReadAsync(buffer, 0, buffer.Length)) > 0;)
-                        arrived = Arrive(arrived, Task.Delay(_delay), to, new ArraySegment<byte>((byte[])buffer.Clone(), 0, count));
+                        arrived = Arrive(arrived, Task.Delay(_delay), to, new ArraySegment<byte>((byte[])buffer.Clone(), 0, count), isAnswer);
                     await arrived;
                 }
                 catch (Exception) { /* It broke off, or an end closed it. */ }
@@ -1160,11 +1163,12 @@ namespace EunSung.TeamForge.Tests
                 to.Close();
             }
 
-            private async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes)
+            private async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes, bool isAnswer)
             {
                 await before;
                 await delay;
                 while (_paused is { } paused) await paused.Task;
+                if (isAnswer && LosesAnswers) return;
                 await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, bytes.Count);
             }
 
