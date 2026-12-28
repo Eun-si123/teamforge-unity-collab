@@ -48,7 +48,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(900000)]
-        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 1001, 6202)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(4126, 24126, 4128, 44128, 84128, 4028, 24028, 64028, 4030, 5010, 5110, 5210, 6011, 6111, 7110, 7210, 8005, 8120, 8210, 9001, 9210, 10110, 10210, 11150)] int seed)
         {
 #if UNITY_6000_6_OR_NEWER
             // Each Editor takes 1 GiB of it. The container that CI runs Unity in has enough for one.
@@ -119,10 +119,21 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        private static void Diag(Scene scene, string what)
+        {
+            var roots = scene.GetRootGameObjects();
+            var (undo, redo) = (new System.Collections.Generic.List<string>(), new System.Collections.Generic.List<string>());
+            try { typeof(Undo).GetMethod("GetRecords", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic, null, new[] { undo.GetType(), redo.GetType() }, null)?.Invoke(null, new object[] { undo, redo }); } catch (Exception problem) { undo.Add(problem.Message); }
+            var text = "DIAG after " + what + ": undo " + undo.Count + " " + string.Join(" | ", undo.Skip(undo.Count - 4)) + " redo " + redo.Count;
+            if (roots.Any(root => root == null) || Resources.FindObjectsOfTypeAll<GameObject>().Any(one => one.scene == scene && one.transform == null))
+                text += " BROKEN " + string.Join(", ", roots.Select(root => root == null ? "null" : root.name)) + " all " + string.Join(", ", Resources.FindObjectsOfTypeAll<GameObject>().Where(one => one.scene == scene || !one.scene.IsValid() && one.hideFlags == 0).Select(one => one.name + (one.transform == null ? " NONE" : " " + one.transform.GetType().Name + " in " + one.transform.parent?.name)));
+            Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "{0}", text.Replace("\n", " "));
+        }
+
         private static IEnumerator WorkOfOne(Round round, Scene scene, Func<IEnumerator> drop, Func<IEnumerator> connect)
         {
             Undo.ClearAll();
-            var random = new System.Random(_isSecondEditor ? round.seed * 31 + 7 : round.seed);
+            var random = new System.Random(_isSecondEditor ? round.seed % 20000 * 31 + 7 : round.seed % 20000);
             var tower = round.prefab.Length == 0 ? null : AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab);
             var (done, away) = (0, 0);
             for (var step = 0; step < StepsOfTwo; step++)
@@ -147,7 +158,12 @@ namespace EunSung.TeamForge.Tests
                 var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
                     : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(scene, random, number, round, ref done)
                     : WorkHere(scene, random, number, round.Work, tower, ref done);
+                // Unity works out where a moved UI object is anchored when that is read, or later in
+                // the frame. Until then it sees no change to it.
+                foreach (var root in scene.GetRootGameObjects())
+                    foreach (var rect in root.GetComponentsInChildren<RectTransform>(true)) _ = rect.anchoredPosition;
                 Undo.FlushUndoRecordObjects();
+                Diag(scene, what);
                 // Unity tells of a changed file at the end of the frame.
                 if (isFile) yield return null;
                 Debug.Log($"~ {round.seed}.{step}: {(_isSecondEditor ? "they" : "I")} {what}");
@@ -568,8 +584,8 @@ namespace EunSung.TeamForge.Tests
                 if (!File.Exists(LogPath)) return "The second Unity wrote no log.";
                 string[] lines;
                 using (var reader = new StreamReader(new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) lines = reader.ReadToEnd().Split('\n');
-                var told = lines.Where(line => line.StartsWith("~ ") || line.StartsWith("[TeamForge]") || line.Contains("Exception") || line.Contains("error CS")).ToArray();
-                return "SECOND\n" + string.Join("\n", told.Skip(told.Length - 150)) + "\nIts last lines\n" + string.Join("\n", lines.Skip(lines.Length - 40));
+                var told = lines.Where(line => line.StartsWith("~ ") || line.StartsWith("[TeamForge]") || line.StartsWith("DIAG") || line.Contains("Exception") || line.Contains("error CS")).ToArray();
+                return "SECOND\n" + string.Join("\n", told.Skip(told.Length - 1500)) + "\nIts last lines\n" + string.Join("\n", lines.Skip(lines.Length - 40));
             }
 
             public void Dispose()

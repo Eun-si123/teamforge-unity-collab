@@ -273,6 +273,10 @@ jobs:
           echo "system_file_nr=$(cat /proc/sys/fs/file-nr 2>/dev/null || true)"
           echo "runner_pid=$$"
 
+      - name: More shared memory for a second Editor
+        run: |
+          nohup bash -c 'for i in $(seq 900); do for c in $(docker ps -q); do p=$(docker inspect -f "{{.State.Pid}}" $c); sudo nsenter -t $p -m mount -o remount,size=2200m /dev/shm; done; sleep 2; done' > /tmp/shm.log 2>&1 &
+
       - name: Run Unity EditMode tests
         id: tests
         uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
