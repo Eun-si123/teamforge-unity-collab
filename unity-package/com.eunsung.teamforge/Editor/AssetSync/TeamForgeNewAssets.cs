@@ -81,7 +81,9 @@ namespace EunSung.TeamForge
         private static readonly HashSet<string> OtherKinds = new HashSet<string>(StringComparer.Ordinal);
         // By GUID: the assets that a teammate who joins later gets.
         private static readonly Dictionary<string, string> Offered = new Dictionary<string, string>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, (string Guid, string Text)> SentByRequest = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, (string Guid, string Text, string Contents)> SentByRequest = new Dictionary<string, (string, string, string)>(StringComparer.Ordinal);
+        // The contents behind the hashes in Shared, to tell what each of two people changed since.
+        private const string SharedTexts = "Library/TeamForge/Texts";
         // By GUID: the hash of a file that changes as a whole, as everyone has it. Those of the
         // Project Baseline are read little by little after joining.
         private static readonly Dictionary<string, string> Shared = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -101,6 +103,30 @@ namespace EunSung.TeamForge
         {
             Forget();
             TeamForgeMediaAssets.Clear();
+            try { if (Directory.Exists(SharedTexts)) Directory.Delete(SharedTexts, true); }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+        }
+
+        private static void KeepText(string guid, string text)
+        {
+            try
+            {
+                Directory.CreateDirectory(SharedTexts);
+                File.WriteAllText(SharedTexts + "/" + guid, text);
+            }
+            // Then the next conflict leaves a copy.
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+        }
+
+        // The work of both in one file, or null when there is only one or the other. An
+        // animation keeps some of its curves twice, which have to fit each other.
+        private static TeamForgeYamlMerge.Result MergeOf(TeamForgeAssetFileDto file, string here, string version, string theirs)
+        {
+            var kept = SharedTexts + "/" + GuidOf(file.asset);
+            if (version == null || !File.Exists(kept) || here.EndsWith(".anim", StringComparison.OrdinalIgnoreCase)) return null;
+            var before = File.ReadAllText(kept);
+            return HashOf(before) == version && TeamForgeYamlMerge.Merge(before, ReadText(here), theirs) is { } merged && merged.Text != theirs &&
+                IsValid(file.asset, file.path, Pack(merged.Text), out _) ? merged : null;
         }
 
         private static void Forget()
@@ -250,7 +276,9 @@ namespace EunSung.TeamForge
             for (var end = EditorApplication.timeSinceStartup + TickBudgetSeconds; ToRead.Count != 0 && EditorApplication.timeSinceStartup < end;)
             {
                 var guid = ToRead.Dequeue();
-                if (!Shared.ContainsKey(guid) && !OnlyHere.Contains(guid) && HashOfFile(AssetDatabase.GUIDToAssetPath(guid)) is { } hash) Shared[guid] = hash;
+                if (Shared.ContainsKey(guid) || OnlyHere.Contains(guid) || !(TryReadText(AssetDatabase.GUIDToAssetPath(guid)) is { } text)) continue;
+                Shared[guid] = HashOf(text);
+                KeepText(guid, text);
             }
         }
 
@@ -292,7 +320,7 @@ namespace EunSung.TeamForge
         internal static bool IsFollowing => _known != null;
 
         internal static bool IsOnItsWay(string guid) => ToSend.Contains(guid) ||
-            new List<(string Guid, string Text)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
+            new List<(string Guid, string Text, string Contents)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
 
         internal static bool IsOnlyHere(string guid) => OnlyHere.Contains(guid);
 
@@ -585,9 +613,11 @@ namespace EunSung.TeamForge
                 return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text)), 0, HashLength / 2).Replace("-", string.Empty).ToLowerInvariant();
         }
 
-        private static string HashOfFile(string path)
+        private static string HashOfFile(string path) => TryReadText(path) is { } text ? HashOf(text) : null;
+
+        private static string TryReadText(string path)
         {
-            try { return File.Exists(path) && new FileInfo(path).Length <= MaximumTextBytes ? HashOf(ReadText(path)) : null; }
+            try { return File.Exists(path) && new FileInfo(path).Length <= MaximumTextBytes ? ReadText(path) : null; }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return null; }
         }
 
@@ -710,7 +740,7 @@ namespace EunSung.TeamForge
             if (Scenes.TryGetValue(guid, out var scene))
             {
                 var made = Message(SceneReference(guid), path, Pack(scene));
-                if (TeamForgeConnectionService.SendAssetFile(made)) SentByRequest[made.requestId] = (guid, HashOf(scene));
+                if (TeamForgeConnectionService.SendAssetFile(made)) SentByRequest[made.requestId] = (guid, HashOf(scene), null);
                 else ToSend.Add(guid);
                 return;
             }
@@ -744,7 +774,7 @@ namespace EunSung.TeamForge
             }
             if (TeamForgeConnectionService.SendAssetFile(message))
             {
-                SentByRequest[message.requestId] = (guid, hash);
+                SentByRequest[message.requestId] = (guid, hash, text);
                 TeamForgeSharedParts.NoteSent(guid, path, text);
             }
             else ToSend.Add(guid);
@@ -792,7 +822,11 @@ namespace EunSung.TeamForge
                     ForgetDeferred(sent.Guid);
                     Offered[sent.Guid] = applied.asset;
                     Scenes.Remove(sent.Guid);
-                    if (IsWhole(applied.path)) Shared[sent.Guid] = sent.Text;
+                    if (IsWhole(applied.path))
+                    {
+                        Shared[sent.Guid] = sent.Text;
+                        if (sent.Contents != null) KeepText(sent.Guid, sent.Contents);
+                    }
                     if (Renamed.TryGetValue(sent.Guid, out var renamed) && renamed.Version != sent.Text) Renamed.Remove(sent.Guid);
                     // Saved again while it was on its way.
                     if (IsWhole(applied.path) && VersionOf(sent.Guid, AssetDatabase.GUIDToAssetPath(sent.Guid)) is { } now && now != sent.Text)
@@ -886,8 +920,17 @@ namespace EunSung.TeamForge
                         ToSend.Remove(guid);
                         var isEdited = IsBeingEdited(guid, here);
                         if (own == hash && !isEdited) continue;
-                        if (isEdited || Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0) KeepCopy(here, isEdited);
-                        WriteNamed(here, file.asset, text, hash);
+                        var isChangedHere = Array.IndexOf(file.replaces ?? Array.Empty<string>(), version) < 0;
+                        var merged = isChangedHere && !isEdited ? MergeOf(file, here, before, text) : null;
+                        if (isEdited || (isChangedHere && merged?.HasOverlap != false)) KeepCopy(here, isEdited);
+                        KeepText(guid, text);
+                        if (merged == null) WriteNamed(here, file.asset, text, hash);
+                        else
+                        {
+                            // It differs from what everyone has, so it is sent like any other change.
+                            File.WriteAllText(here, Named(merged.Text, file.asset, here));
+                            TeamForgeDiagnostics.Info($"A teammate changed '{here}' while you did. It has the work of both now.");
+                        }
                         paths.Add(here);
                         replaced |= IsPrefab(here);
                         continue;
@@ -904,6 +947,7 @@ namespace EunSung.TeamForge
                         : $"NativeFormatImporter:\n  externalObjects: {{}}\n  mainObjectFileID: {file.asset.Substring(33)}\n";
                     File.WriteAllText(path + ".meta", $"fileFormatVersion: 2\nguid: {guid}\n{importer}");
                     TeamForgeSharedParts.NoteFile(guid, path, text);
+                    if (isWhole) KeepText(guid, text);
                     WriteNamed(path, file.asset, text, hash);
                     paths.Add(path);
                 }

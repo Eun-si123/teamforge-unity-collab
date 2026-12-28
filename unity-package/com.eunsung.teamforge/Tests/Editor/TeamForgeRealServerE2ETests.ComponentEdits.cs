@@ -563,7 +563,7 @@ namespace EunSung.TeamForge.Tests
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
             Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
                 $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
-                $"Waiting: {TeamForgeHierarchySyncService.Waiting}. " +
+                $"Waiting: {TeamForgeHierarchySyncService.Waiting}. Assets: {TeamForgeAssetEditService.Pending}. " +
                 (SavedSceneSession.Open is { } open ? $"The teammate has {string.Join(", ", open.Teammate.Rows.Values.Take(20).Select(row => row.name))}. " +
                     "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
         }
