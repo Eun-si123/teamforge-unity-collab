@@ -13,6 +13,9 @@
 
 ## Unreleased source-only M1/M2/M3 collaboration
 
+- Shapes made with the ProBuilder package are shared: teammates see one that you make and every point you pull, and nobody gets what another person has selected of it. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
+- When you and a teammate each add an item to the same list of a Component, both items are there, as with a list of an asset: at the same moment, and also when one of you was in Play Mode, compiled a script or had no connection. Before, the later one took the place of the other. Server tests and Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
+- The names of Rendering Layers are shared as those of Layers are, also of ones that you add. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Your teammates also hear of a file that you delete while it, or your last change of it, is on its way to them. A file that a teammate changes at that moment is back for everyone, and not on the list of deleted files. Before, they kept it, and nobody was told. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Renaming a Prefab, animation or another such file while a teammate changes it is no conflict any more. Before, you kept a needless copy with "(mine)" in its name, because Unity writes the new name into the file. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When a teammate's version of a file took the place of yours, your copy with "(mine)" in its name goes to your teammates as soon as you change or rename it. Before, it was never shared, and TeamForge gave the wrong reason. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

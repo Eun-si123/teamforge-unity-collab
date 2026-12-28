@@ -196,13 +196,13 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // The Session was never told about this Rigidbody, which is no edit.
+        // The Session was never told about this Rigidbody, which is no edit. So it is in one
+        // where Components have no edits of their own.
         [Test]
         public void AValueTheSessionDoesNotKnowIsNoEditAfterCompiling()
         {
             using (new NegotiatedCapability("RigidbodyAvailable"))
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
-            using (new ComponentEditScope())
             using (new KnownSession())
             {
                 var root = scenario.FirstRoot;
@@ -214,6 +214,26 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(InvokeHierarchy("ComponentValueEditKind", row, root), Is.Null);
                 root.GetComponent<Rigidbody>().mass = 9f;
                 Assert.That(InvokeHierarchy("ComponentValueEditKind", row, root), Is.EqualTo("set_rigidbody"));
+            }
+        }
+
+        [Test]
+        [Category("Trial")] public void TheIdentityASavedSceneHasForAnObjectIsKnownAfterCompiling()
+        {
+            const string key = "TeamForge.HierarchyIds.Retired";
+            var registry = typeof(TeamForgeHierarchyIdentityRegistry);
+            var retired = (Dictionary<string, string>)Field(registry, "RetiredByGlobal").GetValue(null);
+            var before = SessionState.GetString(key, string.Empty);
+            retired["Rock-in-its-file"] = "tf:rock";
+            try
+            {
+                Invoke(registry, "KeepRetired");
+                Assert.That(registry.GetMethod("LoadRetired", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null), Is.EquivalentTo(retired));
+            }
+            finally
+            {
+                retired.Remove("Rock-in-its-file");
+                SessionState.SetString(key, before);
             }
         }
 

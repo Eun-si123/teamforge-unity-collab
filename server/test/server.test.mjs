@@ -1881,6 +1881,14 @@ test("changed values of any Component merge by property and reach a late Editor 
     assert.deepEqual((await nextOfType(late.inbox, "hierarchy_snapshot")).objects[0].componentEdits, edits(speed("2"), title("Boss")));
     const old = await open("editor-old", {});
     assert.equal((await nextOfType(old.inbox, "error")).code, "component_edits_upgrade_required");
+
+    // Both made the list longer: whoever is later has to look at what it is now.
+    const items = (count, ...names) => [{ path: "items.Array.size", kind: "integer", value: String(count) },
+      ...names.map((value, index) => ({ path: `items.Array.data[${count - names.length + index}]`, kind: "text", value }))];
+    const first = await send(a, "first-item", both.serverRevision, edits(...items(1, "key")));
+    assert.equal(first.type, "hierarchy_applied");
+    assert.equal((await send(b, "other-item", both.serverRevision, edits(...items(1, "map")))).reason, "stale_revision");
+    assert.equal((await send(b, "item-again", first.serverRevision, edits(...items(2, "map")))).type, "hierarchy_applied");
   } finally {
     for (const socket of editors) await closeWebSocket(socket);
   }

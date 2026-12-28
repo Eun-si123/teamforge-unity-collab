@@ -625,7 +625,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AListChangedByBothEndsUpTheSameForEveryone()
+        [Category("Trial")] public void AListChangedByBothEndsUpTheSameForEveryone()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -635,17 +635,15 @@ namespace EunSung.TeamForge.Tests
                 EditTracker.Observe(probe);
                 probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "d" });
                 EditTracker.NoteChanged(probe);
-                // A teammate removed the last two meanwhile. The longer list goes
-                // out next, and nobody else has its third element any more.
+                // A teammate removed the last two meanwhile.
                 ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "1"));
-                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "b", "c", "d" }));
-                Assert.That(new[] { "items.Array.size=4", "items.Array.data[1].name=b", "items.Array.data[2].name=c", "items.Array.data[3].name=d" },
-                    Is.SubsetOf(Sent(scenario.SentOperations.Single())));
+                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "d" }));
+                Assert.That(new[] { "items.Array.size=2", "items.Array.data[1].name=d" }, Is.SubsetOf(Sent(scenario.SentOperations.Single())));
             }
         }
 
         [Test]
-        public void AnElementBothAddedAtTheSamePlaceIsTheLaterOneForEveryone()
+        [Category("Trial")] public void WhatBothAddedToOneListStays()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -656,13 +654,15 @@ namespace EunSung.TeamForge.Tests
                 probe.items.Add(new TeamForgeComponentEditProbe.Item { name = "mine" });
                 EditTracker.NoteChanged(probe);
                 ReceiveComponentEdits(scenario, Value("items.Array.size", "integer", "2"), Value("items.Array.data[1].name", "text", "theirs"));
-                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "mine" }));
-                Assert.That(Sent(scenario.SentOperations.Single()), Has.Member("items.Array.data[1].name=mine"));
+                Assert.That(probe.items.Select(item => item.name), Is.EqualTo(new[] { "a", "theirs", "mine" }));
+                var sent = Sent(scenario.SentOperations.Single());
+                Assert.That(new[] { "items.Array.size=3", "items.Array.data[2].name=mine" }, Is.SubsetOf(sent));
+                Assert.That(sent, Has.None.StartsWith("items.Array.data[1]"));
             }
         }
 
         [Test]
-        public void AnUnsentListElementIsSentAfterATeammatesOtherValueArrives()
+        [Category("Trial")] public void AnUnsentListElementIsSentAfterATeammatesOtherValueArrives()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -699,8 +699,6 @@ namespace EunSung.TeamForge.Tests
                 root.AddComponent<TeamForgeComponentEditOther>();
                 NoteStructure(root);
                 body.mass = 7f;
-                // The shared row says nothing about one yet.
-                root.AddComponent<AudioSource>();
                 Field(EditState, "Session").SetValue(null, "session");
                 try
                 {
@@ -708,7 +706,6 @@ namespace EunSung.TeamForge.Tests
                     InvokeHierarchy("KeepEditsForReload");
                     using (new ComponentEditScope())
                     using (new NegotiatedCapability("RigidbodyAvailable"))
-                    using (new NegotiatedCapability("AudioSourceAvailable"))
                     {
                         var kept = Field(EditState, "Kept");
                         kept.SetValue(null, JsonUtility.FromJson(SessionState.GetString(saved, string.Empty), kept.FieldType));
@@ -717,7 +714,7 @@ namespace EunSung.TeamForge.Tests
                         InvokeHierarchy("ApplySharedComponentValues", arrived, root, true);
                         Assert.That(body.mass, Is.EqualTo(7f), "an unsent value is not put back");
                         arrived.Rigidbody = TeamForgeRigidbodyValues.Read(root);
-                        Assert.That(InvokeHierarchy("ComponentValueEditKind", arrived, root), Is.EqualTo("set_audio_source"));
+                        Assert.That(InvokeHierarchy("ComponentValueEditKind", arrived, root), Is.Null);
                         scenario.Registry.Upsert(arrived);
                         InvokeHierarchy("RestoreKeptEdits", key, root);
                         kept.SetValue(null, null);

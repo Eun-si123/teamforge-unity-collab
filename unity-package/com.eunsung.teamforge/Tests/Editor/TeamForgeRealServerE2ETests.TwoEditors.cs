@@ -812,7 +812,7 @@ namespace EunSung.TeamForge.Tests
             internal string AssetValue(string asset, string path) =>
                 Assets.TryGetValue(asset, out var values) && values.TryGetValue(path, out var value) ? value : null;
 
-            private void EditComponents(string id, TeamForgeComponentEditDto edit) => Operate(TeamForgeComponentEdits.OperationKind, id, message =>
+            internal void EditComponents(string id, TeamForgeComponentEditDto edit) => Operate(TeamForgeComponentEdits.OperationKind, id, message =>
             {
                 message.hasComponentEdits = true;
                 message.componentEdits = new[] { edit };

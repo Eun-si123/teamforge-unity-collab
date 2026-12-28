@@ -5,7 +5,7 @@ using Values = System.Collections.Generic.Dictionary<string, EunSung.TeamForge.T
 
 namespace EunSung.TeamForge
 {
-    // Two people who changed one list, in a Session where the last value of
+    // Two people who changed one list of an asset or a Component, in a Session where the last value of
     // each property counts (#1143): what one of them added to its end would
     // take the place of the other's. It happens while one of them is in Play
     // Mode, compiles a script or has no connection, or both change it at the

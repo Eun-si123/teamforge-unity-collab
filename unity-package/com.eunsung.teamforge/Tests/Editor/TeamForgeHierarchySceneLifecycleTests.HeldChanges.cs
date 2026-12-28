@@ -325,7 +325,7 @@ namespace EunSung.TeamForge.Tests
 
         // The teammate deletes the very object they had selected.
         [Test]
-        [Category("Trial")] public void ANewObjectSurvivesTheDeletionOfTheParentItWaitedFor()
+        public void ANewObjectSurvivesTheDeletionOfTheParentItWaitedFor()
         {
             using (var scenario = new SceneLifecycleScenario(activeSceneOnly: true))
             {

@@ -7,14 +7,14 @@ using Object = UnityEngine.Object;
 
 namespace EunSung.TeamForge
 {
-    // The names of the user Layers, and with them the Sorting Layers. Objects have only the number of theirs, so
-    // a teammate needs the name too (#1143). They are shared like the values of
+    // The names of the user Layers and the Rendering Layers, and with them the Sorting Layers. Objects have only
+    // the number of theirs, so a teammate needs the name too (#1143). They are shared like the values of
     // an asset. No Project has an asset with this reference: an older Editor
     // takes it for one that is not there yet, and does nothing.
     internal static class TeamForgeLayerNames
     {
         internal const string Reference = "7eaf0e9e1a9e4a3e8d10000000001143:1";
-        private const string PathStart = "layers.Array.data[";
+        private const string Layers = "layers", RenderingLayers = "m_RenderingLayers";
 
         private static Object _tagManager;
         // The last name the Session gave each. Only such a name is replaced by another one.
@@ -39,17 +39,21 @@ namespace EunSung.TeamForge
             Notices.Clear();
         }
 
-        internal static string PathOf(int layer) => PathStart + layer.ToString(CultureInfo.InvariantCulture) + "]";
+        internal static string PathOf(int layer, bool isRendering = false) =>
+            (isRendering ? RenderingLayers : Layers) + ".Array.data[" + layer.ToString(CultureInfo.InvariantCulture) + "]";
 
         // Unity's own cannot be renamed.
-        private static bool IsUser(int layer) => layer == 3 || (layer >= 6 && layer <= 31);
+        private static bool IsUser(int layer, bool isRendering) => layer >= (isRendering ? 1 : 6) && layer <= 31 || layer == 3;
+
+        private static string NameOf(int layer, bool isRendering) => isRendering ? RenderingLayerMask.RenderingLayerToName(layer) : LayerMask.LayerToName(layer);
 
         internal static Dictionary<string, TeamForgePropertyValue> Read()
         {
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
-            for (var layer = 0; layer < 32; layer++)
-                if (IsUser(layer) && LayerMask.LayerToName(layer) is { Length: > 0 } name && TeamForgeTagManager.IsName(name))
-                    values[PathOf(layer)] = new TeamForgePropertyValue(TeamForgeComponentEdits.Text, name);
+            foreach (var isRendering in new[] { false, true })
+                for (var layer = 0; layer < (isRendering ? RenderingLayerMask.GetRenderingLayerCount() : 32); layer++)
+                    if (IsUser(layer, isRendering) && NameOf(layer, isRendering) is { Length: > 0 } name && TeamForgeTagManager.IsName(name))
+                        values[PathOf(layer, isRendering)] = new TeamForgePropertyValue(TeamForgeComponentEdits.Text, name);
             if (Asset is { } tagManager)
                 using (var serialized = new SerializedObject(tagManager)) TeamForgeSortingLayers.Read(serialized, values);
             return values;
@@ -70,10 +74,19 @@ namespace EunSung.TeamForge
                         if (!isOrderNew) refused[value.path] = "is not a list of Sorting Layers";
                         continue;
                     }
+                    var isRendering = value.path.StartsWith(RenderingLayers, StringComparison.Ordinal);
                     var layer = 31;
-                    while (layer >= 0 && !(IsUser(layer) && PathOf(layer) == value.path)) layer--;
-                    var property = layer < 0 ? null : serialized.FindProperty(value.path);
-                    if (property == null || value.kind != TeamForgeComponentEdits.Text || !TeamForgeTagManager.IsName(value.value))
+                    while (layer >= 0 && !(IsUser(layer, isRendering) && PathOf(layer, isRendering) == value.path)) layer--;
+                    var isName = layer >= 0 && value.kind == TeamForgeComponentEdits.Text && TeamForgeTagManager.IsName(value.value);
+                    // There are as many Rendering Layers as someone added.
+                    if (isName && isRendering && serialized.FindProperty(RenderingLayers) is { } list)
+                        while (list.arraySize <= layer)
+                        {
+                            list.arraySize++;
+                            list.GetArrayElementAtIndex(list.arraySize - 1).stringValue = string.Empty;
+                        }
+                    var property = isName ? serialized.FindProperty(value.path) : null;
+                    if (property == null)
                     {
                         refused[value.path] = "is not the name of a Layer";
                         continue;
@@ -83,12 +96,12 @@ namespace EunSung.TeamForge
                     {
                         refused[value.path] = "has another name here";
                         if (Notices.Add(value.path + value.value))
-                            TeamForgeDiagnostics.Warning($"Layer {layer} is '{own}' in your Project, but a teammate named it '{value.value}'. " +
+                            TeamForgeDiagnostics.Warning($"{(isRendering ? "Rendering Layer" : "Layer")} {layer} is '{own}' in your Project, but a teammate named it '{value.value}'. " +
                                 "Agree on one name in Project Settings > Tags and Layers, or objects on it work differently for each of you.");
                         continue;
                     }
                     property.stringValue = value.value;
-                    TeamForgeTagManager.TellChanged($"Layer {layer} is now named '{value.value}' in this Project, because a teammate named it.");
+                    TeamForgeTagManager.TellChanged($"{(isRendering ? "Rendering Layer" : "Layer")} {layer} is now named '{value.value}' in this Project, because a teammate named it.");
                 }
                 serialized.ApplyModifiedPropertiesWithoutUndo();
             }
