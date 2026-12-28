@@ -166,12 +166,15 @@ namespace EunSung.TeamForge
             foreach (var place in held)
             {
                 if (AssetDatabase.IsValidFolder(place)) TeamForgeAssetEditService.Notice("move " + place,
-                    $"The new place or name of '{place}' is not shared, because it holds a file that TeamForge does not move. Teammates get it with the next Project Baseline.");
+                    $"The new place or name of '{place}' is not shared, because it holds a file that TeamForge does not move. Teammates get it with the next Project Baseline.",
+                    $"'{place}'의 새 위치나 이름은 공유되지 않습니다. 안에 TeamForge가 옮기지 않는 파일이 있습니다. Host가 Project를 다시 올리면 전달됩니다.");
                 else TeamForgeAssetEditService.Notice("move",
-                    $"The new place or name of '{place}' is not shared: some kinds of files and names that not every computer takes are not. Teammates get it with the next Project Baseline.");
+                    $"The new place or name of '{place}' is not shared: some kinds of files and names that not every computer takes are not. Teammates get it with the next Project Baseline.",
+                    $"'{place}'의 새 위치나 이름은 공유되지 않습니다. 옮길 수 없는 종류이거나, 모든 컴퓨터에서 쓸 수 있는 이름이 아닙니다. Host가 Project를 다시 올리면 전달됩니다.");
             }
             if (mine.Count > MaximumAtOnce) TeamForgeAssetEditService.Notice("moves",
-                $"{mine.Count} assets were moved together. Teammates get their new places with the next Project Baseline.");
+                $"{mine.Count} assets were moved together. Teammates get their new places with the next Project Baseline.",
+                $"asset {mine.Count}개를 한꺼번에 옮겨서 새 위치가 공유되지 않습니다. Host가 Project를 다시 올리면 전달됩니다.");
             foreach (var (guid, path) in mine)
             {
                 var isHeld = mine.Count > MaximumAtOnce || held.Contains(path);
@@ -245,7 +248,8 @@ namespace EunSung.TeamForge
                 {
                     ToSend.Remove(guid);
                     TeamForgeAssetEditService.Notice("move " + guid, $"The new place or name of '{path}' is not shared: this Session shares the Colliders of that Scene " +
-                        "as an earlier version did, by where the Scene is. Teammates get it with the next Project Baseline.");
+                        "as an earlier version did, by where the Scene is. Teammates get it with the next Project Baseline.",
+                        $"'{path}'의 새 위치나 이름은 공유되지 않습니다. 이 Session은 이전 방식으로 그 Scene의 Collider를 공유하고 있습니다. Host가 Project를 다시 올리면 전달됩니다.");
                     continue;
                 }
                 // Or it was deleted since.
@@ -302,7 +306,9 @@ namespace EunSung.TeamForge
             _requestId = null;
             TeamForgeAssetEditService.Notice("moves refused", $"The new place or name of '{path}' is not shared: " +
                 (error.code == "asset_moves_limit" ? "this Session cannot hold more moved assets" : "the Coordinator did not take it") +
-                ". Teammates get it with the next Project Baseline.");
+                ". Teammates get it with the next Project Baseline.",
+                $"'{path}'의 새 위치나 이름은 공유되지 않습니다. " + (error.code == "asset_moves_limit" ? "이 Session에서 옮길 수 있는 수를 넘었습니다." : "Session이 받지 않았습니다.") +
+                " Host가 Project를 다시 올리면 전달됩니다.");
         }
 
         private static void Put(TeamForgeAssetMoveDto move)
@@ -380,7 +386,8 @@ namespace EunSung.TeamForge
         {
             ToPlace.Remove(guid);
             Elsewhere[guid] = from;
-            TeamForgeDiagnostics.Warning($"A teammate moved '{from}' to '{Paths[guid]}'. It stays where it is in your Project: {reason}.");
+            TeamForgeDifferences.Warn("move " + guid, $"A teammate moved '{from}' to '{Paths[guid]}'. It stays where it is in your Project: {reason}.",
+                $"팀원이 '{from}'을(를) '{Paths[guid]}'(으)로 옮겼지만, 내 프로젝트에서는 옮기지 못해 그대로 뒀습니다.");
         }
 
         // Where it can go now: null to wait, or `from` to stay.

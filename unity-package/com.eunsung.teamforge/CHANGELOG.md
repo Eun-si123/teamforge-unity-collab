@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- The TeamForge window lists what is not the same for teammates: files of a kind or size that is not shared, values that only this Scene has, a teammate's change that could not be put in here, and why. Before, each was said once in the Console, mostly in English. An entry leaves the list when it is shared after all, and the list can be cleared. Real server and Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Host whose PC slept goes on by itself. Its files are read again after that, and before, the Editor gave up after some seconds, left its own Session, and Start Collaboration was refused until Stop was pressed. Now it waits, says what it is doing, and Start stops the old Host itself. Physical two-PC checks NOT RUN.
 - A large Project has 20 minutes, not 30 seconds, for its files to be read before the publish review, so it no longer ends with a timeout.
 - With a VPN or another network adapter on, the first question about the Host address lists all addresses of this PC and says where to choose another. What the Host, a Guest without the access code and a Guest who left read says what to do next in the order that works: close Unity before the Launcher opens the same Project.

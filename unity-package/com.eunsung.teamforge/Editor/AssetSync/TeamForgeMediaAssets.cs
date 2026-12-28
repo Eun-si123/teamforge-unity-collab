@@ -365,7 +365,7 @@ namespace EunSung.TeamForge
             if (isNew) Fresh.Add(guid);
             TeamForgeNewAssets.SetOnlyHere(guid, true);
             if (Fresh.Contains(guid) || Shared.ContainsKey(guid) || ToGet.ContainsKey(guid)) Noted.Add(guid);
-            else if (Unknown.Add(guid)) NotShared(guid, path, "it was changed before TeamForge had read what it replaces");
+            else if (Unknown.Add(guid)) NotShared(guid, path, ("it was changed before TeamForge had read what it replaces", "TeamForge가 바꾸기 전 내용을 읽기 전에 바뀌었습니다"));
             return true;
         }
 
@@ -439,7 +439,7 @@ namespace EunSung.TeamForge
         }
 
         // Once for each file.
-        private static void NotShared(string guid, string path, string reason)
+        private static void NotShared(string guid, string path, (string English, string Korean) reason)
         {
             if (Notices.Add(guid)) TeamForgeNewAssets.NotShared(path, reason);
         }
@@ -554,7 +554,8 @@ namespace EunSung.TeamForge
             {
                 wanted.Own = version;
                 if (isChanged && IsUpToUser(wanted)) TeamForgeAssetEditService.Notice("script " + guid,
-                    $"What you change in '{path}' is not sent now, because a teammate's version of it waits in the TeamForge window. Yours is kept as a copy when you get theirs.");
+                    $"What you change in '{path}' is not sent now, because a teammate's version of it waits in the TeamForge window. Yours is kept as a copy when you get theirs.",
+                    $"'{path}'에서 바꾼 것은 지금 보내지 않습니다. 팀원이 보낸 버전이 TeamForge 창에서 기다리고 있습니다. 그 버전을 받으면 내 것은 사본으로 남습니다.");
             }
             else if (!isChanged)
             {
@@ -583,19 +584,20 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static string ReasonNotToShare(string guid, string path, TeamForgeMediaFiles.Version version)
+        private static (string English, string Korean)? ReasonNotToShare(string guid, string path, TeamForgeMediaFiles.Version version)
         {
-            if (!TeamForgeMediaFiles.IsMediaPath(path)) return "it has a name or folder that is left out, or that not every computer takes";
+            if (!TeamForgeMediaFiles.IsMediaPath(path)) return ("it has a name or folder that is left out, or that not every computer takes", "공유하지 않는 이름이나 폴더이거나, 모든 컴퓨터에서 쓸 수 있는 이름이 아닙니다");
             if (version.Size > TeamForgeConnectionService.MaxAssetMediaFileBytes) return TooLarge;
-            if (version.Size == 0) return "it is empty";
-            if (!version.IsKind) return "its contents are not what its name says";
-            if (!_hasScripts && TeamForgeMediaFiles.IsCode(path, version.Meta)) return "it writes a C# script";
-            if (!TeamForgeMediaFiles.IsValidMeta(version.Meta, guid, path)) return "only a file that Unity's own importer imports can be";
-            if (Encoding.UTF8.GetByteCount(JsonUtility.ToJson(FileOf(guid, path, version))) > MaximumStateBytes) return "it has too many import settings";
+            if (version.Size == 0) return ("it is empty", "빈 파일입니다");
+            if (!version.IsKind) return ("its contents are not what its name says", "파일 내용이 확장자와 다릅니다");
+            if (!_hasScripts && TeamForgeMediaFiles.IsCode(path, version.Meta)) return ("it writes a C# script", "C# 스크립트를 만드는 파일입니다");
+            if (!TeamForgeMediaFiles.IsValidMeta(version.Meta, guid, path)) return ("only a file that Unity's own importer imports can be", "Unity 기본 importer로 가져온 파일만 공유할 수 있습니다");
+            if (Encoding.UTF8.GetByteCount(JsonUtility.ToJson(FileOf(guid, path, version))) > MaximumStateBytes) return ("it has too many import settings", "import 설정이 너무 많습니다");
             return null;
         }
 
-        private static string TooLarge => $"it is larger than {TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB";
+        private static (string English, string Korean) TooLarge => ($"it is larger than {TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB",
+            $"{TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB보다 큽니다");
 
         private static TeamForgeAssetMediaDto FileOf(string guid, string path, TeamForgeMediaFiles.Version version) => new TeamForgeAssetMediaDto
             { asset = guid, path = path, sha256 = version.Sha256, size = version.Size, meta = TeamForgeNewAssets.Pack(version.Meta) };
@@ -805,7 +807,8 @@ namespace EunSung.TeamForge
             if (!IsCurrent(wanted)) return;
             ToGet.Remove(wanted.File.asset);
             Remove(wanted);
-            TeamForgeDiagnostics.Warning($"A teammate's '{wanted.File.path}' could not be added: {reason}. You get it with the next Project Baseline.");
+            TeamForgeDifferences.Warn(wanted.File.asset, $"A teammate's '{wanted.File.path}' could not be added: {reason}. You get it with the next Project Baseline.",
+                $"팀원의 '{wanted.File.path}'을(를) 넣지 못했습니다. Host가 Project를 다시 올리면 받을 수 있습니다.");
             _isReleaseDue = true;
         }
 
@@ -848,6 +851,8 @@ namespace EunSung.TeamForge
         {
             var (guid, path) = (_sent.Guid, _sent.Path);
             Shared[guid] = new SharedFile { Hash = _sent.Version.Hash, Here = _sent.Version.Hash, IsInStep = true };
+            Notices.Remove(guid);
+            TeamForgeDifferences.Remove(guid);
             if (TeamForgeNewAssets.IsHere(guid)) KeepBase(guid, AssetDatabase.GUIDToAssetPath(guid), _sent.Version.Stamp);
             _sent = null;
             Unanswered.Remove(guid);
@@ -876,7 +881,7 @@ namespace EunSung.TeamForge
             // For the other, the teammate's file came first and takes its place.
             if (error.code == "asset_media_limit") TeamForgeNewAssets.NoticeFull(path);
             else if (error.code != "asset_media_outdated")
-                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge : "the Coordinator did not take it");
+                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge : TeamForgeNewAssets.NotTaken);
             TeamForgeNewAssets.MediaSettled();
         }
 

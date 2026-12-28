@@ -87,6 +87,7 @@ namespace EunSung.TeamForge
             TeamForgeSharedPackages.Changed += RefreshSharedPackages;
             TeamForgeSharedScripts.Changed += RefreshSharedScripts;
             TeamForgeSharedDeletes.Changed += RefreshSharedDeletes;
+            TeamForgeDifferences.Changed += RefreshDifferences;
         }
 
         private void OnDisable()
@@ -101,6 +102,7 @@ namespace EunSung.TeamForge
             TeamForgeSharedPackages.Changed -= RefreshSharedPackages;
             TeamForgeSharedScripts.Changed -= RefreshSharedScripts;
             TeamForgeSharedDeletes.Changed -= RefreshSharedDeletes;
+            TeamForgeDifferences.Changed -= RefreshDifferences;
         }
 
         public void CreateGUI()
@@ -166,6 +168,7 @@ namespace EunSung.TeamForge
             AddSharedPackages(scroll);
             AddSharedScripts(scroll);
             AddSharedDeletes(scroll);
+            AddDifferences(scroll);
 
             Section(
                 scroll,

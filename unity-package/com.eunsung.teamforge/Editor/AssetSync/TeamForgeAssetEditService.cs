@@ -103,6 +103,7 @@ namespace EunSung.TeamForge
             public bool isRestarted;
             public List<KeptEntry> entries = new List<KeptEntry>();
             public List<string> notices = new List<string>();
+            public List<TeamForgeDifferences.Item> differences = new List<TeamForgeDifferences.Item>();
             public List<TeamForgeComponentValueDto> lists = new List<TeamForgeComponentValueDto>();
             public TeamForgeNewAssets.Kept files;
             public string unanswered;
@@ -174,6 +175,7 @@ namespace EunSung.TeamForge
             if (_inFlight != null) MarkChanged(_inFlight.Reference);
             var kept = new Kept { session = _session, isRestarted = isRestarted, files = TeamForgeNewAssets.Keep(), lists = TeamForgeSharedList.Keep() };
             kept.notices.AddRange(Notices);
+            kept.differences = TeamForgeDifferences.Keep();
             if ((_inFlight ?? _unanswered) is { } sent)
             {
                 kept.unanswered = sent.Reference;
@@ -200,6 +202,7 @@ namespace EunSung.TeamForge
             _session = kept.session;
             _isRestarted = kept.isRestarted;
             Notices.UnionWith(kept.notices);
+            TeamForgeDifferences.Restore(kept.differences);
             if (!string.IsNullOrEmpty(kept.unanswered)) _unanswered = new Sent { Reference = kept.unanswered, Values = ByPath(kept.unansweredValues) };
             TeamForgeSharedList.Restore(kept.lists);
             TeamForgeNewAssets.Restore(kept.files);
@@ -263,6 +266,7 @@ namespace EunSung.TeamForge
             Waiting.Clear();
             Environments.Clear();
             Notices.Clear();
+            TeamForgeDifferences.Clear();
             TeamForgeLayerNames.Clear();
             TeamForgeSharedList.Clear();
             OfScene.Clear();
@@ -297,7 +301,8 @@ namespace EunSung.TeamForge
                 if (_connection.Length == 0) entry.Shared ??= TeamForgeAssetEdits.ReadSaved(asset);
                 if (entry.Shared != null || _connection.Length != 0) MarkChanged(reference);
                 else Notice(reference, $"What was changed in '{asset.name}' without a connection is not shared, because TeamForge had not read it before. " +
-                    "Teammates get it with the next Project Baseline.");
+                    "Teammates get it with the next Project Baseline.",
+                    $"연결이 끊긴 동안 '{asset.name}'에서 바꾼 것은 공유되지 않습니다. TeamForge가 바꾸기 전 값을 읽지 못했습니다. Host가 Project를 다시 올리면 전달됩니다.");
             }
         }
 
@@ -314,10 +319,12 @@ namespace EunSung.TeamForge
                 (changedSince != DateTime.MinValue && File.GetLastWriteTimeUtc(path) <= changedSince)) return;
             if (TeamForgeConnectionService.AssetMediaAvailable && TeamForgeMediaAssets.IsData(path))
             {
-                if (changedSince == DateTime.MinValue) Notice(path, $"'{path}' goes to teammates each time you save the Project.");
+                if (changedSince == DateTime.MinValue && Notices.Add(path)) TeamForgeDiagnostics.Warning(TeamForgeEditorLanguage.UseKorean()
+                    ? $"'{path}'은(는) Project를 저장할 때마다 팀원에게 갑니다." : $"'{path}' goes to teammates each time you save the Project.");
                 return;
             }
-            Notice(path, $"'{path}' is not sent to teammates while you change it. They get it with the next Project Baseline.");
+            Notice(path, $"'{path}' is not sent to teammates while you change it. They get it with the next Project Baseline.",
+                $"'{path}'은(는) 바꾸는 동안 팀원에게 가지 않습니다. Host가 Project를 다시 올리면 전달됩니다.");
         }
 
         private static Entry EntryOf(string reference, Object asset)
@@ -526,7 +533,8 @@ namespace EunSung.TeamForge
             {
                 entry.Shared = now;
                 entry.IsMade = false;
-                Notice(reference, $"'{entry.Asset.name}' has more values than TeamForge can share while it is edited. Share the file instead.");
+                Notice(reference, $"'{entry.Asset.name}' has more values than TeamForge can share while it is edited. Share the file instead.",
+                    $"'{entry.Asset.name}'은(는) 값이 너무 많아 고치는 동안 공유할 수 없습니다. 파일을 직접 전달하세요.");
                 return false;
             }
             if (!TeamForgeConnectionService.SendAssetEdit(message))
@@ -630,7 +638,8 @@ namespace EunSung.TeamForge
             }
             // The edit stays in this Project; it is not sent again by itself.
             var name = Entries.TryGetValue(_inFlight.Reference, out var entry) && entry.Asset != null ? entry.Asset.name : _inFlight.Reference;
-            Notice("refused " + _inFlight.Reference, $"What you changed in '{name}' is not shared: {error.message} Teammates get it with the next Project Baseline.");
+            Notice("refused " + _inFlight.Reference, $"What you changed in '{name}' is not shared: {error.message} Teammates get it with the next Project Baseline.",
+                $"'{name}'에서 바꾼 것은 공유되지 않습니다. Session이 받지 않았습니다({error.code}). Host가 Project를 다시 올리면 전달됩니다.");
             Settle(_inFlight);
             _inFlight = null;
         }
@@ -766,7 +775,8 @@ namespace EunSung.TeamForge
                 ? TeamForgeAssetEdits.Read(asset) : null;
             if (now == null)
             {
-                Notice(edit.asset, $"A teammate changed '{asset.name}', which is a different or read-only asset in your Project. Your copy was kept.");
+                Notice("theirs " + edit.asset, $"A teammate changed '{asset.name}', which is a different or read-only asset in your Project. Your copy was kept.",
+                    $"팀원이 '{asset.name}'을(를) 바꿨지만, 내 프로젝트의 것은 다른 asset이거나 읽기 전용이라 그대로 뒀습니다.");
                 return;
             }
 
@@ -791,7 +801,7 @@ namespace EunSung.TeamForge
                 {
                     if (!now.TryGetValue(value.path, out var mine))
                     {
-                        Notice(value.path, TeamForgeSharedList.WhyNotShared(value.path));
+                        Notice(value.path, TeamForgeSharedList.WhyNotShared(value.path, false), TeamForgeSharedList.WhyNotShared(value.path, true));
                         continue;
                     }
                     // What each of two people did to the list counts, whoever was later.
@@ -851,7 +861,8 @@ namespace EunSung.TeamForge
                 // Those have a notice of their own.
                 if (!TeamForgeLayerNames.Is(entry.Asset)) foreach (var pair in refused)
                 {
-                    Notice(edit.asset, $"A teammate's change of '{entry.Asset.name}' could not be applied: {pair.Key} {pair.Value}.");
+                    Notice("theirs " + edit.asset, $"A teammate's change of '{entry.Asset.name}' could not be applied: {pair.Key} {pair.Value}.",
+                        $"팀원이 '{entry.Asset.name}'에서 바꾼 '{pair.Key}' 값을 넣지 못했습니다.");
                     break;
                 }
             }
@@ -886,9 +897,9 @@ namespace EunSung.TeamForge
         }
 
         // Once in a Session.
-        internal static void Notice(string reference, string message)
+        internal static void Notice(string reference, string english, string korean, string listedAs = null)
         {
-            if (Notices.Add(reference)) TeamForgeDiagnostics.Warning(message);
+            if (Notices.Add(reference)) TeamForgeDifferences.Warn(listedAs ?? reference, english, korean);
         }
 
         private static Dictionary<string, TeamForgeComponentValueDto> ByPath(IEnumerable<TeamForgeComponentValueDto> values)

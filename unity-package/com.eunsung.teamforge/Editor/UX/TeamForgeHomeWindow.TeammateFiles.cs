@@ -6,7 +6,8 @@ using UnityEngine.UIElements;
 namespace EunSung.TeamForge
 {
     // What teammates did that waits for this user's decision (#1143): packages
-    // they installed, scripts they sent and files they deleted. Each card shows only while it has any.
+    // they installed, scripts they sent and files they deleted. Then what is not
+    // the same for them. Each card shows only while it has any.
     public sealed partial class TeamForgeHomeWindow
     {
         private sealed class WaitingCard
@@ -42,6 +43,7 @@ namespace EunSung.TeamForge
         private WaitingCard _packages;
         private WaitingCard _scripts;
         private WaitingCard _deletes;
+        private WaitingCard _differences;
 
         // First, because scripts can need one.
         private void AddSharedPackages(VisualElement parent)
@@ -116,6 +118,24 @@ namespace EunSung.TeamForge
             var offers = TeamForgeSharedDeletes.Offers;
             _deletes?.Show(offers, T($"Files that teammates deleted ({offers.Count})", $"팀원이 지운 파일 ({offers.Count}개)"),
                 offer => Line(TeamForgeSharedDeletes.Describe(offer)));
+        }
+
+        private void AddDifferences(VisualElement parent)
+        {
+            _differences = new WaitingCard(parent, T(
+                "TeamForge could not share these. Your work is still in your Project. If you are the Host, upload the Project again to give everyone the same files; otherwise ask the Host to add them.",
+                "TeamForge가 공유하지 못한 것입니다. 내 작업은 내 프로젝트에 그대로 있습니다. Host라면 Project를 다시 올려서 모두 똑같이 맞추고, 아니라면 Host에게 파일을 전달하세요."));
+            _differences.AddButton<TeamForgeDifferences.Item>(T("Clear list", "목록 비우기"),
+                T("Takes them off this list only. Nothing in your Project changes.", "이 목록에서만 뺍니다. 프로젝트는 바뀌지 않습니다."), TeamForgeDifferences.Dismiss);
+            RefreshDifferences();
+        }
+
+        private void RefreshDifferences()
+        {
+            var items = TeamForgeDifferences.Items;
+            var count = items.Count < TeamForgeDifferences.MaximumItems ? items.Count.ToString() : items.Count + "+";
+            _differences?.Show(items, T($"Not the same for your teammates ({count})", $"팀원과 다를 수 있는 것 ({count}개)"),
+                item => Line(TeamForgeDifferences.Describe(item, UseKorean())));
         }
 
         private static Label Line(string text) => new Label(text) { enableRichText = false, style = { whiteSpace = WhiteSpace.Normal } };
