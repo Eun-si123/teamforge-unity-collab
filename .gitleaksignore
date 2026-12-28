@@ -14,3 +14,6 @@ dd5cadd5d6954c544a1514c7a41b1f585a6371b7:server/test/project-coordinator.test.mj
 # Independently traced the exact original lines and verified the findings.
 8883dba2ff43af4ce4e7f927c30e2af5d6d0e1ce:launcher/tests/windows-private-storage-node-cross.mjs:generic-api-key:1153
 53e006b7c49f98efdd8088adb3a978595394ccb8:project-peer/test/host-orchestrator.test.mjs:generic-api-key:3957
+# The example Sec-WebSocket-Key that RFC 6455 prints, in a test of a client that
+# is gone before it reads its refusal. It is no credential, and no longer there.
+11368fae3c215bc7bc9f6b1e065721b6023e3db3:server/test/server.test.mjs:generic-api-key:545

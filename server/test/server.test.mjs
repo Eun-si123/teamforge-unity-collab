@@ -542,7 +542,7 @@ test("a client that is gone before it reads its refusal does not end the Host", 
     const ask = (path) => new Promise((resolve) => {
       const socket = connect(port, "127.0.0.1", () => {
         socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
-          "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", () => socket.resetAndDestroy());
+          `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.alloc(16).toString("base64")}\r\n\r\n`, () => socket.resetAndDestroy());
       });
       socket.on("error", () => {});
       socket.on("close", resolve);
