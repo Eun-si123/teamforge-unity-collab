@@ -183,7 +183,7 @@ namespace EunSung.TeamForge
             (ComponentEdits.Kept, ComponentEdits.AtConnection) = (null, null);
             ObserveSelectedComponents();
             RecordAllComponents();
-            SetStatus(
+            SetOrdinaryStatus(
                 $"Hierarchy snapshot ready at revision {snapshot.serverRevision} " +
                 $"({states.Count} object(s), {snapshot.tombstones.Length} tombstone(s)).");
             foreach (var sceneId in snapshotSceneIds)
@@ -215,7 +215,7 @@ namespace EunSung.TeamForge
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(pending.States, pending.SceneId, null);
             RecordAllComponents();
             if (TryFindLoadedScene(pending.SceneId, out var seeded)) KeepSavedSceneAsJoined(seeded);
-            SetStatus(message.idempotent
+            SetOrdinaryStatus(message.idempotent
                 ? $"Hierarchy baseline for {ShortId(pending.SceneId)} already matched the server."
                 : $"Hierarchy baseline for {ShortId(pending.SceneId)} was seeded.");
             ResumeAfterSeedBatch();
@@ -482,7 +482,7 @@ namespace EunSung.TeamForge
                     completed.SceneId,
                     completed.ObjectId);
             }
-            SetStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
+            SetOrdinaryStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
             if (!_scanScheduled && ownPending && LastLook.CanGoOn(message, isRenewal)) LastLook.GoesOn = true;
             else _scanScheduled = true;
             RaiseChanged();
