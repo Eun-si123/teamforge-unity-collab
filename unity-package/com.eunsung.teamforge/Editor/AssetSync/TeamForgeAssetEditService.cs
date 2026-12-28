@@ -286,7 +286,7 @@ namespace EunSung.TeamForge
         internal static void NoteBaseline(string path, DateTime changedSince)
         {
             if (_connection.Length == 0 || string.IsNullOrEmpty(path) || Notices.Contains(path) ||
-                !(AssetDatabase.GetMainAssetTypeAtPath(path) is { } type) || !BaselineTypes.Contains(type.Name) ||
+                !BaselineTypes.Contains(TeamForgeMediaAssets.TypeNameOf(path)) ||
                 // Unity also imports a file again that nobody changed.
                 (changedSince != DateTime.MinValue && File.GetLastWriteTimeUtc(path) <= changedSince)) return;
             if (TeamForgeConnectionService.AssetMediaAvailable && TeamForgeMediaAssets.IsData(path))

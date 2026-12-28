@@ -64,3 +64,4 @@ teamforge-*-invite*.json
 *.pem
 *.key
 *.token
+__pycache__/

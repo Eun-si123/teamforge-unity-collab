@@ -620,10 +620,12 @@ namespace EunSung.TeamForge
                     {
                         var theirs = ResolveParent(row);
                         if (string.IsNullOrEmpty(row.ParentObjectId) || (theirs != null && !theirs.IsChildOf(child) && TopDeletedAbove(theirs) == null)) place = theirs;
-                        ClearLocalUndo(target);
                         LastShared.MovedOut.Add(target);
                     }
                     else TeamForgeDiagnostics.Warning($"A teammate deleted '{top.name}', where you had put '{target.name}'. It was kept, and is now next to where '{top.name}' was.");
+                    // Also of a new one: undoing its creation takes it from the parent it was made
+                    // in, and that breaks the Scene in Unity.
+                    ClearLocalUndo(target);
                     child.SetParent(place, true);
                     if (row != null) SetSiblingIndexOf(child, row.SiblingIndex);
                     // Back where teammates have it, and they may have moved it there since.

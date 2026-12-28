@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
                 folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Shared"));
                 AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")), folder + "/Paint.mat");
                 // Each by itself: a refresh also finds scripts that earlier tests left or deleted, and Unity then waits to compile.
-                foreach (var name in new[] { "Notes.txt", "Mine.txt", "Used.txt" })
+                foreach (var name in new[] { "Notes.txt", "Mine.txt", "Used.txt", "Late.txt" })
                 {
                     File.WriteAllText(folder + "/" + name, name);
                     AssetDatabase.ImportAsset(folder + "/" + name);
@@ -52,6 +52,27 @@ namespace EunSung.TeamForge.Tests
                 foreach (var offer in TeamForgeSharedDeletes.Offers) Assert.That(offer.By, Is.Not.Empty);
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 foreach (var file in new[] { paint, notes, used }) Assert.That(File.Exists(file.Path), Is.True);
+
+                // Material value edits are not a whole-file asset; unsaved changes
+                // still must survive a recipient's explicit delete action.
+                var material = AssetDatabase.LoadAssetAtPath<Material>(paint.Path);
+                var savedPaint = File.ReadAllBytes(paint.Path);
+                var savedMeta = File.ReadAllBytes(paint.Path + ".meta");
+                var color = material.color == Color.magenta ? Color.cyan : Color.magenta;
+                material.color = color;
+                EditorUtility.SetDirty(material);
+                Assert.That(EditorUtility.IsDirty(material), Is.True);
+                Assert.That(TeamForgeNewAssets.IsBeingEdited(paint.Guid, paint.Path), Is.False);
+                TeamForgeSharedDeletes.DeleteHere(new List<TeamForgeSharedDeletes.Offer>(TeamForgeSharedDeletes.Offers)
+                    .FindAll(offer => offer.Asset == paint.Guid), isToTrash: false);
+                Assert.That(File.Exists(paint.Path) && EditorUtility.IsDirty(material), Is.True);
+                Assert.That(material.color, Is.EqualTo(color));
+                Assert.That(File.ReadAllBytes(paint.Path), Is.EqualTo(savedPaint));
+                Assert.That(File.ReadAllBytes(paint.Path + ".meta"), Is.EqualTo(savedMeta));
+                Assert.That(AssetDatabase.AssetPathToGUID(paint.Path), Is.EqualTo(paint.Guid));
+                Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(3));
+                AssetDatabase.SaveAssetIfDirty(material);
+                Assert.That(EditorUtility.IsDirty(material), Is.False);
 
                 TeamForgeSharedDeletes.KeepHere(new List<TeamForgeSharedDeletes.Offer>(TeamForgeSharedDeletes.Offers).FindAll(offer => offer.Asset == used.Guid));
                 Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
@@ -98,6 +119,15 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Deletes.ContainsKey(hop.asset.Substring(0, 32)), Is.False);
                 Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
                 AssetDatabase.DeleteAsset(hopPath);
+
+                // One whose newer version is still coming when it is deleted here stays deleted, and the teammate is asked.
+                var late = FileOf("Late.txt");
+                teammate.MakeMedia(late.Guid, late.Path, System.Text.Encoding.ASCII.GetBytes("newer"), TeamForgeMediaFiles.ReadMeta(late.Path), TeamForgeMediaFiles.Read(late.Path).Hash);
+                yield return Until(() => TeamForgeMediaAssets.IsOnItsWay(late.Guid), "the newer version to be on its way");
+                Assert.That(AssetDatabase.DeleteAsset(late.Path), Is.True);
+                yield return Until(() => teammate.Deletes.ContainsKey(late.Guid), "the teammate to hear of it");
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(File.Exists(late.Path) || !teammate.Deletes.ContainsKey(late.Guid), Is.False);
 
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers, isToTrash: false);
                 Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);

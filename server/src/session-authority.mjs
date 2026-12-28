@@ -1,5 +1,5 @@
 import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
-import { assetMediaOutcome, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
+import { assetMediaOutcome, isCode, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
 import { commitAssetDeletes, forgetAssetDelete, restoreAssetDeletes, validateAssetDeletes } from "./asset-deletes.mjs";
 import { commitAssetPackages, restoreAssetPackages, validateAssetPackages } from "./asset-packages.mjs";
 import { commitAssetMoves, hasMovedCode, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
@@ -8,7 +8,7 @@ import { carriesRectLayout, rectLayoutFieldOf, validateOptionalRectLayout } from
 import { ANY_ROW_VALUES, anyRowCapabilitiesOf } from "./component-values.mjs";
 import { CAMERA } from "./camera-settings.mjs";
 import { LIGHT } from "./light-settings.mjs";
-import { carriesPrefabPlacement, prefabParts } from "./prefab-placement.mjs";
+import { changesPrefabInstance, hasLegacyHierarchyPeer, unsupportedHierarchyChange } from "./hierarchy-change-rules.mjs";
 import { withSiblingShifts } from "./sibling-shifts.mjs";
 import {
   PROTOCOL_VERSION,
@@ -20,7 +20,6 @@ import {
 } from "./protocol.mjs";
 import {
   noteHierarchyStructureChange,
-  isPrefabStructureRow,
   hierarchyOperationFingerprint,
   hierarchyRecordForTransform,
   setHierarchyRecordTransform,
@@ -40,7 +39,6 @@ import {
   isStockSurface,
   carriesHierarchyActiveState,
   carriesHierarchyObjectSettings,
-  hasNonDefaultObjectSettings,
 } from "./hierarchy-model.mjs";
 import {
   hierarchyBudgetRefusal,
@@ -543,27 +541,6 @@ const SEEDED_COMPONENT_VALUES = Object.freeze([
   ...ANY_ROW_VALUES.map(value => ({ value, capability: value.anyRow.capability, code: `${value.anyRow.code}_not_negotiated`,
     detail: `Saved ${value.anyRow.words} require the negotiated ${value.label} capability.` })),
 ]);
-const COMPONENT_VALUE_OPERATIONS = Object.freeze([
-  { applies: message => message.kind === LIGHT.kind, capability: "supportsLightEdit",
-    code: "light_edit_not_negotiated", detail: "Changing a shared Light requires the negotiated Light edit capability.",
-    peerCode: "hierarchy_light_edit_peer_unsupported",
-    peerDetail: "Another Editor in this Session cannot apply Light changes yet. Update TeamForge there first." },
-  { applies: message => message.kind === "create_object" && LIGHT.carries(message), capability: "supportsLightCreate",
-    code: "light_create_not_negotiated", detail: "Creating a Light requires the negotiated Light create capability.",
-    peerCode: "hierarchy_light_create_peer_unsupported",
-    peerDetail: "Another Editor in this Session cannot create Lights yet. Update TeamForge there first." },
-  { applies: message => message.kind === CAMERA.kind || (message.kind === "create_object" && CAMERA.carries(message)),
-    capability: "supportsCamera",
-    code: "camera_not_negotiated", detail: "Creating or changing a shared Camera requires the negotiated Camera capability.",
-    peerCode: "hierarchy_camera_peer_unsupported",
-    peerDetail: "Another Editor in this Session cannot apply Cameras yet. Update TeamForge there first." },
-  ...ANY_ROW_VALUES.map(value => ({ applies: message => message.kind === value.kind, capability: value.anyRow.capability,
-    code: `${value.anyRow.code}_not_negotiated`,
-    detail: `Changing ${value.anyRow.words} on a shared object requires the negotiated ${value.label} capability.`,
-    peerCode: `hierarchy_${value.anyRow.code}_peer_unsupported`,
-    peerDetail: `Another Editor in this Session cannot apply changed ${value.anyRow.words} yet. Update TeamForge there first.` })),
-]);
-
 function seededComponentValueError(connection, message) {
   if (!Array.isArray(message.objects)) return null;
   const missing = SEEDED_COMPONENT_VALUES.find(rule =>
@@ -579,14 +556,6 @@ function rectLayoutNegotiationError(connection, message) {
       message.requestId ?? "",
     ))
     : null;
-}
-
-function hasLegacyHierarchyPeer(session, connection, capability = "supportsHierarchyActiveState") {
-  for (const member of session.members.values()) {
-    if (member.connectionId !== connection.connectionId &&
-        member.supportsHierarchySync && !member[capability]) return true;
-  }
-  return false;
 }
 
 function hierarchyTargetCompatibilityError(session, connection, sceneId, objectId) {
@@ -912,7 +881,7 @@ export class SessionAuthority {
         effects.push(send(connection.connectionId, { type: "asset_packages_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, packages }));
     // First, so that nobody uses a new Prefab before the new model in it is there.
     if (connection.supportsAssetMedia)
-      for (const files of listsOf(Array.from(session.assetMedia.values()).filter(file => connection.supportsAssetScripts || !isCodePath(file.path))))
+      for (const files of listsOf(Array.from(session.assetMedia.values()).filter(file => connection.supportsAssetScripts || !isCode(file))))
         effects.push(send(connection.connectionId, { type: "asset_media_snapshot", protocolVersion: PROTOCOL_VERSION, requestId, files }));
     // Before the Hierarchy, whose objects can be instances of a new Prefab.
     if (connection.supportsAssetFiles)
@@ -1095,7 +1064,7 @@ export class SessionAuthority {
     if (invalid) return refuse("invalid_asset_media", invalid);
     if (message.userId !== connection.userId) return refuse("asset_media_identity_mismatch", "Media files can only be sent with this connection's identity.");
     // Only an Editor that also asks before it takes one can send one.
-    if (isCodePath(message.path) && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
+    if (isCode(message) && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
     const outcome = assetMediaOutcome(active.session, message, this.config, true);
@@ -1107,7 +1076,7 @@ export class SessionAuthority {
     const file = active.session.assetMedia.get(message.asset) ?? { asset: message.asset, path: "", sha256: "", size: 0, meta: "" };
     const answer = { type: "asset_media_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, ...file, outcome };
-    return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, isCodePath(file.path) ? "asset scripts" : "asset media", answer) : send(connection.connectionId, answer)] };
+    return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, isCode(file) ? "asset scripts" : "asset media", answer) : send(connection.connectionId, answer)] };
   }
 
   // As with values, the last place of an asset that arrives here counts, and
@@ -1205,7 +1174,7 @@ export class SessionAuthority {
     if (!prepared.idempotent) {
       // A first seed can introduce inactive objects without a later toggle.
       // Refuse before registering the Scene or broadcasting inconsistent state.
-      if (message.objects.some((row) => row.activeState === "inactive") && hasLegacyHierarchyPeer(session, connection)) {
+      if (message.objects.some((row) => row.activeState === "inactive") && hasLegacyHierarchyPeer(session, connection, "supportsHierarchyActiveState")) {
         return { effects: [send(connection.connectionId, hierarchyConflictMessage(
           session, message, "hierarchy_active_state_peer_unsupported",
           "Another Editor in this Session cannot apply GameObject active state. Update TeamForge there first.",
@@ -1240,318 +1209,80 @@ export class SessionAuthority {
   #handleHierarchyOperation(connection, message, timestamp) {
     const missingCapability = this.#requireCapability(connection, "supportsHierarchySync", message.requestId);
     if (missingCapability) return { effects: [missingCapability] };
+    const effects = [];
+    const refuse = (code, reason) => {
+      effects.push(send(connection.connectionId, errorMessage(code, reason, message.requestId ?? "")));
+      return { effects };
+    };
     const validationError = validateHierarchyOperation(message, this.config);
-    if (validationError) {
-      return { effects: [send(connection.connectionId, errorMessage(
-        "invalid_hierarchy_operation",
-        validationError,
-        message.requestId ?? "",
-      ))] };
-    }
+    if (validationError) return refuse("invalid_hierarchy_operation", validationError);
     const activeStateError = activeStateNegotiationError(connection, message) ??
       objectSettingsNegotiationError(connection, message) ?? rectLayoutNegotiationError(connection, message);
     if (activeStateError) return { effects: [activeStateError] };
     const reviewedRecovery = Object.hasOwn(message, "expectedHierarchyRevision");
-    const reviewedReparent = reviewedRecovery && message.kind === "reparent_object";
-    const reviewedSibling = reviewedRecovery && message.kind === "reorder_sibling";
-    if (reviewedRecovery && !(reviewedReparent
-      ? connection.supportsHierarchyReparentRecovery : reviewedSibling
-        ? connection.supportsHierarchySiblingRecovery : connection.supportsHierarchyRenameRecovery)) {
-      return { effects: [send(connection.connectionId, errorMessage(
-        "hierarchy_recovery_not_negotiated",
-        "A reviewed Hierarchy operation requires its negotiated durable recovery capability.",
-        message.requestId,
-      ))] };
-    }
-    if (message.userId !== connection.userId) {
-      return { effects: [send(connection.connectionId, errorMessage(
-        "hierarchy_identity_mismatch",
-        "Hierarchy operations can only use this connection's identity.",
-        message.requestId,
-      ))] };
-    }
+    if (reviewedRecovery && !connection[message.kind === "reparent_object" ? "supportsHierarchyReparentRecovery"
+      : message.kind === "reorder_sibling" ? "supportsHierarchySiblingRecovery" : "supportsHierarchyRenameRecovery"])
+      return refuse("hierarchy_recovery_not_negotiated", "A reviewed Hierarchy operation requires its negotiated durable recovery capability.");
+    if (message.userId !== connection.userId)
+      return refuse("hierarchy_identity_mismatch", "Hierarchy operations can only use this connection's identity.");
     const active = this.activeSession(connection);
-    if (!active) {
-      return { effects: [send(connection.connectionId, errorMessage(
-        "session_not_registered",
-        "Session registration is not active.",
-        message.requestId,
-      ))] };
-    }
+    if (!active) return refuse("session_not_registered", "Session registration is not active.");
     const { session } = active;
     const sceneId = message.sceneId.trim();
     if (session.componentPropertySceneId === sceneId &&
         (!connection.supportsComponentPropertySync ||
-       (session.componentStructureSceneId === sceneId && !connection.supportsComponentStructureSync) ||
-         !session.componentPropertyConnections?.has(connection.connectionId))) {
-      return { effects: [send(connection.connectionId, errorMessage("component_sync_required",
-        "Join the Collider Scene before editing its Hierarchy.", message.requestId))] };
-    }
+         (session.componentStructureSceneId === sceneId && !connection.supportsComponentStructureSync) ||
+         !session.componentPropertyConnections?.has(connection.connectionId)))
+      return refuse("component_sync_required", "Join the Collider Scene before editing its Hierarchy.");
     const operationId = message.operationId.trim();
     const fingerprint = hierarchyOperationFingerprint(message);
     const duplicate = session.operations.get(operationId);
     if (isStockSurface(message.primitiveTemplate) &&
-        (!connection.supportsStockSurfaces || hasLegacyHierarchyPeer(session, connection, "supportsStockSurfaces"))) {
-      return { effects: [send(connection.connectionId, errorMessage("stock_surface_editor_required",
-        "Every connected Hierarchy Editor must support stock Plane and Quad. The object stays local.", message.requestId))] };
-    }
-    const primitiveOperation = isPrimitiveTemplate(message.primitiveTemplate) || duplicate?.applied.componentTopologyChanged === true;
-    if (primitiveOperation) {
-      const context = this.primitiveLifecycle?.context(connection,message,session) ?? {
-        error:"primitive_template_sync_required",reason:"Primitive template synchronization is disabled or unavailable.",
+        (!connection.supportsStockSurfaces || hasLegacyHierarchyPeer(session, connection, "supportsStockSurfaces")))
+      return refuse("stock_surface_editor_required", "Every connected Hierarchy Editor must support stock Plane and Quad. The object stays local.");
+    if (isPrimitiveTemplate(message.primitiveTemplate) || duplicate?.applied.componentTopologyChanged === true) {
+      const context = this.primitiveLifecycle?.context(connection, message, session) ?? {
+        error: "primitive_template_sync_required", reason: "Primitive template synchronization is disabled or unavailable.",
       };
-      if (context.error) return {effects:[send(connection.connectionId,errorMessage(context.error,context.reason,message.requestId))]};
+      if (context.error) return refuse(context.error, context.reason);
     }
-    if (duplicate) {
-      if (duplicate.fingerprint !== fingerprint) return {effects:[send(connection.connectionId,errorMessage(
-        "operation_id_conflict","Operation ID was already used for a different operation.",message.requestId))]};
-      // A rename or sibling receipt can outlive the last surface. A
-      // returning older Editor may now join but cannot decode that receipt.
-      // Topology retries below already rebuild rows from current state.
-      if (!connection.supportsStockSurfaces && !duplicate.applied.componentTopologyChanged &&
-          duplicate.applied.changedObjects?.some(row => isStockSurface(row.primitiveTemplate))) {
-        return { effects: [send(connection.connectionId, errorMessage("stock_surface_editor_required",
-          "That earlier edit includes a Plane or Quad. Reconnect with an updated Editor to review it.", message.requestId))] };
-      }
-      if (duplicate.applied.componentTopologyChanged) {
-        const replay = this.primitiveLifecycle.replay(connection,message,session,duplicate.applied,timestamp);
-        return replay.error ? {effects:[send(connection.connectionId,errorMessage(replay.error,replay.reason,message.requestId))]} :
-          {effects:[send(connection.connectionId,replay.hierarchy),send(connection.connectionId,replay.topology)]};
-      }
-      return { effects: [send(connection.connectionId, {
-        ...duplicate.applied,
-        requestId: message.requestId,
-        ...(reviewedRecovery ? { replayed: true } : {}),
-      })] };
-    }
+    if (duplicate) return this.#repeatHierarchyOperation(connection, message, session, duplicate, fingerprint, refuse, timestamp);
     const retained = this.inspectDurableOperation?.(connection, session, operationId, fingerprint);
-    if (retained) {
-      return { effects: [send(connection.connectionId, errorMessage(retained.error, retained.reason, message.requestId))] };
-    }
+    if (retained) return refuse(retained.error, retained.reason);
 
-    const effects = this.#expireSessionLocks(session, timestamp);
+    effects.push(...this.#expireSessionLocks(session, timestamp));
     const objectId = message.objectId.trim();
     const objectKey = objectKeyForHierarchy(sceneId, objectId);
+    const existing = session.hierarchyObjects.get(objectKey) ?? null;
+    const conflict = (code, reason, authoritative = existing) => {
+      effects.push(send(connection.connectionId, hierarchyConflictMessage(session, message, code, reason, authoritative, timestamp)));
+      return { effects };
+    };
     const lockState = session.locks.get(objectKey);
-    const targetLockedByOther = Boolean(lockState && lockState.ownerConnectionId !== connection.connectionId);
-    const existingHierarchyRecord = session.hierarchyObjects.get(objectKey) ?? null;
+    const isLockedByOther = key => (session.locks.get(key)?.ownerConnectionId ?? connection.connectionId) !== connection.connectionId;
+    const targetLockedByOther = isLockedByOther(objectKey);
     if (reviewedRecovery) {
-      if (!lockState || targetLockedByOther) {
-        effects.push(send(connection.connectionId, errorMessage(
-          "lock_required",
-          "The connection must own an active lock before resubmitting a Hierarchy operation.",
-          message.requestId,
-        )));
-        return { effects };
-      }
+      if (!lockState || targetLockedByOther)
+        return refuse("lock_required", "The connection must own an active lock before resubmitting a Hierarchy operation.");
       if (message.baseRevision !== session.revision ||
-          message.expectedHierarchyRevision !== existingHierarchyRecord?.hierarchyRevision ||
-          (reviewedSibling && message.parentObjectId !== existingHierarchyRecord?.parentObjectId) ||
-          (reviewedReparent && message.expectedTransformRevision !== (session.transforms.get(objectKey)?.serverRevision ?? 0))) {
-        effects.push(send(connection.connectionId, errorMessage(
-          "hierarchy_recovery_conflict",
-          "The shared state changed after review. Refresh it and review the local change again.",
-          message.requestId,
-        )));
-        return { effects };
-      }
+          message.expectedHierarchyRevision !== existing?.hierarchyRevision ||
+          (message.kind === "reorder_sibling" && message.parentObjectId !== existing?.parentObjectId) ||
+          (message.kind === "reparent_object" && message.expectedTransformRevision !== (session.transforms.get(objectKey)?.serverRevision ?? 0)))
+        return refuse("hierarchy_recovery_conflict", "The shared state changed after review. Refresh it and review the local change again.");
     }
-    const requestedParentObjectId = typeof message.parentObjectId === "string" ? message.parentObjectId.trim() : "";
-    const parentIdsToCheck = new Set();
-    if ((message.kind === "create_object" || message.kind === "reparent_object") && requestedParentObjectId) {
-      parentIdsToCheck.add(requestedParentObjectId);
-    }
-    if (existingHierarchyRecord &&
-        (message.kind === "delete_object" ||
-         message.kind === "reparent_object" ||
-         message.kind === "reorder_sibling") &&
-        existingHierarchyRecord.parentObjectId) {
-      parentIdsToCheck.add(existingHierarchyRecord.parentObjectId);
-    }
-    for (const parentObjectId of parentIdsToCheck) {
-      const parentLock = session.locks.get(objectKeyForHierarchy(sceneId, parentObjectId));
-      if (parentLock && parentLock.ownerConnectionId !== connection.connectionId) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(
-          session,
-          message,
-          "parent_locked_by_other_user",
-          "A parent child-list affected by this Hierarchy edit is locked by another connection.",
-          existingHierarchyRecord,
-          timestamp,
-        )));
-        return { effects };
-      }
-    }
-    // An Editor without the capability would keep showing the old active
-    // checkbox, so refuse a change it cannot apply instead of diverging.
-    if ((message.kind === "set_active_state" || message.activeState === "inactive" ||
-         (carriesPrefabPlacement(message) && prefabParts(message).some(part => part.activeState === "inactive"))) &&
-        hasLegacyHierarchyPeer(session, connection)) {
-      effects.push(send(connection.connectionId, hierarchyConflictMessage(
-        session,
-        message,
-        "hierarchy_active_state_peer_unsupported",
-        "Another Editor in this Session cannot apply GameObject active state. Update TeamForge there first.",
-        existingHierarchyRecord,
-        timestamp,
-      )));
-      return { effects };
-    }
-    // An Editor without the capability would keep the old Tag, Layer or
-    // Static flags, or build a new object with Unity's defaults, so refuse
-    // what it cannot apply instead of diverging. Saved Scene seeds and new
-    // objects on the defaults are values that Editor already has.
-    if ((message.kind === "set_object_settings" ||
-         (message.kind === "create_object" && (hasNonDefaultObjectSettings(message) ||
-          (carriesPrefabPlacement(message) && prefabParts(message).some(hasNonDefaultObjectSettings))))) &&
-        hasLegacyHierarchyPeer(session, connection, "supportsHierarchyObjectSettings")) {
-      effects.push(send(connection.connectionId, hierarchyConflictMessage(
-        session,
-        message,
-        "hierarchy_object_settings_peer_unsupported",
-        "Another Editor in this Session cannot apply GameObject Tag, Layer or Static changes. Update TeamForge there first.",
-        existingHierarchyRecord,
-        timestamp,
-      )));
-      return { effects };
-    }
-    // A created UI object needs a RectTransform on every Editor. One without
-    // the capability would build a plain GameObject and diverge.
-    if (message.kind === "create_object" && carriesRectLayout(message)) {
-      if (connection.supportsRectTransformCreate !== true) {
-        return { effects: [send(connection.connectionId, errorMessage(
-          "rect_transform_create_not_negotiated",
-          "Creating a UI object requires the negotiated RectTransform create capability.",
-          message.requestId,
-        ))] };
-      }
-      if (hasLegacyHierarchyPeer(session, connection, "supportsRectTransformCreate")) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(
-          session, message, "hierarchy_rect_transform_create_peer_unsupported",
-          "Another Editor in this Session cannot create UI objects yet. Update TeamForge there first.",
-          existingHierarchyRecord, timestamp,
-        )));
-        return { effects };
-      }
-    }
-    for (const rule of COMPONENT_VALUE_OPERATIONS) {
-      if (!rule.applies(message)) continue;
-      if (connection[rule.capability] !== true)
-        return { effects: [send(connection.connectionId, errorMessage(rule.code, rule.detail, message.requestId))] };
-      if (hasLegacyHierarchyPeer(session, connection, rule.capability)) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(
-          session, message, rule.peerCode, rule.peerDetail, existingHierarchyRecord, timestamp)));
-        return { effects };
-      }
-    }
-    // Every Editor must instantiate the asset and bind its parts, or it would
-    // build a plain GameObject and diverge.
-    if (carriesPrefabPlacement(message)) {
-      if (connection.supportsPrefabInstanceCreate !== true) {
-        return { effects: [send(connection.connectionId, errorMessage(
-          "prefab_instance_create_not_negotiated",
-          "Placing a Prefab instance requires the negotiated Prefab instance capability.",
-          message.requestId,
-        ))] };
-      }
-      if (message.prefabParts?.length &&
-          (connection.supportsPrefabSourceOrder === true) !== (message.prefabSourceOrderHash !== undefined)) {
-        return { effects: [send(connection.connectionId, errorMessage(
-          "prefab_source_order_mismatch",
-          "A Prefab with children must include its source order exactly when negotiated.",
-          message.requestId,
-        ))] };
-      }
-      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabInstanceCreate")) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(
-          session, message, "hierarchy_prefab_instance_peer_unsupported",
-          "Another Editor in this Session cannot place Prefab instances yet. Update TeamForge there first.",
-          existingHierarchyRecord, timestamp,
-        )));
-        return { effects };
-      }
-    }
-    if (message.prefabChildScaleIds !== undefined) {
-      if (connection.supportsPrefabChildScale !== true) return {effects:[send(connection.connectionId, errorMessage(
-        "prefab_child_scale_not_negotiated", "Prefab child scales require negotiated support.", message.requestId))]};
-      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabChildScale")) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(session,message,
-          "hierarchy_prefab_child_scale_peer_unsupported",
-          "Another Editor cannot apply a placed Prefab child scale. Update TeamForge there first.",
-          existingHierarchyRecord,timestamp)));
-        return {effects};
-      }
-    }
-    if (message.prefabChildActiveIds !== undefined) {
-      if (connection.supportsPrefabChildActive !== true || connection.supportsPrefabChildScale !== true ||
-          connection.supportsHierarchyActiveState !== true) return {effects:[send(connection.connectionId, errorMessage(
-        "prefab_child_active_not_negotiated", "Prefab child activation requires negotiated support.", message.requestId))]};
-      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabChildActive")) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(session,message,
-          "hierarchy_prefab_child_active_peer_unsupported", "Another Editor cannot apply a placed Prefab child checkbox. Update TeamForge there first.",
-          existingHierarchyRecord,timestamp)));
-        return {effects};
-      }
-    }
-    const changesPrefabInstance = message.prefabOverrides === true ||
-      (message.kind === "delete_object" && existingHierarchyRecord?.prefabPart === true) ||
-      ((message.kind === "create_object" || message.kind === "reparent_object") && connection.supportsPrefabOverrides === true &&
-        isPrefabStructureRow(session.hierarchyObjects.get(objectKeyForHierarchy(sceneId, message.parentObjectId?.trim() ?? ""))));
-    if (changesPrefabInstance) {
-      if (message.prefabOverrides === true && connection.supportsPrefabOverrides !== true) return { effects: [send(connection.connectionId, errorMessage(
-        "prefab_overrides_not_negotiated", "Changing what is inside a Prefab instance requires negotiated support.", message.requestId))] };
-      if (hasLegacyHierarchyPeer(session, connection, "supportsPrefabOverrides")) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(session, message,
-          "hierarchy_prefab_overrides_peer_unsupported",
-          "Another Editor in this Session cannot change what is inside a Prefab instance yet. Update TeamForge there first.",
-          existingHierarchyRecord, timestamp)));
-        return { effects };
-      }
-    }
-    const prepared = prepareHierarchyOperation(
-      session,
-      message,
-      connection,
-      this.config,
-      targetLockedByOther,
-      timestamp,
-    );
-    if (prepared.conflict) {
-      effects.push(send(connection.connectionId, hierarchyConflictMessage(
-        session,
-        message,
-        prepared.conflict,
-        prepared.reason,
-        prepared.authoritativeObject,
-        timestamp,
-      )));
-      return { effects };
-    }
-    if (message.kind === "delete_object") {
-      if (!this.primitiveLifecycle) {
-        const colliderView = session.componentPropertySceneId === sceneId ? readComponentPropertyTransaction(session) : null;
-        if (colliderView?.properties?.some(row=>prepared.deletedObjectIds.includes(row.objectId))) {
-          effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
-            "component_structure_sync_required","Deleting an admitted Collider owner requires Component structure synchronization (M2).",
-            existingHierarchyRecord,timestamp)));
-          return {effects};
-        }
-      }
-      for (const deletedObjectId of prepared.deletedObjectIds) {
-        const subtreeLock = session.locks.get(objectKeyForHierarchy(sceneId, deletedObjectId));
-        if (subtreeLock && subtreeLock.ownerConnectionId !== connection.connectionId) {
-          effects.push(send(connection.connectionId, hierarchyConflictMessage(
-            session,
-            message,
-            "subtree_locked_by_other_user",
-            "Delete was blocked because an object in the subtree is locked by another connection.",
-            existingHierarchyRecord,
-            timestamp,
-          )));
-          return { effects };
-        }
-      }
-    }
+    const parentIds = [
+      ["create_object", "reparent_object"].includes(message.kind) && typeof message.parentObjectId === "string" ? message.parentObjectId.trim() : "",
+      ["delete_object", "reparent_object", "reorder_sibling"].includes(message.kind) ? existing?.parentObjectId : "",
+    ];
+    if (parentIds.some(parentId => parentId && isLockedByOther(objectKeyForHierarchy(sceneId, parentId))))
+      return conflict("parent_locked_by_other_user", "A parent child-list affected by this Hierarchy edit is locked by another connection.");
+    const unsupported = unsupportedHierarchyChange(session, connection, message, existing);
+    if (unsupported) return (unsupported.isPeer ? conflict : refuse)(unsupported.code, unsupported.detail);
+
+    const prepared = prepareHierarchyOperation(session, message, connection, this.config, targetLockedByOther, timestamp);
+    if (prepared.conflict) return conflict(prepared.conflict, prepared.reason, prepared.authoritativeObject ?? null);
+    if (message.kind === "delete_object" && prepared.deletedObjectIds.some(id => isLockedByOther(objectKeyForHierarchy(sceneId, id))))
+      return conflict("subtree_locked_by_other_user", "Delete was blocked because an object in the subtree is locked by another connection.");
 
     const nextRetainedTransform = prepared.transformState && session.transforms.has(objectKey)
       ? hierarchyRecordForTransform(prepared.transformState, operationId, connection.userId,
@@ -1561,14 +1292,8 @@ export class SessionAuthority {
       const transforms = new Map(session.transforms);
       transforms.set(objectKey, nextRetainedTransform);
       const projectedBytes = transformSnapshotAdmissionByteLength({ ...session, transforms });
-      if (projectedBytes > transformSnapshotBudget(this.config, session)) {
-        effects.push(send(connection.connectionId, hierarchyConflictMessage(
-          session, message, "snapshot_size_limit",
-          transformBudgetRefusal("This edit", projectedBytes, this.config, session),
-          existingHierarchyRecord, timestamp,
-        )));
-        return { effects };
-      }
+      if (projectedBytes > transformSnapshotBudget(this.config, session))
+        return conflict("snapshot_size_limit", transformBudgetRefusal("This edit", projectedBytes, this.config, session));
     }
 
     const applied = {
@@ -1591,72 +1316,69 @@ export class SessionAuthority {
     // Moving an object past thousands of siblings renumbers them all. A result
     // that no Editor can receive in one message would close every connection.
     const appliedBytes = Buffer.byteLength(JSON.stringify(applied)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
-    if (appliedBytes > this.config.maxMessageBytes) {
-      effects.push(send(connection.connectionId, hierarchyConflictMessage(
-        session, message, "hierarchy_snapshot_size_limit",
+    if (appliedBytes > this.config.maxMessageBytes)
+      return conflict("hierarchy_snapshot_size_limit",
         `This edit changes ${prepared.changedObjects.length} objects at once and would need a ${appliedBytes}-byte message, ` +
-          `above the ${this.config.maxMessageBytes}-byte limit. Group the objects under a parent, then retry.`,
-        existingHierarchyRecord, timestamp,
-      )));
-      return { effects };
-    }
-    const primitivePlan = this.primitiveLifecycle?.prepare(connection,message,session,prepared,applied,timestamp) ?? null;
-    if (primitivePlan?.error) {
-      effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
-        primitivePlan.error,primitivePlan.reason,existingHierarchyRecord,timestamp)));
-      return {effects};
-    }
-    if (message.kind === "delete_object" && !primitivePlan) {
-      const colliderView = session.componentPropertySceneId === sceneId ? readComponentPropertyTransaction(session) : null;
-      if (colliderView?.properties?.some(row=>prepared.deletedObjectIds.includes(row.objectId))) {
-        effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
-          "component_structure_sync_required","Deleting an admitted Collider owner requires Component structure synchronization (M2).",
-          existingHierarchyRecord,timestamp)));
-        return {effects};
-      }
-    }
+          `above the ${this.config.maxMessageBytes}-byte limit. Group the objects under a parent, then retry.`);
+    const primitivePlan = this.primitiveLifecycle?.prepare(connection, message, session, prepared, applied, timestamp) ?? null;
+    if (primitivePlan?.error) return conflict(primitivePlan.error, primitivePlan.reason);
+    if (message.kind === "delete_object" && !primitivePlan && session.componentPropertySceneId === sceneId &&
+        readComponentPropertyTransaction(session)?.properties?.some(row => prepared.deletedObjectIds.includes(row.objectId)))
+      return conflict("component_structure_sync_required", "Deleting an admitted Collider owner requires Component structure synchronization (M2).");
+
     if (primitivePlan) applied.componentTopologyChanged = true;
-    const publicationEffects = [];
-    const publishHierarchy = () => {
-      const appliedBroadcasts = broadcastApplied(session, applied);
+    const isInstanceChange = changesPrefabInstance(session, connection, message, existing);
+    const published = [];
+    const publish = () => {
+      published.push(...broadcastApplied(session, applied));
       session.hierarchyObjects = prepared.nextObjects;
-      if (message.prefabChildScaleIds !== undefined) session.prefabChildScaleUsed = true;
-      if (message.prefabChildActiveIds !== undefined) {
-        session.prefabChildActiveUsed = true;
-        session.prefabChildScaleUsed = true;
-      }
-      if (changesPrefabInstance) session.prefabOverridesUsed = true;
+      if (message.prefabChildScaleIds !== undefined || message.prefabChildActiveIds !== undefined) session.prefabChildScaleUsed = true;
+      if (message.prefabChildActiveIds !== undefined) session.prefabChildActiveUsed = true;
+      if (isInstanceChange) session.prefabOverridesUsed = true;
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
       noteHierarchyStructureChange(session, message.kind, sceneId, prepared);
+      const released = [];
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);
-        publicationEffects.push(...this.#releaseLock(session, deletedKey, "hierarchy_deleted", "", timestamp));
+        released.push(...this.#releaseLock(session, deletedKey, "hierarchy_deleted", "", timestamp));
         session.transforms.delete(deletedKey);
       }
-      if (nextRetainedTransform) {
-        session.transforms.set(objectKey, nextRetainedTransform);
-      }
+      published.unshift(...released);
+      if (nextRetainedTransform) session.transforms.set(objectKey, nextRetainedTransform);
       registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations, appliedBytes);
-      publicationEffects.push(...appliedBroadcasts);
-      if (prepared.deletedObjectIds.length > 0) {
-        this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, publicationEffects);
-      }
+      if (prepared.deletedObjectIds.length > 0)
+        this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, published);
     };
-    if (primitivePlan) {
-      const committed = primitivePlan.commit(publishHierarchy);
-      if (committed.error) {
-        effects.push(send(connection.connectionId,hierarchyConflictMessage(session,message,
-          committed.error,committed.reason,existingHierarchyRecord,timestamp)));
-        return {effects};
-      }
-      effects.push(...publicationEffects);
-      effects.push({type:AUTHORITY_EFFECTS.BROADCAST,connectionIds:committed.connectionIds,message:committed.topology});
-    } else {
-      publishHierarchy();effects.push(...publicationEffects);
+    if (!primitivePlan) {
+      publish();
+      effects.push(...published);
+      return { effects };
     }
-
+    const committed = primitivePlan.commit(publish);
+    if (committed.error) return conflict(committed.error, committed.reason);
+    effects.push(...published, { type: AUTHORITY_EFFECTS.BROADCAST, connectionIds: committed.connectionIds, message: committed.topology });
     return { effects };
+  }
+
+  // The answer to an operation that was applied before, whose sender did not hear of it.
+  #repeatHierarchyOperation(connection, message, session, { applied, fingerprint }, sentFingerprint, refuse, timestamp) {
+    if (fingerprint !== sentFingerprint) return refuse("operation_id_conflict", "Operation ID was already used for a different operation.");
+    if (applied.componentTopologyChanged) {
+      const replay = this.primitiveLifecycle.replay(connection, message, session, applied, timestamp);
+      return replay.error ? refuse(replay.error, replay.reason)
+        : { effects: [send(connection.connectionId, replay.hierarchy), send(connection.connectionId, replay.topology)] };
+    }
+    // A rename or sibling receipt can outlive the last surface. A returning older
+    // Editor may now join but cannot decode that receipt. The replay above
+    // already makes its rows from the current state.
+    if (!connection.supportsStockSurfaces && applied.changedObjects?.some(row => isStockSurface(row.primitiveTemplate)))
+      return refuse("stock_surface_editor_required", "That earlier edit includes a Plane or Quad. Reconnect with an updated Editor to review it.");
+    return { effects: [send(connection.connectionId, {
+      ...applied,
+      requestId: message.requestId,
+      ...(Object.hasOwn(message, "expectedHierarchyRevision") ? { replayed: true } : {}),
+    })] };
   }
 
   #clearDeletedPresenceReferences(session, sceneId, deletedObjectIds, timestamp, effects) {

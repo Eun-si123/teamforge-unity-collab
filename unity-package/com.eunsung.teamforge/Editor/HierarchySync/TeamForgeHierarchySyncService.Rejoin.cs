@@ -228,7 +228,7 @@ namespace EunSung.TeamForge
                 else gone.Add(state.ObjectId, state);
             }
             KeepDeletions(sceneId, rows, gone, local, idOf);
-            foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state);
+            foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state, idOf);
 
             var rowsBefore = new List<TeamForgeHierarchyState>();
             foreach (var row in LastShared.Rows.Values)
@@ -290,6 +290,7 @@ namespace EunSung.TeamForge
 
             var parentId = ParentIdOf(target, idOf);
             var pose = OwnPose(target, before);
+            var (poseBefore, sharedPose) = (SharedPoseFor(before, target), SharedPoseFor(state, target));
             if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId)
             {
                 // Its new place is shared together with where it is there.
@@ -298,12 +299,12 @@ namespace EunSung.TeamForge
             }
             else if (state.ParentObjectId != before.ParentObjectId)
                 overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId && !LastShared.MovedOut.Contains(target);
-            else if (parentId == state.ParentObjectId && pose != null && before.Transform != null && state.Transform != null &&
-                !pose.ApproximatelyEquals(before.Transform) && !pose.ApproximatelyEquals(state.Transform))
+            else if (parentId == state.ParentObjectId && pose != null && poseBefore != null && sharedPose != null &&
+                !pose.ApproximatelyEquals(poseBefore) && !pose.ApproximatelyEquals(sharedPose))
             {
                 // Moved by both: the Transform snapshot that follows asks which one to keep.
                 row.Transform = pose;
-                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, before.Transform, state.Transform))
+                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, poseBefore, sharedPose))
                     LastShared.Plan.Poses.Add((state, target));
             }
             if (overruled) LastShared.Plan.Overruled.Add(target.name);
@@ -356,13 +357,16 @@ namespace EunSung.TeamForge
         }
 
         // Two moves can each be fine and together put an object inside itself.
-        private static void KeepParentUnlessCircular(Dictionary<string, TeamForgeHierarchyState> rows, TeamForgeHierarchyState state)
+        private static void KeepParentUnlessCircular(Dictionary<string, TeamForgeHierarchyState> rows, TeamForgeHierarchyState state, Dictionary<GameObject, string> idOf)
         {
             if (!rows.TryGetValue(state.ObjectId, out var row) || row.ParentObjectId == state.ParentObjectId) return;
-            var steps = rows.Count;
+            // A group that is not shared yet is above it too, and stays where it is.
+            string ParentOf(string id) => rows.TryGetValue(id, out var above) ? above.ParentObjectId
+                : TeamForgeObjectIdentity.TryResolveGameObject(id, out var own) && own != null ? ParentIdOf(own, idOf) : string.Empty;
+            var passed = new HashSet<string>(StringComparer.Ordinal);
             var id = row.ParentObjectId;
-            while (rows.TryGetValue(id, out var above) && id != state.ObjectId && steps-- > 0) id = above.ParentObjectId;
-            if (id != state.ObjectId && steps > 0) return;
+            while (id.Length != 0 && id != state.ObjectId && passed.Add(id)) id = ParentOf(id);
+            if (id.Length == 0) return;
             row.ParentObjectId = state.ParentObjectId;
             row.Transform = state.Transform?.Clone();
             LastShared.Plan.Overruled.Add(state.Name);

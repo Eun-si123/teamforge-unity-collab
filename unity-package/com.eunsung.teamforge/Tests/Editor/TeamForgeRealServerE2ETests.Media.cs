@@ -135,6 +135,8 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/\uC18C\uB9AC/step 1.wav", ExpectedResult = true)]
         [TestCase("Assets/a.fbx", ExpectedResult = true)]
         [TestCase("Assets/a.otf", ExpectedResult = true)]
+        [TestCase("Assets/a.psb", ExpectedResult = true)]
+        [TestCase("Assets/a.ase", ExpectedResult = true)]
         [TestCase("Assets/a.blend", ExpectedResult = false)]
         [TestCase("Assets/a.png.meta", ExpectedResult = false)]
         [TestCase("Assets/a.cs", ExpectedResult = true)]
@@ -179,16 +181,20 @@ namespace EunSung.TeamForge.Tests
             const string input = "ScriptedImporter:\n  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n  generateWrapperCode: ";
             bool IsValid(string path, string settings) => TeamForgeMediaFiles.IsValidMeta(start + settings, MediaGuid, path);
             foreach (var (path, settings) in new[] { ("Assets/a.json", "TextScriptImporter:\n"), ("Assets/a.shader", "ShaderImporter:\n"), ("Assets/a.ShaderGraph", graph),
-                ("Assets/a.inputactions", input + "0\n"), ("Assets/StreamingAssets/a.json", "DefaultImporter:\n") })
+                ("Assets/a.inputactions", input + "0\n"), ("Assets/StreamingAssets/a.json", "DefaultImporter:\n"),
+                ("Assets/a.inputactions", input + "1\n  wrapperCodePath: \n"), ("Assets/a.inputactions", input + "1\n  wrapperCodePath: Assets/Editor/a.cs\n") })
                 Assert.That(IsValid(path, settings), Is.True, path);
             foreach (var (path, settings) in new[] { ("Assets/a.json", graph), ("Assets/a.json", "DefaultImporter:\n"), ("Assets/a.shadergraph", "ScriptedImporter:\n"),
-                ("Assets/a.shadergraph", input + "0\n"), ("Assets/a.shadergraph", graph + graph), ("Assets/a.inputactions", input + "1\n"),
+                ("Assets/a.shadergraph", input + "0\n"), ("Assets/a.shadergraph", graph + graph), ("Assets/a.inputactions", input + "2\n"),
+                ("Assets/a.inputactions", input + "1\n  wrapperCodePath: ../a.cs\n"), ("Assets/a.inputactions", input + "1\n  wrapperCodePath: C:/a.cs\n"),
                 // None of these is what Unity itself writes, and it would read another importer or a script to write.
                 ("Assets/a.inputactions", "ScriptedImporter:\n generateWrapperCode: 1\n userData:\n" + input.Substring(input.IndexOf('\n') + 1) + "0\n"),
                 ("Assets/a.inputactions", "ScriptedImporter:\n    generateWrapperCode: 1\n" + input.Substring(input.IndexOf('\n') + 1) + "0\n"),
                 ("Assets/a.inputactions", input + "0\n  \"generateWrapperCode\": 1\n"), ("Assets/a.inputactions", input + "0\u2028  generateWrapperCode: 1\n"),
                 ("Assets/StreamingAssets/a.json", "TextScriptImporter:\n") })
                 Assert.That(IsValid(path, settings), Is.False, path + " " + settings);
+            Assert.That(TeamForgeMediaFiles.IsCode("Assets/a.InputActions", start + input + "1\n"), Is.True, "Unity writes a script from it.");
+            Assert.That(TeamForgeMediaFiles.IsCode("Assets/a.inputactions", start + input + "0\n"), Is.False);
         }
 
         // Unity's own of each kind that this Project can import.
@@ -475,10 +481,10 @@ namespace EunSung.TeamForge.Tests
             bool Fits(string path, string head) => TeamForgeMediaFiles.IsKind(path, Array.ConvertAll(head.ToCharArray(), letter => (byte)letter));
             foreach (var (path, head) in new[] { ("a.png", "\u0089PNG\r\n\u001a\n"), ("a.png", "\u00ff\u00d8\u00ff"), ("a.tif", "II*\0"), ("a.wav", "RIFF1234WAVE"),
                 ("a.aif", "FORM1234AIFF"), ("a.mp3", "ID3"), ("a.mp3", "\0\u00ff\u00fb"), ("a.fbx", "Kaydara FBX Binary"), ("a.obj", "v 0 0 0"), ("a.ttf", "\0\u0001\0\0"),
-                ("a.mp4", "\0\0\0\u0018ftypmp42"), ("a.webm", "\u001a\u0045\u00df\u00a3"), ("a.avi", "RIFF1234AVI "), ("a.dae", "<COLLADA") })
+                ("a.mp4", "\0\0\0\u0018ftypmp42"), ("a.webm", "\u001a\u0045\u00df\u00a3"), ("a.avi", "RIFF1234AVI "), ("a.dae", "<COLLADA"), ("a.psb", "8BPS\0\u0002"), ("a.aseprite", "1234\u00e0\u00a5") })
                 Assert.That(Fits(path, head), Is.True, path);
             foreach (var (path, head) in new[] { ("a.png", "MZ"), ("a.wav", "RIFF1234AVI "), ("a.fbx", "BLENDER"), ("a.obj", "MZ\0"), ("a.ttf", "PK"), ("a.tga", "MZ"),
-                ("a.mp4", "MZ123456"), ("a.avi", "RIFF1234WAVE"), ("a.spriteatlasv2", "MZ"), ("a.spriteatlas", "MZ") })
+                ("a.mp4", "MZ123456"), ("a.avi", "RIFF1234WAVE"), ("a.spriteatlasv2", "MZ"), ("a.spriteatlas", "MZ"), ("a.psb", "8BPS\0\u0001"), ("a.ase", "MZ") })
                 Assert.That(Fits(path, head), Is.False, path);
         }
 

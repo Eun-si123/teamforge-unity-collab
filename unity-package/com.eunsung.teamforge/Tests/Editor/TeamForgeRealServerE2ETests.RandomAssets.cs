@@ -149,8 +149,9 @@ namespace EunSung.TeamForge.Tests
                     return $"set {property} of '{name}'";
                 case ".asset":
                     var probe = AssetDatabase.LoadAssetAtPath<TeamForgeAssetEditProbe>(path);
-                    if (isFirst) Edit(probe, "speed", value => value.floatValue = 100f + step);
-                    else Edit(probe, "title", value => value.stringValue = "mine " + step);
+                    if (isFirst) Edit(probe, "speed", value => value.floatValue += 100f + step);
+                    // The same step of a round before this one can have given it this very title.
+                    else Edit(probe, "title", value => value.stringValue = (value.stringValue == "mine " + step ? "again mine " : "mine ") + step);
                     return $"set {(isFirst ? "speed" : "title")} of '{name}'";
                 case ".anim":
                     SetRate(AssetDatabase.AssetPathToGUID(path), 10f + step);
