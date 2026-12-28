@@ -70,6 +70,7 @@ namespace EunSung.TeamForge.Tests
                 Clock(" of it, aliases", () => TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene));
                 Clock(" of it, renames", () => Call("PreserveSavedRenames", new[] { scene.GetType() }, scene));
                 Clock(" of it, the record", () => Call("KeepSavedScene", new[] { scene.GetType() }, scene));
+                RecordParts(scene);
 
                 var renderer = GameObject.Find("Item 5 3").GetComponent<MeshRenderer>();
                 Selection.activeGameObject = renderer.gameObject;
@@ -92,7 +93,7 @@ namespace EunSung.TeamForge.Tests
                 var many = Enumerable.Range(10, 20).Select(index => GameObject.Find("Group " + index)).ToArray();
                 Undo.RecordObjects(many, "Rename");
                 for (var index = 0; index < many.Length; index++) many[index].name = "Renamed " + index;
-                yield return Longest("Renaming 20 objects", () => teammate.Rows.Values.Count(row => row.name.StartsWith("Renamed ")) == 20, 60);
+                yield return Longest("Renaming 20 objects", () => teammate.Rows.Values.Count(row => row.name.StartsWith("Renamed ", StringComparison.Ordinal)) == 20, 60);
                 yield return Settle();
                 Undo.RecordObjects(many, "Hide");
                 foreach (var one in many) one.SetActive(false);
@@ -109,7 +110,7 @@ namespace EunSung.TeamForge.Tests
                     teammate.Rename(theirs[index], "Theirs " + index);
                     yield return Until(() => teammate.IsAnswered, "the answer");
                 }
-                yield return Longest("A teammate renames 10", () => many.Take(10).All(one => one.name.StartsWith("Theirs ")), 30);
+                yield return Longest("A teammate renames 10", () => many.Take(10).All(one => one.name.StartsWith("Theirs ", StringComparison.Ordinal)), 30);
                 yield return Longest("A teammate renames 10, after it", () => IsSettled, 30);
 
                 watch.Restart();
@@ -122,11 +123,31 @@ namespace EunSung.TeamForge.Tests
                 yield return Longest("Deleting " + (made + 400) + " objects", () => teammate.Rows.Count == existing - 400, 60);
                 yield return Settle();
                 TeamForgeConnectionService.Disconnect();
-                yield return Longest("Leaving", () => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, 10);
+                yield return Longest("Leaving", () => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, 10);
                 Clock("Saving without a connection", () => { EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene()); SaveNow(); });
                 yield return live.Connect("ci-large");
                 yield return Longest("Joining again", () => TeamForgeHierarchySyncService.SnapshotReady && IsSettled, 60);
             }
+        }
+
+        private static void RecordParts(UnityEngine.SceneManagement.Scene scene)
+        {
+            const BindingFlags Hidden = BindingFlags.Static | BindingFlags.NonPublic;
+            var service = typeof(TeamForgeHierarchySyncService);
+            var sceneId = SharedRow(GameObject.Find("Group 0")).SceneId;
+            Clock("  the shared rows", () => Call("NoteLastShared"));
+            var arguments = new object[] { sceneId, scene, 0, null };
+            object kept = null;
+            Clock("  the kept Scene", () => kept = service.GetMethod("CaptureKeptScene", Hidden).Invoke(null, arguments));
+            var objects = (List<GameObject>)arguments[3];
+            Clock("  the identities in the file", () => { foreach (var one in objects) TeamForgeObjectIdentity.TryGetFileObjectId(one, out _); });
+            Clock("  what differs", () => service.GetMethod("DiffersFromRows", Hidden).Invoke(null, new[] { kept, objects }));
+            var edits = Activator.CreateInstance(service.GetNestedType("KeptEdits", BindingFlags.NonPublic), true);
+            var byKey = (Dictionary<string, GameObject>)service.GetField("LocalObjectByKey", Hidden).GetValue(null);
+            var keep = service.GetMethod("KeepObject", Hidden);
+            Clock("  the unsent values", () => { foreach (var pair in byKey) keep.Invoke(null, new[] { edits, pair.Key, pair.Value }); });
+            Clock("  hash of the file", () => service.GetMethod("HashOfScene", Hidden).Invoke(null, new object[] { scene }));
+            Clock("  as text", () => JsonUtility.ToJson(kept));
         }
 
         private static void SaveNow() => Assert.That(EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()), Is.True);
@@ -165,6 +186,7 @@ namespace EunSung.TeamForge.Tests
             var all = Stopwatch.StartNew();
             var frame = Stopwatch.StartNew();
             var (longest, count, slow) = (0.0, 0, 0);
+            var next = 0.0;
             while (!isDone() && EditorApplication.timeSinceStartup < end)
             {
                 yield return null;
@@ -173,6 +195,12 @@ namespace EunSung.TeamForge.Tests
                 longest = Math.Max(longest, took);
                 count++;
                 if (took > 50) slow++;
+                if (took > 50 || all.Elapsed.TotalSeconds > next)
+                {
+                    if (all.Elapsed.TotalSeconds > next) next = all.Elapsed.TotalSeconds + 0.5;
+                    Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Along] {0} at {1:F0}: frame {2:F0}, looks {3}, {4}", what, all.Elapsed.TotalMilliseconds, took,
+                        typeof(TeamForgeHierarchySyncService).GetNestedType("LastLook", BindingFlags.NonPublic).GetField("Count", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null), TeamForgeHierarchySyncService.Waiting);
+                }
             }
             Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[Measured] {0}: {1:F0} ms in {2} frames, longest {3:F1} ms, {4} above 50 ms{5}", what, all.Elapsed.TotalMilliseconds, count, longest, slow, isDone() ? "" : ", NOT DONE");
         }

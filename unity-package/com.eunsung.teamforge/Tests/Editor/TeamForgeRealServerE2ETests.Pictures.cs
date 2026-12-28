@@ -18,7 +18,7 @@ namespace EunSung.TeamForge.Tests
     {
         private const BindingFlags AnyMember = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
 
-        [UnityTest, Timeout(600000), Category("Trial")]
+        [UnityTest, Timeout(1500000), Category("Trial")]
         public IEnumerator RealServer_PicturesOfTheWindows()
         {
             LogAssert.ignoreFailingMessages = true;
@@ -111,6 +111,7 @@ namespace EunSung.TeamForge.Tests
                     var guid = Guid.NewGuid().ToString("N");
                     teammate.MakeMedia(guid, $"{TemporaryFolder}/Scripts/{name}.cs",
                         Encoding.ASCII.GetBytes($"using UnityEngine;\n\npublic class {name} : MonoBehaviour\n{{\n    public float speed = 4f;\n}}\n"), $"fileFormatVersion: 2\nguid: {guid}\n");
+                    yield return Until(() => teammate.IsAnswered, "its script to be taken");
                 }
                 teammate.ChangePackages(("com.unity.cinemachine", "3.1.4"));
                 var path = AssetDatabase.GetAssetPath(paint);

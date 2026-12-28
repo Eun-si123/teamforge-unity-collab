@@ -79,12 +79,12 @@ namespace EunSung.TeamForge
             }
         }
 
-        public static string Summary(IEnumerable<TeamForgeDoctorResult> results)
+        public static string Summary(IEnumerable<TeamForgeDoctorResult> results, bool korean = false)
         {
             Count(results, out var failures, out var warnings);
-            if (failures > 0) return $"{failures} problem(s), {warnings} warning(s)";
-            if (warnings > 0) return $"Checks complete · {warnings} warning(s) to review";
-            return "Checks complete";
+            if (failures > 0) return korean ? $"문제 {failures}개, 경고 {warnings}개" : $"{failures} problem(s), {warnings} warning(s)";
+            if (warnings > 0) return korean ? $"검사 완료 · 확인할 경고 {warnings}개" : $"Checks complete · {warnings} warning(s) to review";
+            return korean ? "검사 완료" : "Checks complete";
         }
 
         public static bool TryAutoFixSafeIssues(out string summary)

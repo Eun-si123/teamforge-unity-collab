@@ -43,15 +43,15 @@ namespace EunSung.TeamForge
 
         internal static IReadOnlyList<TeamForgeHierarchyReparentRecoveryRow> RecoveryReparentRows() => ReparentRecovery.Rows();
 
-        private static void PreserveLocalReparents(TeamForgeTransformRecoveryScope scope, bool review, Scene scene)
+        private static void PreserveLocalReparents(TeamForgeTransformRecoveryScope scope, bool review, Scene scene, List<EditedScene> edited)
         {
             if (!_reparentScopeEnabled) return;
             foreach (var row in ReparentRecovery.Rows())
                 if (IsOutdatedDraft(row.needsReview, row.scope, row.scenePath, scope, scene) && !ReparentRecovery.Remove(row.Key, out var error)) SetStatus(error);
             // Into what no Session has yet, there is no place to offer later.
-            foreach (var sceneId in SceneIdsWithOwnEdits(scene))
-                foreach (var shared in Authoritative.SceneSnapshot(sceneId))
-                    if (TryRenameTarget(shared, out var target) && TryFindPlacementParent(sceneId, shared.ParentObjectId, out _, out var parent) &&
+            foreach (var own in edited)
+                foreach (var shared in Authoritative.SceneSnapshot(own.Id))
+                    if (!own.HasParentOf(shared) && TryRenameTarget(shared, out var target) && TryFindPlacementParent(own.Id, shared.ParentObjectId, out _, out var parent) &&
                         target.transform.parent != parent && TryReadPlacements(shared, target, out var before, out var desired, out _))
                         ArchiveReparent(scope, shared, target, before, desired, review);
         }

@@ -181,7 +181,8 @@ namespace EunSung.TeamForge
         private static string _detailBeforeHealthFailed;
         private static double _nextHealthCheckAt;
         private static string _collaborationInvite = string.Empty;
-        private static string _detail = "Ready to preflight.";
+        internal const string NothingHosted = "Ready to preflight.";
+        private static string _detail = NothingHosted;
         private static string _diagnosticDetail = string.Empty;
         private static string _errorCode = "none";
         private static string _processOwnershipState = "idle";

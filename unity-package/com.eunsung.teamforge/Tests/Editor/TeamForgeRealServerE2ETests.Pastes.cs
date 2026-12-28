@@ -46,7 +46,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsPastedTogetherIsSentTogether()
+        public IEnumerator RealServer_WhatIsPastedTogetherIsSentTogether()
         {
             GameObject hut = null;
             using (var live = new SavedSceneSession(() =>
