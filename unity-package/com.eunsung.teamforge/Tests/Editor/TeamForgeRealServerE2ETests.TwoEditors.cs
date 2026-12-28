@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -628,6 +629,7 @@ namespace EunSung.TeamForge.Tests
             private readonly Dictionary<string, string> _lockRequests = new Dictionary<string, string>();
             private readonly string _userId;
             private readonly bool _readAssetSnapshots;
+            private readonly ConcurrentQueue<string> _arrived = new ConcurrentQueue<string>();
             private Task _sending = Task.CompletedTask;
 
             internal readonly Dictionary<string, TeamForgeHierarchyObjectRecord> Rows = new Dictionary<string, TeamForgeHierarchyObjectRecord>();
@@ -675,7 +677,8 @@ namespace EunSung.TeamForge.Tests
                 async Task Connect()
                 {
                     await _socket.ConnectAsync(new Uri($"ws://127.0.0.1:{TeammatePort}/ws"), _stop.Token);
-                    _ = Listen();
+                    EditorApplication.update += TakeArrived;
+                    _ = Task.Run(Listen);
                     await SendText(JsonUtility.ToJson(new HelloMessage
                     {
                         type = "hello", protocolVersion = TeamForgeProtocol.Version, requestId = _userId, userName = _userId, userId = _userId,
@@ -915,10 +918,16 @@ namespace EunSung.TeamForge.Tests
 
             private async Task SendAfter(Task before, string text)
             {
-                await before;
-                await _socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), WebSocketMessageType.Text, true, _stop.Token);
+                await before.ConfigureAwait(false);
+                await _socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), WebSocketMessageType.Text, true, _stop.Token).ConfigureAwait(false);
             }
 
+            private void TakeArrived()
+            {
+                while (_arrived.TryDequeue(out var text)) Receive(text);
+            }
+
+            // Not in Unity's own thread, where what waits for a message goes on only now and then.
             private async Task Listen()
             {
                 var buffer = new ArraySegment<byte>(new byte[65536]);
@@ -935,7 +944,7 @@ namespace EunSung.TeamForge.Tests
                                 text.Write(buffer.Array, 0, part.Count);
                             }
                             while (!part.EndOfMessage);
-                            Receive(Encoding.UTF8.GetString(text.ToArray()));
+                            _arrived.Enqueue(Encoding.UTF8.GetString(text.ToArray()));
                         }
                     }
                 }
@@ -1106,6 +1115,7 @@ namespace EunSung.TeamForge.Tests
 
             public void Dispose()
             {
+                EditorApplication.update -= TakeArrived;
                 _stop.Cancel();
                 _socket.Abort();
             }

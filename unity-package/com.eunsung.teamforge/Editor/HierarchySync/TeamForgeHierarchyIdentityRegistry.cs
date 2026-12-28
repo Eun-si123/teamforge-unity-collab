@@ -387,6 +387,7 @@ namespace EunSung.TeamForge
             // An object created into a saved Scene can expose a provisional
             // file ID before Unity writes it. Only a currently resolving alias
             // may become the fallback after save/reopen.
+            if (TeamForgeObjectIdentity.IsKnownGone(globalObjectId)) return false;
             var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed);
             var resolvedOwner = resolved as GameObject ?? (resolved as Component)?.gameObject;
             if (resolvedOwner != target) return false;

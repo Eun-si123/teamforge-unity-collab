@@ -659,7 +659,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
+        public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
         {
             TeamForgeAssetEditProbe tuning = null;
             var cleanup = new List<string>();

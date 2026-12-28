@@ -54,7 +54,7 @@ namespace EunSung.TeamForge.Tests
                 for (var index = 1; index < made; index++) new GameObject("Chair " + index, typeof(MeshRenderer)).transform.SetParent(room.transform);
                 Undo.RegisterCreatedObjectUndo(room, "Paste");
                 watch.Restart();
-                yield return Longest("Sharing " + made + " pasted objects", () => teammate.Rows.Count == existing + made, 240);
+                yield return Longest("Sharing " + made + " pasted objects", () => teammate.Rows.Count == existing + made && IsSettled, 240);
                 yield return Settle();
 
                 for (var time = 0; time < 2; time++)

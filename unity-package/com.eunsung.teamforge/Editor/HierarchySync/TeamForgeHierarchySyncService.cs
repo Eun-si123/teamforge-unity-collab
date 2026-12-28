@@ -1045,6 +1045,7 @@ namespace EunSung.TeamForge
                 LastShared.BroughtBack.ExceptWith(renewed);
             }
             var idsByEntity = new Dictionary<EntityId, string>();
+            var added = new List<(GameObject Target, string FileId)>();
             foreach (var gameObject in gameObjects)
             {
                 string objectId;
@@ -1056,10 +1057,10 @@ namespace EunSung.TeamForge
                         return false;
                     }
                 }
-                else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(gameObject, out var globalObjectId) &&
-                         Authoritative.Contains(sceneId, globalObjectId) && !PrefabLinks.Retired.Contains(Key(sceneId, globalObjectId)))
+                else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(gameObject, out var fileId) &&
+                         Authoritative.Contains(sceneId, fileId) && !PrefabLinks.Retired.Contains(Key(sceneId, fileId)))
                 {
-                    objectId = globalObjectId;
+                    objectId = fileId;
                 }
                 else if (TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(gameObject, out var logicalId))
                 {
@@ -1067,7 +1068,8 @@ namespace EunSung.TeamForge
                 }
                 else
                 {
-                    objectId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(gameObject);
+                    added.Add((gameObject, fileId));
+                    continue;
                 }
                 // The Session never uses a deleted identity again. Deleting
                 // something and undoing that makes a new object for everyone.
@@ -1079,6 +1081,8 @@ namespace EunSung.TeamForge
                 }
                 idsByEntity[gameObject.GetEntityId()] = objectId;
             }
+            using (TeamForgeObjectIdentity.LookForAll(added.ConvertAll(one => one.FileId), true))
+                foreach (var one in added) idsByEntity[one.Target.GetEntityId()] = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(one.Target);
 
             PrefabLinks.Renewed.UnionWith(renewed);
             foreach (var gameObject in gameObjects)
