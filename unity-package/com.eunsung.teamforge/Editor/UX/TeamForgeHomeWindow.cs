@@ -754,7 +754,7 @@ namespace EunSung.TeamForge
             try
             {
                 var results = TeamForgeDoctor.Run();
-                _doctorSummary = TeamForgeDoctor.Summary(results);
+                _doctorSummary = TeamForgeDoctor.Summary(results, UseKorean());
             }
             catch (Exception exception)
             {
@@ -945,7 +945,10 @@ namespace EunSung.TeamForge
 
             if (_hostFlowStatus != null)
             {
-                _hostFlowStatus.text = TeamForgeHostFlow.Detail;
+                var isIdle = hostState == TeamForgeHostFlowState.Idle;
+                _hostFlowStatus.text = isIdle && TeamForgeHostFlow.Detail == TeamForgeHostFlow.NothingHosted
+                    ? T("Start Collaboration shares this Project from this computer.", "협업 시작을 누르면 이 컴퓨터에서 이 프로젝트를 공유합니다.") : TeamForgeHostFlow.Detail;
+                _hostFlowStatus.style.display = isIdle && connected ? DisplayStyle.None : DisplayStyle.Flex;
             }
 
             _startButton.SetEnabled(!connected && !busy && !TeamForgeHostFlow.IsBusy &&
@@ -1733,6 +1736,8 @@ namespace EunSung.TeamForge
         {
             button.style.flexGrow = 1;
             button.style.marginRight = 4;
+            // In a narrow window the last ones go below.
+            row.style.flexWrap = Wrap.Wrap;
             row.Add(button);
         }
 
