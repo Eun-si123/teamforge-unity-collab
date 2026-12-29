@@ -122,6 +122,13 @@ namespace EunSung.TeamForge.Tests
                 yield return Take<TeamForgeHomeWindow>("4 home all open", "English", 520, 2300, true);
                 yield return Take<TeamForgeHomeWindow>("4 home all open ko", "Korean", 520, 2300, true);
                 yield return Take<TeamForgeWindow>("5 advanced", "English", 520, 1600);
+                TeamForgeDifferences.Add("a", TeamForgeNewAssets.OtherKind("Assets/Plugins/DOTween/DOTween.dll", false), TeamForgeNewAssets.OtherKind("Assets/Plugins/DOTween/DOTween.dll", true));
+                TeamForgeNewAssets.NotShared("Assets/Textures/Sky.png", ("it is larger than 64 MB", "64 MB보다 큽니다"));
+                yield return Take<TeamForgeHomeWindow>("7 home differences", "English", height: 700);
+                yield return Take<TeamForgeHomeWindow>("7 home differences ko", "Korean", 360, 700);
+                Pause.Invoke(null, new object[] { "This is a test.", false });
+                yield return Take<TeamForgeHomeWindow>("8 home stopped", "English", height: 700);
+                yield return Take<TeamForgeHomeWindow>("8 home stopped ko", "Korean", 360, 700);
             }
             yield return Take<TeamForgeHomeWindow>("6 home left", "Korean");
             EditorPrefs.DeleteKey(TeamForgeEditorLanguage.PreferenceKey);
