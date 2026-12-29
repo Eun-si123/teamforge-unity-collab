@@ -701,7 +701,7 @@ namespace EunSung.TeamForge.Tests
                         ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
                     }.ToRecord()).ToArray(),
                 };
-                _unanswered[message.requestId] = () => { };
+                _unanswered[message.requestId] = () => { foreach (var row in message.objects) Rows[row.objectId] = row; };
                 Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(message, out var json), Is.True);
                 _ = SendText(json);
             }
@@ -971,7 +971,7 @@ namespace EunSung.TeamForge.Tests
                         HasSnapshot = true;
                         break;
                     case "hierarchy_seed_accepted":
-                        _unanswered.Remove(envelope.requestId);
+                        if (_unanswered.Remove(envelope.requestId, out var accepted)) accepted();
                         break;
                     case "transform_applied":
                         var moved = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);
