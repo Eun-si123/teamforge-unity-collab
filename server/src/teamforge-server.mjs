@@ -41,13 +41,10 @@ import {
   hierarchySnapshotBudget,
   inboundMessageBudget,
 } from "./policy-profile.mjs";
-import { helloValidationError, requestedHelloCapabilities } from "./hello-negotiation.mjs";
+import { acknowledgedCapabilities, hasStockSurfaces, helloValidationError, negotiatedCapabilities, requestedHelloCapabilities, upgradeNeeded }
+  from "./hello-negotiation.mjs";
 import { REALTIME_BATCH_ITEMS_PER_RATE_UNIT, REALTIME_BATCH_TYPE, realtimeBatchError, realtimeBatchItemLimit, realtimeBatchRateWeight }
   from "./realtime-batch.mjs";
-import { ANY_ROW_VALUES, anyRowCapabilitiesOf, unsupportedChangedValue } from "./component-values.mjs";
-import { isChangedSavedLightRow, isSessionCreatedLightRow, isSessionCreatedUiRow, isSharedCameraRow, isStockSurface,
-  requiresHierarchyObjectSettings } from "./hierarchy-model.mjs";
-import { isSessionPrefabRow } from "./prefab-placement.mjs";
 import {
   INBOUND_PART_MESSAGE_TYPES,
   MESSAGE_PART_TYPE,
@@ -1451,108 +1448,10 @@ export function createTeamForgeServer(options = {}) {
 
     const session = wants.supportsHierarchySync
       ? authority.sessions.get(makeSessionKey(message.projectId.trim(), message.sessionId.trim())) : null;
-    const hasSurfaces = () => Array.from(session?.hierarchyObjects.values() ?? [])
-      .some(row => isStockSurface(row.primitiveTemplate));
-    if (!wants.supportsStockSurfaces && hasSurfaces()) {
-      closeWithProtocolError(socket, "stock_surface_editor_required",
-        "This Session has shared Planes or Quads. Join with a compatible Editor using Built-in, URP with package Lit or HDRP with DefaultHDMaterial.", message.requestId);
-      return;
-    }
     const extendedColliderEnabled = enableComponentPropertySync && wants.supportsExtendedCollider;
-    if (!extendedColliderEnabled && sessionRequiresExtendedCollider(session)) {
-      closeWithProtocolError(socket, "extended_collider_editor_required",
-        "Update the TeamForge Editor package to join this Scene with Capsule Collider state.", message.requestId);
-      return;
-    }
-    if (wants.supportsHierarchySync && !wants.supportsHierarchyActiveState) {
-      // Legacy Hierarchy clients cannot apply an explicitly inactive row.
-      // Refuse before accepting hello or registering any Project/Presence state.
-      for (const row of session?.hierarchyObjects.values() ?? []) {
-        if (row.activeState !== "inactive") continue;
-        closeWithProtocolError(socket, "hierarchy_active_state_upgrade_required",
-          "This Session has inactive shared GameObjects. Update TeamForge to join Hierarchy Sync.", message.requestId);
-        return;
-      }
-    }
-    if (wants.supportsHierarchySync && !wants.supportsHierarchyObjectSettings &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(requiresHierarchyObjectSettings)) {
-      // Same boundary for Tag, Layer or Static values shared in this Session.
-      closeWithProtocolError(socket, "hierarchy_object_settings_upgrade_required",
-        "This Session shared GameObject Tag, Layer or Static values. Update TeamForge to join Hierarchy Sync.", message.requestId);
-      return;
-    }
-
-    if (wants.supportsHierarchySync &&
-        !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsRectTransformCreate) &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionCreatedUiRow)) {
-      // An older Editor would build a plain GameObject for a UI object
-      // created in this Session, without its RectTransform and layout.
-      closeWithProtocolError(socket, "rect_transform_create_upgrade_required",
-        "This Session shared new UI objects. Update TeamForge to join Hierarchy Sync.", message.requestId);
-      return;
-    }
-
-    if (wants.supportsHierarchySync && !wants.supportsLightCreate &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionCreatedLightRow)) {
-      // An older Editor would build an empty GameObject for a Light created
-      // in this Session.
-      closeWithProtocolError(socket, "light_create_upgrade_required",
-        "This Session shared new Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
-      return;
-    }
-
-    if (wants.supportsHierarchySync && !(wants.supportsLightCreate && wants.supportsLightEdit) &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(isChangedSavedLightRow)) {
-      // An older Editor would keep the saved values of a Light changed here.
-      closeWithProtocolError(socket, "light_edit_upgrade_required",
-        "This Session changed saved Lights. Update TeamForge to join Hierarchy Sync.", message.requestId);
-      return;
-    }
-
-    if (wants.supportsHierarchySync && !wants.supportsCamera &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(isSharedCameraRow)) {
-      // An older Editor would miss a created Camera or keep a saved one's old view.
-      closeWithProtocolError(socket, "camera_upgrade_required",
-        "This Session shared Cameras. Update TeamForge to join Hierarchy Sync.", message.requestId);
-      return;
-    }
-
-    const unsupportedValue = wants.supportsHierarchySync
-      ? unsupportedChangedValue(session?.hierarchyObjects.values() ?? [], wants) : undefined;
-    if (unsupportedValue) {
-      closeWithProtocolError(socket, `${unsupportedValue.anyRow.code}_upgrade_required`,
-        `This Session changed ${unsupportedValue.anyRow.words} on objects. Update TeamForge to join Hierarchy Sync.`, message.requestId);
-      return;
-    }
-
-    if (wants.supportsHierarchySync &&
-        !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate) &&
-        Array.from(session?.hierarchyObjects.values() ?? []).some(isSessionPrefabRow)) {
-      // An older Editor could not build a Prefab instance placed in this
-      // Session or bind its parts.
-      closeWithProtocolError(socket, "prefab_instance_create_upgrade_required",
-        "This Session shared placed Prefab instances. Update TeamForge to join Hierarchy Sync.", message.requestId);
-      return;
-    }
-
-    if (wants.supportsHierarchySync && session?.prefabChildScaleUsed === true &&
-        !(wants.supportsTransformSync && wants.supportsRectTransformLayout && wants.supportsPrefabInstanceCreate &&
-          wants.supportsPrefabSourceOrder && wants.supportsPrefabChildScale)) {
-      closeWithProtocolError(socket, "prefab_child_scale_upgrade_required",
-        "This Session shared Prefab child scale overrides. Update TeamForge to join Hierarchy Sync.", message.requestId);
-      return;
-    }
-
-    if (wants.supportsHierarchySync && session?.prefabChildActiveUsed === true &&
-        !(wants.supportsPrefabChildActive && wants.supportsPrefabChildScale && wants.supportsHierarchyActiveState)) {
-      closeWithProtocolError(socket, "prefab_child_active_upgrade_required",
-        "This Session shared a Prefab child checkbox override. Update TeamForge to join Hierarchy Sync.", message.requestId);
-      return;
-    }
-
-    if (wants.supportsHierarchySync && !wants.supportsPrefabOverrides && session?.prefabOverridesUsed === true) {
-      closeWithProtocolError(socket, "prefab_overrides_upgrade_required",
-        "This Session shared a changed Prefab instance. Update TeamForge to join Hierarchy Sync.", message.requestId);
+    const upgrade = upgradeNeeded(session, wants, extendedColliderEnabled);
+    if (upgrade) {
+      closeWithProtocolError(socket, upgrade.code, upgrade.message, message.requestId);
       return;
     }
 
@@ -1563,59 +1462,18 @@ export function createTeamForgeServer(options = {}) {
     state.componentSnapshotBytes = socket[MAX_OUTBOUND_BYTES];
     state.lastPongAt = performance.now();
     state.nextHeartbeatAt = state.lastPongAt + config.heartbeatIntervalMilliseconds;
-    state.supportsPresence = wants.supportsPresence;
-    state.supportsTransformSync = wants.supportsTransformSync;
-    state.supportsHierarchySync = wants.supportsHierarchySync;
-    state.supportsComponentRecoveryPreview =
-      enableComponentRecoveryPreview && wants.supportsComponentRecoveryPreview && wants.supportsHierarchySync;
-    state.supportsProjectTransfer = wants.supportsProjectTransfer;
-    state.supportsComponentPropertySync = enableComponentPropertySync && wants.supportsComponentPropertySync;
-    state.supportsComponentStructureSync = enableComponentStructureSync && wants.supportsComponentStructureSync && state.supportsComponentPropertySync;
-    state.supportsPrimitiveTemplateSync = enablePrimitiveTemplateSync && wants.supportsPrimitiveTemplateSync && state.supportsComponentStructureSync;
-    state.supportsDurableSessionRecovery = Boolean(durable && wants.supportsDurableSessionRecovery && wants.supportsTransformSync);
-    state.supportsHierarchyRenameRecovery = state.supportsDurableSessionRecovery && wants.supportsHierarchySync && wants.supportsHierarchyRenameRecovery;
-    state.supportsHierarchyReparentRecovery = state.supportsDurableSessionRecovery && wants.supportsHierarchySync && wants.supportsHierarchyReparentRecovery;
-    state.supportsHierarchySiblingRecovery = state.supportsDurableSessionRecovery && wants.supportsHierarchySync && wants.supportsHierarchySiblingRecovery;
-    state.supportsHierarchyActiveState = wants.supportsHierarchySync && wants.supportsHierarchyActiveState;
-    state.supportsHierarchyObjectSettings = wants.supportsHierarchySync && wants.supportsHierarchyObjectSettings;
-    // UI layout rides on Transform updates, so it needs Transform Sync.
-    state.supportsRectTransformLayout = wants.supportsTransformSync && wants.supportsRectTransformLayout;
-    // A created UI object is a new GameObject with a RectTransform, placed by
-    // its layout, so creating one needs both the layout and Hierarchy Sync.
-    state.supportsRectTransformCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
-      wants.supportsRectTransformCreate;
-    // A created Light is a new GameObject with a Light component.
-    state.supportsLightCreate = wants.supportsHierarchySync && wants.supportsLightCreate;
-    // Changing one needs an Editor that can build it in the first place.
-    state.supportsLightEdit = state.supportsLightCreate && wants.supportsLightEdit;
-    // A created Camera is a new GameObject with a Camera component.
-    state.supportsCamera = wants.supportsHierarchySync && wants.supportsCamera;
-    // Materials and added Components are part of the Hierarchy row.
-    Object.assign(state, anyRowCapabilitiesOf(wants, wants.supportsHierarchySync));
-    // A placed Prefab instance can hold UI objects, so it needs the layout too.
-    state.supportsPrefabInstanceCreate = state.supportsRectTransformLayout && wants.supportsHierarchySync &&
-      wants.supportsPrefabInstanceCreate;
-    state.supportsPrefabSourceOrder = state.supportsPrefabInstanceCreate && wants.supportsPrefabSourceOrder;
-    state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
-    state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
-    state.supportsPrefabOverrides = state.supportsPrefabChildActive && wants.supportsPrefabOverrides;
-    state.supportsSiblingShifts = wants.supportsHierarchySync && wants.supportsSiblingShifts;
-    state.supportsAssetEdits = wants.supportsPresence && wants.supportsAssetEdits;
-    state.supportsAssetFiles = state.supportsAssetEdits && wants.supportsAssetFiles;
     state.mediaChunkBytes = mediaChunkBytes(inboundMessageBudget(config), socket[MAX_OUTBOUND_BYTES]);
-    state.supportsAssetMedia = state.supportsAssetFiles && wants.supportsAssetMedia && config.maxAssetMediaFileBytes > 0 && state.mediaChunkBytes > 0;
-    state.supportsAssetScripts = state.supportsAssetMedia && wants.supportsAssetScripts;
-    state.supportsAssetMoves = state.supportsAssetFiles && wants.supportsAssetMoves;
-    state.supportsAssetDeletes = state.supportsAssetFiles && wants.supportsAssetDeletes;
-    state.supportsAssetPackages = state.supportsAssetFiles && wants.supportsAssetPackages;
-    // Like message parts, the flag is ignored where it cannot apply.
-    state.supportsRealtimeBatch = wants.supportsTransformSync && wants.supportsRealtimeBatch;
-    // Only Hierarchy snapshots and seeds and the late-join Transform
-    // snapshot travel in parts, and parts need Hierarchy Sync. Twice the
-    // assembled budget may wait in this socket's send buffer, for those two
-    // snapshots sent back to back at join (#1143), and what assets have then.
-    state.supportsMessageParts = wants.supportsHierarchySync && wants.supportsMessageParts &&
-      hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes");
+    Object.assign(state, negotiatedCapabilities(wants, {
+      durable: Boolean(durable),
+      componentRecoveryPreview: enableComponentRecoveryPreview,
+      componentPropertySync: enableComponentPropertySync,
+      componentStructureSync: enableComponentStructureSync,
+      primitiveTemplateSync: enablePrimitiveTemplateSync,
+      assetMedia: config.maxAssetMediaFileBytes > 0 && state.mediaChunkBytes > 0,
+      messageParts: hierarchySnapshotBudget(config) > effectiveSnapshotBudget(config, "maxHierarchySnapshotBytes"),
+    }));
+    // Twice the assembled budget may wait in this socket's send buffer, for the
+    // two snapshots sent back to back at join (#1143), and what assets have then.
     if (state.supportsMessageParts) {
       const assembled = hierarchySnapshotBudget(config);
       state.messageParts = new MessagePartAssembler(assembled);
@@ -1651,7 +1509,7 @@ export function createTeamForgeServer(options = {}) {
       dropProjectCapabilities(state);
     }
     state.supportsStockSurfaces = state.supportsPrimitiveTemplateSync && wants.supportsStockSurfaces;
-    if (wants.supportsStockSurfaces && !state.supportsStockSurfaces && hasSurfaces()) {
+    if (wants.supportsStockSurfaces && !state.supportsStockSurfaces && hasStockSurfaces(session)) {
       closeWithProtocolError(socket, "stock_surface_editor_required",
         "Primitive synchronization must be available to join this Scene with shared Planes or Quads.", message.requestId);
       return;
@@ -1699,31 +1557,9 @@ export function createTeamForgeServer(options = {}) {
       ...(wants.supportsStockSurfaces ? {stockSurfacesEnabled:state.supportsStockSurfaces} : {}),
       ...(wants.supportsExtendedCollider ? {extendedColliderEnabled:state.supportsExtendedCollider} : {}),
       ...(durableSessionId ? {durableSessionRecoveryEnabled:true,authorityEpoch:durableSession.durableEpoch,durableSessionId} : {}),
-      ...(state.supportsHierarchyRenameRecovery ? { hierarchyRenameRecoveryEnabled: true } : {}),
-      ...(state.supportsHierarchyReparentRecovery ? { hierarchyReparentRecoveryEnabled: true } : {}),
-      ...(state.supportsHierarchySiblingRecovery ? { hierarchySiblingRecoveryEnabled: true } : {}),
-      ...(state.supportsHierarchyActiveState ? { hierarchyActiveStateEnabled: true } : {}),
-      ...(state.supportsHierarchyObjectSettings ? { hierarchyObjectSettingsEnabled: true } : {}),
-      ...(state.supportsRectTransformLayout ? { rectTransformLayoutEnabled: true } : {}),
-      ...(state.supportsRectTransformCreate ? { rectTransformCreateEnabled: true } : {}),
-      ...(state.supportsLightCreate ? { lightCreateEnabled: true } : {}),
-      ...(state.supportsLightEdit ? { lightEditEnabled: true } : {}),
-      ...(state.supportsCamera ? { cameraEnabled: true } : {}),
-      ...Object.fromEntries(ANY_ROW_VALUES.filter(({ anyRow }) => state[anyRow.capability])
-        .map(({ anyRow }) => [anyRow.ack, true])),
-      ...(state.supportsPrefabInstanceCreate ? { prefabInstanceCreateEnabled: true } : {}),
-      ...(state.supportsPrefabSourceOrder ? { prefabSourceOrderEnabled: true } : {}),
-      ...(state.supportsPrefabChildScale ? { prefabChildScaleEnabled: true } : {}),
-      ...(state.supportsPrefabChildActive ? { prefabChildActiveEnabled: true } : {}),
-      ...(state.supportsPrefabOverrides ? { prefabOverridesEnabled: true } : {}),
-      ...(state.supportsAssetEdits ? { assetEditsEnabled: true } : {}),
-      ...(state.supportsAssetFiles ? { assetFilesEnabled: true } : {}),
-      ...(state.supportsAssetMoves ? { assetMovesEnabled: true } : {}),
-      ...(state.supportsAssetDeletes ? { assetDeletesEnabled: true } : {}),
-      ...(state.supportsAssetPackages ? { assetPackagesEnabled: true } : {}),
-      ...(state.supportsAssetMedia ? { assetMediaEnabled: true, maxAssetMediaFileBytes: config.maxAssetMediaFileBytes,
+      ...acknowledgedCapabilities(state),
+      ...(state.supportsAssetMedia ? { maxAssetMediaFileBytes: config.maxAssetMediaFileBytes,
         maxAssetMediaChunkBytes: state.mediaChunkBytes } : {}),
-      ...(state.supportsAssetScripts ? { assetScriptsEnabled: true } : {}),
       ...(wants.supportsMessageParts ? { messagePartsEnabled: state.supportsMessageParts,
         ...(state.supportsMessageParts ? { maxAssembledMessageBytes: hierarchySnapshotBudget(config) } : {}) } : {}),
       // A multi-object selection may lock this many objects at once, and
@@ -1856,45 +1692,11 @@ export function createTeamForgeServer(options = {}) {
       connectionId: randomUUID(),
       helloAccepted: false,
       clientRole: CLIENT_ROLE.PENDING,
-      supportsPresence: false,
-      supportsTransformSync: false,
-      supportsHierarchySync: false,
-      supportsHierarchyRenameRecovery: false,
-      supportsHierarchyReparentRecovery: false,
-      supportsHierarchySiblingRecovery: false,
-      supportsHierarchyActiveState: false,
-      supportsHierarchyObjectSettings: false,
-      supportsRectTransformLayout: false,
-      supportsRectTransformCreate: false,
-      supportsLightCreate: false,
-      supportsLightEdit: false,
-      supportsCamera: false,
-      ...anyRowCapabilitiesOf({}),
-      supportsPrefabInstanceCreate: false,
-      supportsPrefabSourceOrder: false,
-      supportsPrefabChildScale: false,
-      supportsPrefabChildActive: false,
-      supportsPrefabOverrides: false,
-      supportsSiblingShifts: false,
-      supportsAssetEdits: false,
-      supportsAssetFiles: false,
-      supportsAssetMedia: false,
-      supportsAssetScripts: false,
-      supportsAssetMoves: false,
-      supportsAssetDeletes: false,
-      supportsAssetPackages: false,
+      ...requestedHelloCapabilities({}),
       mediaChunkBytes: 0,
       mediaUpload: null,
       mediaStoring: null,
       mediaReading: false,
-      supportsComponentRecoveryPreview: false,
-      supportsComponentPropertySync: false,
-      supportsExtendedCollider: false,
-      supportsComponentStructureSync: false,
-      supportsPrimitiveTemplateSync: false,
-      supportsStockSurfaces: false,
-      supportsProjectTransfer: false,
-      supportsMessageParts: false,
       messageParts: null,
       projectClientRegistered: false,
       userId: "",
