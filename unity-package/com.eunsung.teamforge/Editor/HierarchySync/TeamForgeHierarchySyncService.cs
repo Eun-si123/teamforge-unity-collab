@@ -447,6 +447,7 @@ namespace EunSung.TeamForge
             if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0 ||
                 !TeamForgeConnectionService.HasRoomForEdits)
             {
+                _busyAt = EditorApplication.timeSinceStartup;
                 return;
             }
             if (PlayEdits.Count != 0 || !ReconcileReopenedScenes()) return;
@@ -483,6 +484,7 @@ namespace EunSung.TeamForge
                 if (PendingSeeds.Count != 0) return;
             }
 
+            _busyAt = EditorApplication.timeSinceStartup;
             var goesOn = !_scanScheduled && LastLook.IsRecent;
             _scanScheduled = false;
             LastLook.GoesOn = false;
