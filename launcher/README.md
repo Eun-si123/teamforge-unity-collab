@@ -53,6 +53,10 @@ The exact target framework, SDK/runtime selections and bundled Runtime versions 
 
 A complete packaged candidate additionally requires the repository Runtime/pin/manifest generation and staged-release validation steps described in [SOURCE.md](../docs/SOURCE.md) and the release tooling.
 
+## Language
+
+The window is in Korean when the display language of Windows is Korean, and in English else. Error codes and diagnostics are the same in both. A text of the layout, or one in `Of("…")`, has its Korean in `LauncherLanguage.Korean.cs`; one that is put together has it beside the English in `T(…, …)`. The Core tests name every text that has none.
+
 ## Startup behavior on slow Windows PCs
 
 Normal interactive launch permits one Guest Launcher window per Windows logon session. Repeated clicks notify the existing first instance, including while its first window is loading; they do not start another receive operation or transmit invite/access-code data. After the owner closes, a subsequent launch can start normally. The `--self-test-runtime` automation mode stays separate from interactive ownership.

@@ -68,6 +68,9 @@ if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
 
 var tests = new List<(string Name, Func<Task> Run)>
 {
+    ("each failure is there in Korean, with the same to do", LanguageTests.EachFailureIsThereInKorean),
+    ("each text of the windows is in the table of Korean texts", LanguageTests.EachTextOfTheWindowsIsInTheTable),
+    ("progress and the question of trust say the same in Korean", LanguageTests.ProgressAndTrustSayTheSameInKorean),
     ("Windows private storage checks exclusive owner staging, native reads, links and ACLs", WindowsPrivateStorageReaderTests.RunAsync),
     ("Windows private checkpoint seal survives real process termination and refuses occupied names", WindowsPrivateStorageSealTests.RunAsync),
     ("Windows native storage executable speaks bounded private root-pinned protocol", WindowsPrivateStorageProtocolTests.RunAsync),

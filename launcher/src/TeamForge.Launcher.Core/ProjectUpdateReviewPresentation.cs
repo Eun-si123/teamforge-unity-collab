@@ -49,9 +49,9 @@ public sealed record ProjectUpdateReviewPresentation(
         var removed = ReadInteger(message, "removedCount");
         var available = new Dictionary<string, (string Label, long Count)>(StringComparer.Ordinal)
         {
-            ["added"] = ("Added", added),
-            ["modified"] = ("Modified", modified),
-            ["removed"] = ("Removed", removed),
+            ["added"] = (LauncherLanguage.T("Added", "추가"), added),
+            ["modified"] = (LauncherLanguage.T("Modified", "변경"), modified),
+            ["removed"] = (LauncherLanguage.T("Removed", "삭제"), removed),
         };
         var displayed = new List<ProjectUpdateDisplayChange>(changes.GetArrayLength());
         foreach (var change in changes.EnumerateArray())
@@ -122,8 +122,8 @@ public sealed record ProjectUpdateReviewPresentation(
                 ReadString(changes[(int)from], "kind") != "removed" || ReadString(changes[(int)to], "kind") != "added")
                 throw new InvalidDataException(InvalidMessage);
             number++;
-            grouped.Add(rows[(int)from] with { Label = $"Move {number} from" });
-            grouped.Add(rows[(int)to] with { Label = $"Move {number} to" });
+            grouped.Add(rows[(int)from] with { Label = LauncherLanguage.T($"Move {number} from", $"이동 {number}: 원래 위치") });
+            grouped.Add(rows[(int)to] with { Label = LauncherLanguage.T($"Move {number} to", $"이동 {number}: 새 위치") });
         }
         grouped.AddRange(rows.Where((_, index) => !paired.Contains(index)));
         rows.Clear();

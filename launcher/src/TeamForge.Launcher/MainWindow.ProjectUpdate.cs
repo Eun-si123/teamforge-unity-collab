@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using TeamForge.Launcher.Core;
+using static TeamForge.Launcher.Core.LauncherLanguage;
 
 namespace TeamForge.Launcher;
 
@@ -37,7 +38,7 @@ public partial class MainWindow
                 await Task.Yield();
                 if (!IsCurrentReview()) return;
             }
-            StatusText.Text = "Review the project update to continue.";
+            StatusText.Text = Of("Review the project update to continue.");
             var approved = ConfirmProjectUpdate(presentation);
             if (!IsCurrentReview()) return;
 
@@ -53,7 +54,7 @@ public partial class MainWindow
         catch (Exception exception) when (exception is BridgeException or InvalidDataException or IOException or InvalidOperationException or OperationCanceledException)
         {
             if (!IsCurrentReview() || _pauseCommandPending) return;
-            ShowFailure("TeamForge could not finish the project update review safely.", "project_update_review_failed",
+            ShowFailure(Of("TeamForge could not finish the project update review safely."), "project_update_review_failed",
                 "The runtime did not provide a valid project update review or accept the review decision.");
             await SendReceiveControlAsync(cancel: true);
         }
