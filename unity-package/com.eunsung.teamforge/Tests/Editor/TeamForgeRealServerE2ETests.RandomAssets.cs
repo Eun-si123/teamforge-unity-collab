@@ -19,7 +19,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOnAssetsEndsWithTheSameProject([Values(1)] int seed)
+        public IEnumerator RealServer_RandomWorkOnAssetsEndsWithTheSameProject([Values(1, 2, 3)] int seed)
         {
             string folder = null;
             using (var live = new SavedSceneSession(() =>
@@ -42,7 +42,8 @@ namespace EunSung.TeamForge.Tests
                 var theirs = new TheirAssets(teammate, folder);
 
                 Undo.ClearAll();
-                var random = new System.Random(seed);
+                // Of their own, so that the files go through the same as before.
+                var (random, randomFolders) = (new System.Random(seed), new System.Random(seed + 1000));
                 var steps = new List<string>();
                 var (away, shown) = (0, 0);
                 for (var step = 0; step < 40; step++)
@@ -62,6 +63,8 @@ namespace EunSung.TeamForge.Tests
                     steps.Add("I " + WorkOnAssetsHere(folder, random, step));
                     Undo.FlushUndoRecordObjects();
                     steps.Add("they " + theirs.Work(random, step));
+                    if (randomFolders.Next(2) == 0) steps.Add("I " + WorkOnFoldersHere(folder, randomFolders, step));
+                    if (randomFolders.Next(3) == 0) steps.Add("they " + theirs.WorkOnFolders(randomFolders, step));
                     Debug.Log($"{seed}.{step}: {string.Join(", ", steps.Skip(shown))}");
                     shown = steps.Count;
                     // Unity tells of a change at the end of the frame.
@@ -163,6 +166,26 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Files go into those called "Sub", and nothing into the others.
+        private static string WorkOnFoldersHere(string folder, System.Random random, int step)
+        {
+            var folders = AssetDatabase.GetSubFolders(folder);
+            var path = folders.Length == 0 ? null : folders[random.Next(folders.Length)];
+            var name = Path.GetFileName(path);
+            switch (random.Next(4))
+            {
+                case 0 when path != null:
+                    var problem = AssetDatabase.MoveAsset(path, $"{folder}/{name.Substring(0, 3)} mine {step}");
+                    return $"rename folder '{name}' to '{name.Substring(0, 3)} mine {step}' {problem}";
+                case 1 when path != null && !name.StartsWith("Sub"):
+                    AssetDatabase.DeleteAsset(path);
+                    return $"delete folder '{name}'";
+                default:
+                    AssetDatabase.CreateFolder(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Box " + step)), "In it");
+                    return $"make folder 'Box {step}'";
+            }
+        }
+
         // What the Session has of these files, by what the Coordinator said, and who changes them there.
         private sealed class TheirAssets
         {
@@ -244,6 +267,24 @@ namespace EunSung.TeamForge.Tests
                 return $"change '{name}'";
             }
 
+            // Those that nobody has files in.
+            internal string WorkOnFolders(System.Random random, int step)
+            {
+                var boxes = _teammate.Folders.Where(pair => pair.Value.StartsWith(_folder + "/Box ") && pair.Value.LastIndexOf('/') == _folder.Length)
+                    .OrderBy(pair => pair.Value, StringComparer.Ordinal).ToArray();
+                if (boxes.Length == 0 || random.Next(3) == 0)
+                {
+                    _teammate.PlaceFolders((Guid.NewGuid().ToString("N"), $"{_folder}/Box theirs {step}"));
+                    return $"make folder 'Box theirs {step}'";
+                }
+                var box = boxes[random.Next(boxes.Length)];
+                var (guid, path) = (box.Key, box.Value);
+                var inside = _teammate.Folders.Where(pair => pair.Value.StartsWith(path + "/")).ToArray();
+                var place = random.Next(4) == 0 ? null : $"{_folder}/Box renamed {step}";
+                _teammate.PlaceFolders(inside.Select(pair => (pair.Key, place == null ? null : place + pair.Value.Substring(path.Length))).Prepend((guid, place)).ToArray());
+                return $"{(place == null ? "delete" : "rename")} folder '{Path.GetFileName(path)}' {Path.GetFileName(place)}";
+            }
+
             internal string DifferenceFrom(string folder)
             {
                 if (TeamForgeAssetEditService.HasUnsent || TeamForgeNewAssets.HasUnsent || !_teammate.IsAnswered) return "something is on its way";
@@ -276,6 +317,9 @@ namespace EunSung.TeamForge.Tests
                             break;
                     }
                 }
+                foreach (var pair in _teammate.Folders)
+                    if (pair.Value.StartsWith(folder + "/") && AssetDatabase.GUIDToAssetPath(pair.Key) is var place && (place != pair.Value || !Directory.Exists(place)))
+                        return $"the folder '{pair.Value}' is '{place}' here";
                 return null;
             }
 

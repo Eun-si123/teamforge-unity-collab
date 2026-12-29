@@ -554,7 +554,7 @@ namespace EunSung.TeamForge.Tests
 
         // Adding one says anew what all of its type have, also what a teammate changed in the first a moment before.
         [UnityTest]
-        public IEnumerator RealServer_ASecondComponentLeavesWhatATeammateChangedInTheFirst()
+        [Category("Trial")] public IEnumerator RealServer_ASecondComponentLeavesWhatATeammateChangedInTheFirst()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(TeamForgeComponentEditProbe)), 20))
             {
@@ -564,7 +564,8 @@ namespace EunSung.TeamForge.Tests
                 var first = crate.GetComponent<TeamForgeComponentEditProbe>();
                 yield return Until(() => SharedRow(crate) != null, "the saved Scene to be shared");
                 Selection.activeGameObject = crate;
-                for (var frame = 0; frame < 10; frame++) yield return null;
+                // It comes a while after that, and a teammate's edit is refused until it ends.
+                yield return Until(() => IsLocked(crate), "the lock on the Crate");
                 Selection.activeObject = null;
                 yield return Until(() => !IsLocked(crate), "the lock on the Crate to end");
 
@@ -587,7 +588,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
+        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -639,7 +640,7 @@ namespace EunSung.TeamForge.Tests
 
                 // Removed by a teammate. This Editor knew what its gate referred to.
                 Selection.activeGameObject = Gate("Theirs").gameObject;
-                for (var frame = 0; frame < 10; frame++) yield return null;
+                yield return Until(() => IsLocked(Gate("Theirs").gameObject), "the lock on the gate");
                 Selection.activeObject = null;
                 yield return Until(() => !IsLocked(Gate("Theirs").gameObject), "the lock on the gate to end");
                 live.SendAsTeammate(Only("Theirs", "second"));
@@ -701,7 +702,7 @@ namespace EunSung.TeamForge.Tests
                 $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
                 $"Waiting: {TeamForgeHierarchySyncService.Waiting}. Assets: {TeamForgeAssetEditService.Pending}. " +
                 (SavedSceneSession.Open is { } open ? $"The teammate has {string.Join(", ", open.Teammate.Rows.Values.Take(20).Select(row => $"{row.name} {row.objectId.Split('-').Last()} in {row.sceneId.Substring(0, 4)}"))}. " +
-                    "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
+                    "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) + " Given up by the teammate: " + string.Join("; ", open.Teammate.GivenUp) : string.Empty));
         }
 
         private static HierarchyOperationMessage TeammateEdit(GameObject target, Component component, string path, string kind, string value)

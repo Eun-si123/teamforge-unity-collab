@@ -768,7 +768,7 @@ namespace EunSung.TeamForge.Tests
 
         // "Discard changes" in the menu of a Scene. What everyone has deleted stays deleted.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_DiscardingTheChangesOfASceneMakesNothingTwice([Values] bool isShared, [Values] bool deletesAll)
+        public IEnumerator RealServer_DiscardingTheChangesOfASceneMakesNothingTwice([Values] bool isShared, [Values] bool deletesAll)
         {
             using (var live = new SavedSceneSession(() =>
             {

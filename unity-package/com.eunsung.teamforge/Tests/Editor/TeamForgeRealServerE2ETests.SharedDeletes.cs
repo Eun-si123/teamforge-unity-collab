@@ -13,7 +13,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_AFileATeammateDeletedStaysUntilTheUserDecides()
+        [Category("Trial")] public IEnumerator RealServer_AFileATeammateDeletedStaysUntilTheUserDecides()
         {
             string folder = null;
             using (var live = new SavedSceneSession(() =>
@@ -141,7 +141,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
+        [Category("Trial")] public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
         {
             string prefab = null, paint = null, clip = null, notes = null;
             using (var live = new SavedSceneSession(() =>
@@ -219,7 +219,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ManyFilesDeletedAtOnceDoNotEndTheConnection()
+        [Category("Trial")] public IEnumerator RealServer_ManyFilesDeletedAtOnceDoNotEndTheConnection()
         {
             const int Count = 90;
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 20))

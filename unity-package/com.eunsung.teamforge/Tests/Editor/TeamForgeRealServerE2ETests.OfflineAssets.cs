@@ -125,7 +125,7 @@ namespace EunSung.TeamForge.Tests
 
         // It was on its way when the connection was lost, and what the Session still has does not undo it.
         [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_AMoveAndADeletionThatNeverArrivedAreSentAgain()
+        [Category("Trial")] public IEnumerator RealServer_AMoveAndADeletionThatNeverArrivedAreSentAgain()
         {
             Material paint = null;
             var data = string.Empty;

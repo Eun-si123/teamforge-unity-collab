@@ -259,6 +259,7 @@ namespace EunSung.TeamForge
                 ToSend.Remove(guid);
                 if (!isShared) continue;
                 isCode = isThisCode;
+                TeamForgeSharedFolders.ShareFor(path);
                 moves.Add(new TeamForgeAssetMoveDto { asset = guid, path = path });
             }
             if (moves.Count == 0) return;
@@ -531,7 +532,7 @@ namespace EunSung.TeamForge
         // The folder that was moved is gone for the teammate too.
         internal static void RemoveEmptied(string folder)
         {
-            for (; folder != "Assets" && Directory.Exists(folder) && Directory.GetFileSystemEntries(folder).Length == 0; folder = FolderOf(folder))
+            for (; folder != "Assets" && !TeamForgeSharedFolders.IsShared(folder) && Directory.Exists(folder) && Directory.GetFileSystemEntries(folder).Length == 0; folder = FolderOf(folder))
                 if (!AssetDatabase.DeleteAsset(folder)) return;
         }
     }
