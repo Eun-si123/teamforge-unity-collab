@@ -312,6 +312,46 @@ namespace EunSung.TeamForge.Tests
 
         // The Scene shows what the teammate did since, so the file stays as it was saved. Its values are
         // only older, and what this user does in it after that is still an edit.
+        // The Launcher opened a received Project, a layout group marked its Scene as changed, and
+        // teammates had gone on meanwhile. Nobody has done anything here yet.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_ASceneThatChangesItselfWhenOpenedIsNoReasonToRefuseAFirstJoin()
+        {
+            var (opened, edited) = (TeamForgeSceneEdits.OpenedByLauncher, TeamForgeSceneEdits.SomethingEdited);
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Crate", "Door" }) new GameObject(name);
+            }))
+            {
+                if (IsPackagedHost) Assert.Ignore("Needs a second Session, to have forgotten the first.");
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-first-host");
+                yield return Until(() => SharedRow(GameObject.Find("Door")) != null && teammate.Rows.Count == 2, "the Session");
+                var (crateId, doorId) = (SharedRow(GameObject.Find("Crate")).ObjectId, SharedRow(GameObject.Find("Door")).ObjectId);
+                teammate.SceneId = SharedRow(GameObject.Find("Door")).SceneId;
+                yield return live.LeaveAndReopen();
+                yield return SavedSceneSession.ConnectTo("http://127.0.0.1:" + EditorPort, live.ProjectId, live.SessionId + "-other", "ci-first-other");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "another Session");
+                yield return live.LeaveAndReopen();
+
+                teammate.Rename(doorId, "Door of theirs");
+                teammate.Move(crateId, new Vector3(5f, 0f, 0f));
+                yield return Until(() => teammate.IsAnswered, "what the teammate did");
+                try
+                {
+                    (TeamForgeSceneEdits.OpenedByLauncher, TeamForgeSceneEdits.SomethingEdited) = (true, false);
+                    EditorSceneManager.MarkSceneDirty(GameObject.Find("Door").scene);
+                    yield return live.Connect("ci-first-guest");
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Door of theirs") != null &&
+                        GameObject.Find("Crate").transform.localPosition.x == 5f, "the Session's Scene");
+                }
+                finally { (TeamForgeSceneEdits.OpenedByLauncher, TeamForgeSceneEdits.SomethingEdited) = (opened, edited); }
+                yield return live.UntilSameAsServer(GameObject.Find("Crate").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         [Category("Trial")] public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
         {

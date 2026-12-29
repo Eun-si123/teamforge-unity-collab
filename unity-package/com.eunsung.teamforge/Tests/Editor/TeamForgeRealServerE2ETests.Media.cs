@@ -271,7 +271,7 @@ namespace EunSung.TeamForge.Tests
         private const string TintShader = "Shader \"Hidden/TeamForge Test Tint\" { Properties { _Color (\"Color\", Color) = (1,1,1,1) } SubShader { Pass { Color [_Color] } } }";
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
+        public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
         {
             string dataPath = null;
             using (var live = new SavedSceneSession(() =>
@@ -354,7 +354,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void TheListOfDifferencesHasTheLastWordOnEach()
+        public void TheListOfDifferencesHasTheLastWordOnEach()
         {
             var before = TeamForgeDifferences.Keep();
             TeamForgeDifferences.Clear();
@@ -379,7 +379,7 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeDifferences.RemoveOf("component 1 ");
                 Assert.That(TeamForgeDifferences.Items.Select(item => item.key), Is.EqualTo(new[] { "a", "component 12 Light" }));
                 for (var index = 0; index < TeamForgeDifferences.MaximumItems + 5; index++) TeamForgeDifferences.Add("file " + index, "file", "파일");
-                Assert.That(TeamForgeDifferences.Items, Has.Count.EqualTo(TeamForgeDifferences.MaximumItems));
+                Assert.That(TeamForgeDifferences.Items.Count, Is.EqualTo(TeamForgeDifferences.MaximumItems));
             }
             finally
             {

@@ -52,17 +52,24 @@ namespace EunSung.TeamForge
             // A teammate changed a Prefab, and is about to say what that did to
             // its instances here.
             internal static double LeftToTeammateSince = double.NegativeInfinity;
+            // What this user changed meanwhile.
+            internal static readonly HashSet<GameObject> EditedSince = new HashSet<GameObject>();
+            // The object of each retired row, until that one is deleted for everyone.
+            internal static readonly Dictionary<string, GameObject> Outgoing = new Dictionary<string, GameObject>(StringComparer.Ordinal);
 
             internal static void Forget(string key)
             {
                 ByKey.Remove(key);
                 Retired.Remove(key);
+                Outgoing.Remove(key);
             }
 
             internal static void Clear()
             {
                 ByKey.Clear();
                 Retired.Clear();
+                Outgoing.Clear();
+                EditedSince.Clear();
                 Shapes.Clear();
                 Settled.Clear();
                 Applied.Clear();
@@ -182,7 +189,65 @@ namespace EunSung.TeamForge
                 foreach (var pair in LocalObjectByKey)
                     if (pair.Value != null && Authoritative.TryPeekByKey(pair.Key, out var row) && NeedsRenewal(pair.Key, row, PrefabLinkOf(pair.Value))) return true;
             PrefabLinks.LeftToTeammateSince = double.NegativeInfinity;
+            PrefabLinks.EditedSince.Clear();
             return false;
+        }
+
+        // An instance is made anew as its row says, so what this user changes in it goes out before that.
+        private static bool SendEditOfInstance()
+        {
+            foreach (var target in new List<GameObject>(PrefabLinks.EditedSince))
+            {
+                if (target != null && TryFindSharedRow(target, out var row) && !ParentLockedByOther(row.SceneId, row.ObjectId) &&
+                    TeamForgeColliderSyncService.IsSceneEditReady(row.SceneId))
+                {
+                    // A part can have its new name, and all else that is not its own, from the Prefab.
+                    var isPart = PrefabUtility.IsPartOfPrefabInstance(target) && !PrefabUtility.IsOutermostPrefabInstanceRoot(target);
+                    var edited = row.Clone();
+                    if (!isPart) edited.Name = NameOf(target);
+                    var isActiveShared = TeamForgeConnectionService.HierarchyActiveStateAvailable && !string.IsNullOrEmpty(row.ActiveState) &&
+                        !TeamForgeAnimationPreview.DrivesActive(target) && (!isPart || IsItsOwn(target, "m_IsActive"));
+                    if (isActiveShared) edited.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                    var isDifferent = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && row.TracksObjectSettings && row.ObjectSettingsDiffer(target) &&
+                        (!isPart || IsItsOwn(target, "m_TagString", "m_Layer", "m_StaticEditorFlags"));
+                    if (isDifferent) edited.CaptureObjectSettings(target);
+                    var kind = edited.Name != row.Name ? "rename_object" : edited.ActiveState != row.ActiveState ? "set_active_state"
+                        : isDifferent ? "set_object_settings" : null;
+                    if (kind != null)
+                    {
+                        SendOperation(CreateOperation(kind, edited, row));
+                        return true;
+                    }
+                }
+                PrefabLinks.EditedSince.Remove(target);
+            }
+            return false;
+        }
+
+        // Someone changed it in this instance, and the Prefab has it otherwise.
+        private static bool IsItsOwn(GameObject part, params string[] paths)
+        {
+            using (var serialized = new SerializedObject(part))
+                return Array.Exists(paths, path => serialized.FindProperty(path)?.prefabOverride == true);
+        }
+
+        // What teammates changed in an object that is made anew goes along with it.
+        private static void TakeEditsOfOutgoing()
+        {
+            if (PrefabLinks.Outgoing.Count == 0 || ComponentEdits.ToApply.Count == 0) return;
+            foreach (var key in new List<string>(ComponentEdits.ToApply))
+                if (PrefabLinks.Outgoing.ContainsKey(key) && ComponentEdits.ToApply.Remove(key)) ApplySharedComponentEdits(key);
+        }
+
+        private static void TakeEditOfOutgoing(TeamForgeHierarchyState row)
+        {
+            var key = Key(row.SceneId, row.ObjectId);
+            if (!PrefabLinks.Outgoing.TryGetValue(key, out var target) || target == null || !Authoritative.TryPeekByKey(key, out var before)) return;
+            if (row.Name != before.Name) target.name = row.Name;
+            if (row.ActiveState != before.ActiveState && TeamForgeHierarchyState.TryGetActiveSelf(row.ActiveState, out var isActive)) target.SetActive(isActive);
+            if (row.TracksObjectSettings && (row.Tag != before.Tag || row.Layer != before.Layer || row.StaticFlags != before.StaticFlags)) row.ApplyObjectSettings(target);
+            RecordPrefabOverride(target, target);
+            ApplySharedValuesOver(before, row, target, exists: true, lookBeforeReload: false);
         }
 
         // What it is here, by PrefabLinkOf, and what teammates have.
@@ -351,10 +416,13 @@ namespace EunSung.TeamForge
                 PrefabLinks.Waiting |= locked;
                 if (locked || members.Count == 0) continue;
                 foreach (var key in members)
+                    if (ComponentEdits.ToApply.Remove(key)) ApplySharedComponentEdits(key);
+                foreach (var key in members)
                 {
                     var target = LocalObjectByKey[key];
                     LocalObjectByKey[key] = null;
                     PrefabLinks.Retired.Add(key);
+                    PrefabLinks.Outgoing[key] = target;
                     if (Authoritative.TryPeekByKey(key, out var row) && TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId))
                         TeamForgeHierarchyIdentityRegistry.Retire(row.ObjectId);
                     TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
@@ -396,7 +464,7 @@ namespace EunSung.TeamForge
             PrefabLinks.Renewed.Clear();
         }
 
-        private static void NoteReferencesTo(HashSet<GameObject> targets)
+        private static void NoteReferencesTo(HashSet<GameObject> targets, HashSet<Component> gone = null)
         {
             if (!TracksComponentEdits) return;
             for (var index = 0; index < SceneManager.sceneCount; index++)
@@ -405,13 +473,13 @@ namespace EunSung.TeamForge
                 if (!scene.isLoaded || !TryGetSceneId(scene, out var sceneId) || !AuthoritativeSceneIds.Contains(sceneId)) continue;
                 foreach (var root in scene.GetRootGameObjects())
                     foreach (var component in root.GetComponentsInChildren<Component>(true))
-                        if (component != null && !(component is Transform) && !targets.Contains(component.gameObject) &&
-                            ReferencesTo(targets, component) is { } paths) ComponentEdits.Tracker.NoteRenamed(component, paths);
+                        if (component != null && !(component is Transform) && (gone != null || !targets.Contains(component.gameObject)) &&
+                            ReferencesTo(targets, gone, component) is { } paths) ComponentEdits.Tracker.NoteRenamed(component, paths);
             }
         }
 
         // Null when it has none.
-        private static List<string> ReferencesTo(HashSet<GameObject> targets, Component component)
+        private static List<string> ReferencesTo(HashSet<GameObject> targets, HashSet<Component> gone, Component component)
         {
             List<string> paths = null;
             using (var serialized = new SerializedObject(component))
@@ -423,7 +491,7 @@ namespace EunSung.TeamForge
                     if (property.propertyType != SerializedPropertyType.ObjectReference || property.propertyPath == "m_GameObject") continue;
                     var value = property.objectReferenceValue;
                     var owner = value is Component other ? other.gameObject : value as GameObject;
-                    if (owner != null && targets.Contains(owner)) (paths ??= new List<string>()).Add(property.propertyPath);
+                    if (owner != null ? targets.Contains(owner) : gone != null && TeamForgeAssetReference.IsTo(property, gone)) (paths ??= new List<string>()).Add(property.propertyPath);
                 }
             }
             return paths;

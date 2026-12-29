@@ -97,12 +97,19 @@ namespace EunSung.TeamForge
                         "Project paths conflict on Windows",
                         "Check for file or folder names that differ only by case. Rename one and review the project again.",
                         "Copy Diagnostics");
+                case "teamforge_package_not_transferable":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Guests could not open this Project",
+                        "TeamForge is installed here in a way that does not go along to Guests, for example by a Git URL or in a folder of another name. " +
+                        "Put the TeamForge package into the folder Packages/com.eunsung.teamforge of this Project, remove its line from Packages/manifest.json, then start again.",
+                        "Copy Diagnostics");
                 case "external_local_package":
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "A package is outside this Project",
                         "Packages/manifest.json adds a package from a folder on this PC that Guests do not have. It can be TeamForge itself. Technical Details names it. " +
-                        "Move that package into the Packages folder of this Project, or install it from a registry or Git URL, then start again.",
+                        "Move that package into the Packages folder of this Project, or install it from a registry or Git URL, then start again. TeamForge itself has to be in Packages/com.eunsung.teamforge.",
                         "Copy Diagnostics");
                 case "non_nfc_path":
                 case "non_portable_path":

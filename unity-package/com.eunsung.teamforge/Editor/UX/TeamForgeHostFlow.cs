@@ -82,6 +82,9 @@ namespace EunSung.TeamForge
             public string[] changedPreview;
             public string[] deletedPreview;
             public bool previewTruncated;
+            // What Unity has imported here and Guests do not get, by its name.
+            public int omitted;
+            public string[] omittedPreview;
 
             // Local-only checkpoint freshness pin, populated only by the
             // bounded checkpoint preview decoder. It is not publish approval.
@@ -179,6 +182,9 @@ namespace EunSung.TeamForge
         private static int _consecutiveHealthFailures;
         private static double _healthFailingSince;
         private static string _detailBeforeHealthFailed;
+        private const double AddressCheckIntervalSeconds = 30.0;
+        private static double _nextAddressCheckAt;
+        private static string _detailBeforeAddressWent;
         private static double _nextHealthCheckAt;
         private static string _collaborationInvite = string.Empty;
         internal const string NothingHosted = "Ready to preflight.";
@@ -346,6 +352,17 @@ namespace EunSung.TeamForge
                 if (!TeamForgeQuickStartUtility.TryEnsureProjectSetup(true, out var setupError))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction, setupError);
+                    return;
+                }
+
+                if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction, "Unity is still compiling or importing. Start again when it is done.");
+                    return;
+                }
+                if (EditorUtility.scriptCompilationFailed && !ConfirmsCompileErrors())
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction, "Fix the compile errors in the Console, then start again.");
                     return;
                 }
 
@@ -579,6 +596,7 @@ namespace EunSung.TeamForge
                 _healthIdentity = "protocol_v1_coordinator_and_direct_seed_ready";
                 _consecutiveHealthFailures = 0;
                 _detailBeforeHealthFailed = null;
+                _detailBeforeAddressWent = null;
                 _nextHealthCheckAt = EditorApplication.timeSinceStartup + HostHealthIntervalSeconds;
                 _runningLanServerAddress = exportedSettings.serverAddress?.Trim() ?? string.Empty;
                 _runningLanListenHost = exportedSettings.coordinatorListenHost?.Trim() ?? string.Empty;
@@ -1280,6 +1298,7 @@ namespace EunSung.TeamForge
                     if (_detailBeforeHealthFailed != null) SetState(TeamForgeHostFlowState.Ready, _detailBeforeHealthFailed);
                     _detailBeforeHealthFailed = null;
                     _healthIdentity = "protocol_v1_coordinator_and_direct_seed_ready";
+                    await NoteFormerAddressAsync();
                     return;
                 }
 
@@ -1311,6 +1330,28 @@ namespace EunSung.TeamForge
             {
                 _healthCheckRunning = false;
             }
+        }
+
+        // A PC that slept or changed its network can have another address. This Editor does not notice,
+        // and Guests only see that nobody answers.
+        private static async Task NoteFormerAddressAsync()
+        {
+            if (EditorApplication.timeSinceStartup < _nextAddressCheckAt) return;
+            _nextAddressCheckAt = EditorApplication.timeSinceStartup + AddressCheckIntervalSeconds;
+            var settings = TeamForgeConnectionService.Settings;
+            if (!TeamForgeUriBuilder.TryValidateBaseAddress(settings.ServerAddress, out var current, out _) || current.Host == settings.KeptHostAddress) return;
+            var host = current.Host;
+            // Windows takes a while to list its adapters.
+            var isGone = await Task.Run(() => TeamForgeHostEndpointPolicy.TryDiscoverLanAddressChoices(out var choices, out _) &&
+                TeamForgeHostEndpointPolicy.IsNoLongerOfThisPc(host, choices));
+            if (State != TeamForgeHostFlowState.Ready || isGone == (_detailBeforeAddressWent != null)) return;
+            var before = _detailBeforeAddressWent;
+            _detailBeforeAddressWent = isGone ? Detail : null;
+            SetState(TeamForgeHostFlowState.Ready, !isGone ? before : TeamForgeEditorLanguage.UseKorean()
+                ? $"이 PC의 주소가 바뀌어 팀원이 접속할 수 없습니다. 팀원은 {host}(으)로 접속하는데, 이 PC에는 이제 그 주소가 없습니다. " +
+                  "원래 네트워크로 돌아가거나, 협업을 멈췄다가 다시 시작해서 새 초대를 보내세요."
+                : $"This PC has another address now, so teammates cannot reach it: they connect to {host}. " +
+                  "Go back to the former network, or stop the collaboration, start it again and send the new invitation.");
         }
 
         private static bool IsHealthLost(double seconds)
@@ -1742,7 +1783,22 @@ namespace EunSung.TeamForge
                 : "Unity was not closed normally after the last Session, or you joined another one since. So files that you changed after it are not sent. " +
                   "If there are any, start a new Session.\n\n") +
             "Start New Session: it starts from the saved files alone. Those edits stay in the last Session on this PC, " +
-            "and everyone needs a new invitation." + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
+            "and everyone needs a new invitation." + OmittedText(review) + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
+
+        private static string OmittedText(Review review) => review.omitted <= 0 ? string.Empty
+            : $"\n\nNot sent, because of their names ({review.omitted}). Private keys, access codes and build output are left out this way. " +
+              "If your Scenes or scripts need one of these, cancel and rename it, or it does not compile or shows as missing for Guests:\n  " +
+              string.Join("\n  ", review.omittedPreview ?? Array.Empty<string>());
+
+        // TeamForge does not run in Safe Mode, which is what Unity offers whoever opens such a Project
+        // for the first time, so a Guest would wait there without a word of ours.
+        private static bool ConfirmsCompileErrors() => TeamForgeEditorLanguage.UseKorean()
+            ? EditorUtility.DisplayDialog("스크립트에 컴파일 오류가 있습니다",
+                "이대로 공유하면 팀원의 Unity가 Project를 처음 열 때 Safe Mode로 들어가고, 거기서는 TeamForge가 실행되지 않아 참가할 수 없습니다. " +
+                "Console의 오류를 먼저 고치는 것이 좋습니다.", "그래도 시작", "취소")
+            : EditorUtility.DisplayDialog("Your scripts have compile errors",
+                "A teammate's Unity offers Safe Mode when it opens such a Project for the first time. TeamForge does not run there, so they cannot join. " +
+                "Fix the errors in the Console first.", "Start Anyway", "Cancel");
 
         internal static string PublishReviewText(Review review)
         {
@@ -1765,6 +1821,7 @@ namespace EunSung.TeamForge
             text += $"\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
                     $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
             text += guestNotice;
+            text += OmittedText(review);
             var preview = Preview("Added", review.addedPreview) + Preview("Changed", review.changedPreview) +
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;

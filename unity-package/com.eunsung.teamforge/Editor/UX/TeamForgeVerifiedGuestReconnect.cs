@@ -288,7 +288,7 @@ namespace EunSung.TeamForge
                     error = "Wait for the collaboration Scene to finish loading before reconnecting.";
                     return false;
                 }
-                if (active.isDirty)
+                if (TeamForgeSceneEdits.CanBeIn(active))
                 {
                     error = "The active Scene has unsaved local changes. Save or discard them before reconnecting.";
                     return false;

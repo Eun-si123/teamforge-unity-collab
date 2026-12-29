@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -860,9 +861,116 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        private static bool HasTitle(ProtocolTeammate teammate, string id, string title) => teammate.Rows.TryGetValue(id, out var row) && row.componentEdits != null &&
+            row.componentEdits.Any(edit => edit.values != null && edit.values.Any(value => value.path == "title" && value.value == title));
+
+        // Whoever changed the Prefab makes its instances anew, as their rows say.
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                var path = AssetDatabase.GetAssetPath(asset);
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-edit-instance");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == 6, "the saved Scene");
+                var saved = GameObject.Find("Saved");
+                var scene = saved.scene;
+                var probe = saved.transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>();
+                var (first, middle) = (SharedRow(saved).ObjectId, SharedRow(probe.gameObject).ObjectId);
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                var text = File.ReadAllText(path).Replace("\r\n", "\n");
+                teammate.MakeAsset(TeamForgeAssetReference.Of(asset), path, text.Replace("m_Name: Top", "m_Name: Antenna"), TeamForgeNewAssets.HashOf(text));
+                yield return Until(() => saved.transform.Find("Antenna") != null, "the teammate's Prefab");
+                Undo.RecordObject(probe, "Edit");
+                probe.title = "mine";
+                Undo.RecordObject(saved, "Rename");
+                saved.name = "My tower";
+                Undo.RecordObject(probe.gameObject, "Hide");
+                probe.gameObject.SetActive(false);
+                Undo.FlushUndoRecordObjects();
+                yield return Until(() => HasTitle(teammate, middle, "mine") && teammate.Rows.TryGetValue(first, out var row) && row.name == "My tower" &&
+                    teammate.Rows.TryGetValue(middle, out var part) && part.activeState == "inactive", "all changes, before the instance is made anew");
+                yield return Until(() => SharedRow(saved) is { } renewed && renewed.ObjectId != first &&
+                    SharedRow(saved.transform.Find("Antenna").gameObject) != null, "the renewed instance");
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(teammate.Rows.Values.Count(one => one.name == "My tower"), Is.EqualTo(1));
+                Assert.That(probe.title, Is.EqualTo("mine"));
+                Assert.That(probe.gameObject.activeSelf, Is.False);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
+        {
+            const int Count = 24;
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                for (var index = 0; index < Count; index++) PrefabUtility.InstantiatePrefab(asset).name = "Tower " + index;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-renewed-instances");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6, "the saved Scene");
+                var towers = Enumerable.Range(0, Count).Select(index => GameObject.Find("Tower " + index)).ToArray();
+                var roots = towers.Select(tower => SharedRow(tower).ObjectId).ToArray();
+                var middles = towers.Select(tower => SharedRow(tower.transform.Find("Middle").gameObject).ObjectId).ToArray();
+                teammate.SceneId = SharedRow(towers[0]).SceneId;
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                using (var edit = new PrefabUtility.EditPrefabContentsScope(AssetDatabase.GetAssetPath(asset)))
+                    new GameObject("Roof").transform.SetParent(edit.prefabContentsRoot.transform);
+                var (named, titled) = (new HashSet<int>(), new HashSet<int>());
+                void Look()
+                {
+                    for (var index = 0; index < Count; index++)
+                    {
+                        if (teammate.Rows.TryGetValue(roots[index], out var row) && row.name == "Theirs " + index) named.Add(index);
+                        if (HasTitle(teammate, middles[index], "theirs " + index)) titled.Add(index);
+                    }
+                }
+                // Last ones first, so that they meet those that are made anew.
+                for (var index = Count - 1; index >= 0; index--)
+                {
+                    if (teammate.Rows.ContainsKey(roots[index])) teammate.Rename(roots[index], "Theirs " + index);
+                    if (teammate.Rows.ContainsKey(middles[index])) teammate.SetText(middles[index], typeof(TeamForgeComponentEditProbe), "title", "theirs " + index);
+                    for (var end = EditorApplication.timeSinceStartup + 0.05; EditorApplication.timeSinceStartup < end;)
+                    {
+                        yield return null;
+                        Look();
+                    }
+                }
+                for (var end = EditorApplication.timeSinceStartup + 60.0;
+                    teammate.Rows.Values.Count(row => row.name == "Roof") != Count && EditorApplication.timeSinceStartup < end;)
+                {
+                    yield return null;
+                    Look();
+                }
+                yield return live.UntilSameAsServer(towers[0].scene);
+                Debug.Log($"~ accepted in time: {named.Count} names, {titled.Count} titles; refused {teammate.Refusals.Count}");
+                Assert.That(named.Count + titled.Count, Is.GreaterThan(4));
+                foreach (var index in named) Assert.That(towers[index].name, Is.EqualTo("Theirs " + index));
+                foreach (var index in titled)
+                    Assert.That(towers[index].transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>().title, Is.EqualTo("theirs " + index));
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
         // As many trees or enemies as a level has, and something new in their Prefab.
         [UnityTest]
-        public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
+        [Category("Trial")] public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
         {
             const int Count = 60;
             GameObject asset = null;

@@ -95,6 +95,38 @@ internal static class PreviewTests
             "The replacement invite must not inherit the previous invite's verification message.");
     }
 
+    public static void InvalidSavedDestination(Action pump)
+    {
+        using var fixture = new Fixture(pump);
+        var validRoot = fixture.Destination.Text;
+        // A previously saved Projects root may overlap a moved Launcher.
+        // Use the running test app's directory; the validation must never write there.
+        fixture.Destination.Text = AppContext.BaseDirectory;
+        void CheckRefusal()
+        {
+            Require(fixture.PendingCount == 0, "Invalid local destination must not call the bridge.");
+            Require(fixture.FailureVisible && !fixture.Visible, "Do not present a verified invite.");
+            Require(((TextBlock)fixture.Window.FindName("FailureCodeText")).Text == "Code: destination_invalid",
+                "Local Projects-folder validation must not be blamed on an invite or activation.");
+            var choose = (Button)fixture.Window.FindName("ChooseShorterLocationButton");
+            Require(choose.Visibility == Visibility.Visible && Equals(choose.Content, "Choose a Projects folder"),
+                "Offer a different Projects folder.");
+            Require(((Button)fixture.Window.FindName("RetryButton")).Visibility == Visibility.Collapsed,
+                "Do not encourage a retry into the same invalid folder.");
+        }
+        fixture.Wait(fixture.Preview());
+        CheckRefusal();
+        fixture.Wait((Task)Invoke(fixture.Window, "ReceiveAsync")!);
+        CheckRefusal();
+
+        fixture.Destination.Text = validRoot;
+        var preview = fixture.Preview();
+        Require(fixture.PendingCount == 1, "A corrected folder can reach the normal inspection.");
+        fixture.ReleaseA();
+        fixture.Wait(preview);
+        Require(fixture.Visible && !fixture.FailureVisible, "Corrected destination should verify normally.");
+    }
+
     public static void CurrentValidation(Action pump)
     {
         using var fixture = new Fixture(pump, "existing");

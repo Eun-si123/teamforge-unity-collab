@@ -135,7 +135,13 @@ namespace EunSung.TeamForge
             var items = TeamForgeDifferences.Items;
             var count = items.Count < TeamForgeDifferences.MaximumItems ? items.Count.ToString() : items.Count + "+";
             _differences?.Show(items, T($"Not the same for your teammates ({count})", $"팀원과 다를 수 있는 것 ({count}개)"),
-                item => Line(TeamForgeDifferences.Describe(item, UseKorean())));
+                item =>
+                {
+                    var line = Line(TeamForgeDifferences.Describe(item, UseKorean()));
+                    // Each takes more than one line of text.
+                    line.style.marginBottom = 6;
+                    return line;
+                });
         }
 
         private static Label Line(string text) => new Label(text) { enableRichText = false, style = { whiteSpace = WhiteSpace.Normal } };

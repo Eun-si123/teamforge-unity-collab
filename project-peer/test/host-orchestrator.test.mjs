@@ -1417,6 +1417,30 @@ test("Host planning reports a path collision privately and invalidates the earli
   }
 });
 
+test("Host refuses a TeamForge that would not go along to Guests, and names what they do not get", { timeout: 60_000 }, async t => {
+  const root = await temporaryRoot("teamforge-travels-host-");
+  t.after(() => cleanup(root));
+  const f = await hostFixture(root);
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const plan = () => runner.planHost({ launchSettingsPath: f.launchPath });
+    const packages = path.join(f.projectRoot, "Packages", "manifest.json");
+    const before = await readFile(packages, "utf8");
+    await writeFile(packages, `${JSON.stringify({ dependencies: { ...JSON.parse(before).dependencies,
+      "com.eunsung.teamforge": "https://example.invalid/teamforge.git" } })}\n`);
+    assert.equal((await plan()).failure.rawCode, "teamforge_package_not_transferable");
+    await writeFile(packages, before);
+    const plain = await plan();
+    assert.equal(plain.state, "awaiting_publish_confirmation", JSON.stringify(plain.failure));
+    assert.equal(Object.hasOwn(plain.review, "omitted"), false);
+    await mkdir(path.join(f.projectRoot, "Assets", "Secrets"));
+    await writeFile(path.join(f.projectRoot, "Assets", "Secrets.meta"), "guid\n");
+    const less = await plan();
+    assert.equal(less.review.omitted, 1);
+    assert.deepEqual(less.review.omittedPreview, ["Assets/Secrets"]);
+  } finally { await runner.stop(); }
+});
+
 test("Host warns before approval only when this saved revision needs compact-capable Guests", { timeout: 60_000 }, async t => {
   const root = await temporaryRoot("teamforge-compact-host-");
   t.after(() => cleanup(root));

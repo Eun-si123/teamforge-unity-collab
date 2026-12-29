@@ -86,7 +86,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(1025, 0, 1, 1)] // Protected list remains in the retained prefix.
         [TestCase(1024, 2, 1, 1)] // Exact boundary: the tail is shareable.
         [TestCase(1025, 2, 3, 3)] // A no-op must not be refused.
-        [Category("Trial")] public void RemoteShrinkRespectsLocalOnlyListsInRemovedItems(int length, int locatedAt, int keep, int expected)
+        public void RemoteShrinkRespectsLocalOnlyListsInRemovedItems(int length, int locatedAt, int keep, int expected)
         {
             var owner = new GameObject("List owner");
             try
@@ -111,7 +111,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void AValueOnlyHereIsKnownUntilItIsNoLongerSo()
+        public void AValueOnlyHereIsKnownUntilItIsNoLongerSo()
         {
             var (owner, other) = (new GameObject("Owner"), new GameObject("Not shared"));
             try
@@ -144,7 +144,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(1024, false)]
         [TestCase(1025, true)]
-        [Category("Trial")] public void SharedInspectorEditKeepsLocalOnlyNestedListAndStillAppliesSibling(int count, bool local)
+        public void SharedInspectorEditKeepsLocalOnlyNestedListAndStillAppliesSibling(int count, bool local)
         {
             var owner = new GameObject("List owner");
             try
@@ -291,7 +291,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(1024, "clear")]
         [TestCase(1025, "alias")]
         [TestCase(1024, "alias")]
-        [Category("Trial")] public void RemoteManagedReplacementDoesNotDropAnOversizedLocalList(int size, string action)
+        public void RemoteManagedReplacementDoesNotDropAnOversizedLocalList(int size, string action)
         {
             var owner = new GameObject("Managed owner");
             try
@@ -321,7 +321,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(1024, true)]
         [TestCase(1025, false)]
-        [Category("Trial")] public void RemoteAliasUsesOnlyAShareableSource(int count, bool shareable)
+        public void RemoteAliasUsesOnlyAShareableSource(int count, bool shareable)
         {
             var owner = new GameObject("Alias owner");
             try

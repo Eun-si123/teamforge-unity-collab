@@ -1104,6 +1104,9 @@ const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delet
 
 const changesLength = edits => Array.isArray(edits) &&
   edits.some(edit => !edit.whole && edit.values.some(value => value.path.endsWith(".Array.size")));
+// Adding or removing a Component says anew what all of its type have.
+const replacesValues = (edits, current) => Array.isArray(edits) &&
+  edits.some(edit => edit.whole && current?.some(known => known.type === edit.type));
 
 // The Session revision also advances for every confirmed Transform, so while
 // someone drags an object an Editor is always a few revisions behind. An edit
@@ -1120,12 +1123,23 @@ function hasSeenWhatItEdits(session, message, key, ownRevisions) {
   // Each value it carries stands for itself, and the last writer has it. The elements of a
   // list that someone made longer or shorter stand for that list as it was.
   if (componentValueOfKind(message.kind)?.combine)
-    return seen < session.revision && !(target?.hierarchyRevision > seen && changesLength(message.componentEdits));
+    return seen < session.revision && !(target?.hierarchyRevision > seen &&
+      (changesLength(message.componentEdits) || replacesValues(message.componentEdits, target.componentEdits)));
   if (seen > session.revision) return false;
   // Moving one of several out of a list gives those behind it another place. What a teammate did to that
   // list before was news to the first of them already, and its name is not what a move changes.
   if (target?.hierarchyRevision > seen && !(message.kind === "reparent_object" && ownRevisions?.has(target.hierarchyRevision))) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
+  // An instance whose Prefab changed is deleted and made again, as its Editor has it. A value that a
+  // teammate changed in it just before has to be there first.
+  if (message.kind === "delete_object" && target) {
+    const objects = session.hierarchyObjects;
+    const sceneId = message.sceneId.trim();
+    for (const id of descendantsIncluding(objects, sceneId, message.objectId.trim())) {
+      const revision = objects.get(objectKey(sceneId, id))?.hierarchyRevision;
+      if (revision > seen && !ownRevisions?.has(revision)) return false;
+    }
+  }
   if (!hasSeenChildrenItEdits(session, message, seen, target, ownRevisions)) return false;
   return message.kind !== "reparent_object" || (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
 }

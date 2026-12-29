@@ -451,6 +451,7 @@ namespace EunSung.TeamForge
             if (_comparesAllObjects || EditedObjects.Count != 0 || (_owesFullComparison && EditorApplication.timeSinceStartup >= _nextFullComparisonAt))
             {
                 if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
+                if (!double.IsInfinity(PrefabLinks.LeftToTeammateSince)) PrefabLinks.EditedSince.UnionWith(EditedObjects);
                 _comparesAllObjects = false;
                 EditedObjects.Clear();
             }
@@ -465,7 +466,12 @@ namespace EunSung.TeamForge
             // Their answers give rows a newer revision, which an edit sent
             // before them would not have seen. An asset made just now has to
             // be there before what uses it.
-            if (ComponentEdits.InFlight.Count != 0 || TeamForgeNewAssets.HasUnsent || LeavesPrefabToTeammate()) return;
+            if (ComponentEdits.InFlight.Count != 0 || TeamForgeNewAssets.HasUnsent) return;
+            if (LeavesPrefabToTeammate())
+            {
+                if (!SendEditOfInstance()) TickComponentEdits();
+                return;
+            }
 
             if (_newSceneSaved)
             {
@@ -527,6 +533,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            TakeEditsOfOutgoing();
             if (!goesOn && !LastLook.Take()) return;
             var (currentByScene, currentObjects) = (LastLook.ByScene, LastLook.Objects);
 
@@ -1239,6 +1246,7 @@ namespace EunSung.TeamForge
             LocalObjectByKey.Clear();
             UnsafePrefabKeys.Clear();
             PrefabLinks.Retired.Clear();
+            PrefabLinks.Outgoing.Clear();
             foreach (var state in states)
             {
                 if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))

@@ -161,6 +161,7 @@ namespace EunSung.TeamForge
             settings.AuthenticationToken = string.Empty;
             TeamForgeConnectionSettings.ClearGuestTransientAuthenticationToken();
 
+            TeamForgeSceneEdits.OpenedByLauncher = true;
             var verifiedReconnect = TeamForgeVerifiedGuestReconnect.Matches(handoff);
             string applyError, failureCode = string.Empty;
             var applied = verifiedReconnect

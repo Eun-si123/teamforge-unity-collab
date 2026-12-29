@@ -25,7 +25,7 @@ namespace EunSung.TeamForge
             {
                 var scene = SceneManager.GetSceneAt(index);
                 if (!TryGetSceneId(scene, out var sceneId)) continue;
-                if (scene.isDirty) edited.Add(sceneId);
+                if (TeamForgeSceneEdits.CanBeIn(scene)) edited.Add(sceneId);
                 if (!LastShared.SceneIds.Contains(sceneId)) TakeBackRetired(scene, sceneId, states, tombstones);
             }
             // A server tombstone is authoritative even if this Editor was offline long enough to

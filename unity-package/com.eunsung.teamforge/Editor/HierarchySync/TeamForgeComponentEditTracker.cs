@@ -23,6 +23,9 @@ namespace EunSung.TeamForge
             // False when nothing said which of the values changed here.
             internal bool HadBaseline;
             internal HashSet<string> Renamed;
+            // Of one sent whole: what it was compared with, and whether anything had changed in it.
+            internal Dictionary<string, TeamForgePropertyValue> Earlier;
+            internal bool WasChanged;
         }
 
         private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue>> _baselines =
@@ -162,6 +165,7 @@ namespace EunSung.TeamForge
         {
             local = null;
             tooLarge = false;
+            var wasChanged = IsChanged(component);
             ForgetChange(component);
             _renamed.Remove(component, out var renamed);
             var current = Read(component, shared: shared);
@@ -181,7 +185,8 @@ namespace EunSung.TeamForge
                     if (current.TryGetValue(value.path, out var shown)) baseline[value.path] = shown;
             if (known) TeamForgeManagedReferences.ForgetReplaced(baseline, current);
             var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
-            var edit = new Edit { Component = component, HadBaseline = known, Renamed = renamed, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal) };
+            var edit = new Edit { Component = component, HadBaseline = known, Renamed = renamed, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal), WasChanged = wasChanged };
+            if (whole) _baselines.TryGetValue(component, out edit.Earlier);
             var values = new List<TeamForgeComponentValueDto>();
             var defaults = whole ? TeamForgeComponentDefaults.Of(component.GetType()) : null;
             foreach (var pair in candidates)
@@ -191,6 +196,13 @@ namespace EunSung.TeamForge
                 if (wasKnown && before.Equals(pair.Value)) continue;
                 if (pair.Value.IsLocal)
                 {
+                    // For teammates, who have as many as there are now, it would be another of several alike.
+                    if (pair.Value.Text == TeamForgeComponentProperties.Missing && renamed?.Contains(pair.Key) == true)
+                    {
+                        edit.Before[pair.Key] = null;
+                        values.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = TeamForgeComponentEdits.Reference, value = string.Empty });
+                        continue;
+                    }
                     // Not when what it referred to was deleted, which everyone has.
                     if ((known || whole) && !(wasKnown && before.Kind == TeamForgeComponentEdits.Reference && pair.Value.Text == TeamForgeComponentProperties.Missing))
                     {
@@ -229,6 +241,14 @@ namespace EunSung.TeamForge
         {
             edit.Component = Living(edit.Component);
             if (edit.Component == null || !_baselines.TryGetValue(edit.Component, out var baseline)) return;
+            if (edit.Values.whole)
+            {
+                // What a teammate changed in it meanwhile can be told from what changed here.
+                if (edit.Earlier != null) _baselines[edit.Component] = edit.Earlier;
+                else _baselines.Remove(edit.Component);
+                if (edit.Earlier != null || edit.WasChanged) NoteChanged(edit.Component);
+                return;
+            }
             if (edit.Renamed != null) NoteRenamed(edit.Component, edit.Renamed);
             if (!edit.HadBaseline)
             {
@@ -359,6 +379,13 @@ namespace EunSung.TeamForge
                 {
                     if (baseline != null) baseline[value.path] = wanted;
                     continue;
+                }
+                // That what it referred to is gone is nobody's choice, so a teammate says what it refers to
+                // now. Nothing is what it shows already, and Undo can bring back what it was.
+                if (exists && now.IsLocal && now.Text == TeamForgeComponentProperties.Missing)
+                {
+                    if (baseline != null) baseline[value.path] = now;
+                    if (value.value.Length == 0) continue;
                 }
                 // Also an element that someone here added to a list.
                 if (exists && baseline != null && (!baseline.TryGetValue(value.path, out known) || !known.Equals(now)))

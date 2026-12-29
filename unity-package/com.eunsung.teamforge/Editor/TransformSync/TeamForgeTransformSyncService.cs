@@ -1538,7 +1538,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < SceneManager.sceneCount; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
-                if (scene.IsValid() && scene.isLoaded && scene.isDirty)
+                if (scene.IsValid() && scene.isLoaded && TeamForgeSceneEdits.CanBeIn(scene))
                 {
                     dirtyScenes.Add(scene);
                 }
@@ -1564,6 +1564,7 @@ namespace EunSung.TeamForge
             }
 
             var dirtyScenes = new HashSet<Scene>(InitialSnapshotLocalDirtyScenes);
+            dirtyScenes.RemoveWhere(scene => scene.IsValid() && scene.isDirty && !TeamForgeSceneEdits.CanBeIn(scene));
             ResetInitialTransformSnapshotDirtyTracking();
             return dirtyScenes;
         }
