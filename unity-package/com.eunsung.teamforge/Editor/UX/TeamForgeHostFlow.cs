@@ -182,6 +182,9 @@ namespace EunSung.TeamForge
         private static int _consecutiveHealthFailures;
         private static double _healthFailingSince;
         private static string _detailBeforeHealthFailed;
+        private const double AddressCheckIntervalSeconds = 30.0;
+        private static double _nextAddressCheckAt;
+        private static string _detailBeforeAddressWent;
         private static double _nextHealthCheckAt;
         private static string _collaborationInvite = string.Empty;
         internal const string NothingHosted = "Ready to preflight.";
@@ -593,6 +596,7 @@ namespace EunSung.TeamForge
                 _healthIdentity = "protocol_v1_coordinator_and_direct_seed_ready";
                 _consecutiveHealthFailures = 0;
                 _detailBeforeHealthFailed = null;
+                _detailBeforeAddressWent = null;
                 _nextHealthCheckAt = EditorApplication.timeSinceStartup + HostHealthIntervalSeconds;
                 _runningLanServerAddress = exportedSettings.serverAddress?.Trim() ?? string.Empty;
                 _runningLanListenHost = exportedSettings.coordinatorListenHost?.Trim() ?? string.Empty;
@@ -1294,6 +1298,7 @@ namespace EunSung.TeamForge
                     if (_detailBeforeHealthFailed != null) SetState(TeamForgeHostFlowState.Ready, _detailBeforeHealthFailed);
                     _detailBeforeHealthFailed = null;
                     _healthIdentity = "protocol_v1_coordinator_and_direct_seed_ready";
+                    await NoteFormerAddressAsync();
                     return;
                 }
 
@@ -1325,6 +1330,28 @@ namespace EunSung.TeamForge
             {
                 _healthCheckRunning = false;
             }
+        }
+
+        // A PC that slept or changed its network can have another address. This Editor does not notice,
+        // and Guests only see that nobody answers.
+        private static async Task NoteFormerAddressAsync()
+        {
+            if (EditorApplication.timeSinceStartup < _nextAddressCheckAt) return;
+            _nextAddressCheckAt = EditorApplication.timeSinceStartup + AddressCheckIntervalSeconds;
+            var settings = TeamForgeConnectionService.Settings;
+            if (!TeamForgeUriBuilder.TryValidateBaseAddress(settings.ServerAddress, out var current, out _) || current.Host == settings.KeptHostAddress) return;
+            var host = current.Host;
+            // Windows takes a while to list its adapters.
+            var isGone = await Task.Run(() => TeamForgeHostEndpointPolicy.TryDiscoverLanAddressChoices(out var choices, out _) &&
+                TeamForgeHostEndpointPolicy.IsNoLongerOfThisPc(host, choices));
+            if (State != TeamForgeHostFlowState.Ready || isGone == (_detailBeforeAddressWent != null)) return;
+            var before = _detailBeforeAddressWent;
+            _detailBeforeAddressWent = isGone ? Detail : null;
+            SetState(TeamForgeHostFlowState.Ready, !isGone ? before : TeamForgeEditorLanguage.UseKorean()
+                ? $"이 PC의 주소가 바뀌어 팀원이 접속할 수 없습니다. 팀원은 {host}(으)로 접속하는데, 이 PC에는 이제 그 주소가 없습니다. " +
+                  "원래 네트워크로 돌아가거나, 협업을 멈췄다가 다시 시작해서 새 초대를 보내세요."
+                : $"This PC has another address now, so teammates cannot reach it: they connect to {host}. " +
+                  "Go back to the former network, or stop the collaboration, start it again and send the new invitation.");
         }
 
         private static bool IsHealthLost(double seconds)
