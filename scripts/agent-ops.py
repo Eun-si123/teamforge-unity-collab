@@ -151,15 +151,16 @@ def pr_areas(repo, prs, cfg, *, detail_area=None):
         path = f'repos/{repo}/pulls/{pr["number"]}'
         label = f'PR #{pr["number"]} file'
         entries = paginated_list(path + '/files', label, 'filename', limit=PR_FILE_LIMIT)
-        if len(entries) == PR_FILE_LIMIT:
-            # GitHub stops at 3,000 even when the PR is larger. The open-PR
-            # list lacks changed_files; compare the exact observed revision.
+        if len(entries) > API_PAGE_SIZE:
+            # Pages can span different revisions; the open-PR list lacks
+            # changed_files. Also, GitHub stops at 3,000 even for larger PRs.
+            # Reconcile the count and observed revisions after multi-page reads.
             detail = api(path)
             if (not isinstance(detail, dict) or detail.get('changed_files') != len(entries)
                     or any(not (pr.get(side) or {}).get('sha')
                            or (pr.get(side) or {}).get('sha') != (detail.get(side) or {}).get('sha')
                            for side in ('head', 'base'))):
-                raise RuntimeError(f'{label} list at API limit is not proven complete for the observed revision; fail closed')
+                raise RuntimeError(f'{label} multipage list is not proven complete for the observed revision; fail closed')
         files = []
         for entry in entries:
             files.append(entry['filename'])

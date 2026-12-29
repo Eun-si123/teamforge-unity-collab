@@ -223,13 +223,24 @@ class AgentOpsTests(unittest.TestCase):
         self.assertEqual(api.call_count, 4)
 
     def test_pr_file_list_paginates_beyond_old_cap(self):
-        pr = {'number': 42, 'head': {'ref': 'agent/other/task'}}
+        pr = {'number': 42, 'head': {'ref': 'agent/other/task', 'sha': 'a' * 40},
+              'base': {'sha': 'b' * 40}}
         rows = [{'filename': f'outside/{i}.py'} for i in range(300)]
         rows.append({'filename': 'src/main.py'})
         with patch.object(ops, 'api', side_effect=[rows[:100], rows[100:200],
-                                                  rows[200:300], rows[300:]]):
+                                                  rows[200:300], rows[300:],
+                                                  dict(pr, changed_files=301)]):
             self.assertEqual(ops.pr_areas('example/repo', [pr], ops.config())['main-code'],
                              [{'number': 42, 'branch': 'agent/other/task'}])
+
+    def test_multipage_files_reject_mixed_revision_with_equal_count(self):
+        pr = {'number': 42, 'head': {'ref': 'agent/other/task', 'sha': 'a' * 40},
+              'base': {'sha': 'b' * 40}}
+        rows = [{'filename': f'outside/{i}.py'} for i in range(101)]
+        detail = dict(pr, changed_files=101, head={'sha': 'c' * 40})
+        with patch.object(ops, 'api', side_effect=[rows[:100], rows[100:], detail]):
+            with self.assertRaisesRegex(RuntimeError, 'not proven complete'):
+                ops.pr_areas('example/repo', [pr], ops.config())
 
     def test_exact_full_page_and_incomplete_or_repeated_pages(self):
         rows = [{'number': i} for i in range(1, 301)]
