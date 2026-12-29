@@ -671,6 +671,7 @@ namespace EunSung.TeamForge
                 return false;
             }
             var path = AssetDatabase.GUIDToAssetPath(guid);
+            TeamForgeSharedFolders.ShareFor(path);
             var file = FileOf(guid, path, version);
             var message = Message("asset_media", new AssetMediaMessage { userId = userId, asset = guid, path = path, sha256 = file.sha256, size = file.size,
                 meta = file.meta, changedFrom = Shared.TryGetValue(guid, out var shared) ? shared.Hash : string.Empty });

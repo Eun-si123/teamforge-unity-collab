@@ -97,7 +97,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => PlaceOf(imageGuid) == takenPath.Insert(takenPath.LastIndexOf('.'), " 1"), "the image beside the other");
                 Assert.That(PlaceOf(takenGuid), Is.EqualTo(takenPath));
                 Assert.That(File.ReadAllBytes(takenPath), Is.EqualTo(Image(8, 21)));
-                Assert.That(AssetDatabase.IsValidFolder(newFolder), Is.False, "Nothing is left in it.");
+                Assert.That(AssetDatabase.IsValidFolder(newFolder), Is.True, "The teammate has it still, although it is empty.");
 
                 // Both go on while the connection is gone.
                 yield return live.Drop();
@@ -187,7 +187,8 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => PlaceOf(homeId) == newHome && GameObject.Find("Sand") != null, "the Scene at its new place");
                 yield return live.UntilSameAsServer(GameObject.Find("Sand").scene);
                 Assert.That(teammate.Refusals, Is.Empty);
-                Assert.That(AssetDatabase.IsValidFolder(stages), Is.False, "Nothing is left in it.");
+                Assert.That(AssetDatabase.IsValidFolder(stages), Is.True, "The teammate has it still, although it is empty.");
+                AssetDatabase.DeleteAsset(stages);
                 Assert.That(AssetDatabase.MoveAsset(newHome, homePath), Is.Empty);
                 AssetDatabase.DeleteAsset(live.Folder + "/Cavern.unity");
             }

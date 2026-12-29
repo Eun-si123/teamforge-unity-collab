@@ -637,6 +637,8 @@ namespace EunSung.TeamForge.Tests
             internal readonly Dictionary<string, TeamForgeHierarchyObjectRecord> Rows = new Dictionary<string, TeamForgeHierarchyObjectRecord>();
             // By asset and then property, as the Coordinator put them in order.
             internal readonly Dictionary<string, Dictionary<string, string>> Assets = new Dictionary<string, Dictionary<string, string>>();
+            // Where each is, by GUID.
+            internal readonly Dictionary<string, string> Folders = new Dictionary<string, string>();
             internal readonly List<TeamForgeAssetFileDto> Files = new List<TeamForgeAssetFileDto>();
             // By GUID, and the contents by SHA-256 once all of them came.
             internal readonly Dictionary<string, TeamForgeAssetMediaDto> Media = new Dictionary<string, TeamForgeAssetMediaDto>();
@@ -827,6 +829,20 @@ namespace EunSung.TeamForge.Tests
                     type = "asset_edit", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
                     asset = asset, assetType = TeamForgeComponentProperties.TypeNameOf(type),
                     values = Array.ConvertAll(values, value => new TeamForgeComponentValueDto { path = value.Path, kind = value.Kind, value = value.Value }),
+                };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
+            // Made, or somewhere else now. One without a path was deleted.
+            internal void PlaceFolders(params (string Guid, string Path)[] folders)
+            {
+                var message = new AssetEditMessage
+                {
+                    type = "asset_edit", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
+                    asset = TeamForgeSharedFolders.Reference, assetType = TeamForgeSharedFolders.Type,
+                    values = Array.ConvertAll(folders, folder => new TeamForgeComponentValueDto { path = TeamForgeSharedFolders.Prefix + folder.Guid,
+                        kind = folder.Path == null ? TeamForgeAssetEdits.Gone : TeamForgeComponentEdits.Text, value = folder.Path ?? string.Empty }),
                 };
                 _unanswered[message.requestId] = () => { };
                 _ = SendText(JsonUtility.ToJson(message));
@@ -1083,6 +1099,14 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "asset_edit_applied":
                         var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
+                        if (edited.asset == TeamForgeSharedFolders.Reference)
+                        {
+                            foreach (var folder in edited.values)
+                                if (folder.kind == TeamForgeAssetEdits.Gone) Folders.Remove(folder.path.Substring(TeamForgeSharedFolders.Prefix.Length));
+                                else Folders[folder.path.Substring(TeamForgeSharedFolders.Prefix.Length)] = folder.value;
+                            _unanswered.Remove(edited.requestId);
+                            break;
+                        }
                         if (!Assets.TryGetValue(edited.asset, out var held)) Assets[edited.asset] = held = new Dictionary<string, string>();
                         foreach (var type in edited.values)
                             foreach (var old in new List<string>(held.Keys))

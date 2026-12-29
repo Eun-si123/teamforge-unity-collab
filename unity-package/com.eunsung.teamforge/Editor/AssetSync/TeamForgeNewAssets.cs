@@ -157,6 +157,7 @@ namespace EunSung.TeamForge
             Unanswered.Clear();
             Shared.Clear();
             Renamed.Clear();
+            TeamForgeSharedFolders.Clear();
             TeamForgeAssetMoves.Clear();
             TeamForgeSharedDeletes.Clear();
             TeamForgeSharedPackages.Clear();
@@ -176,6 +177,7 @@ namespace EunSung.TeamForge
             NoteUnanswered();
             SentByRequest.Clear();
             ToMake.Clear();
+            TeamForgeSharedFolders.Lost();
             TeamForgeAssetMoves.Lost();
             TeamForgeSharedDeletes.Lost();
             TeamForgeSharedPackages.Lost();
@@ -506,6 +508,7 @@ namespace EunSung.TeamForge
 
         private static void Note(HashSet<string> imported, string[] deleted)
         {
+            TeamForgeSharedFolders.Note(imported, deleted);
             var made = new List<string>();
             var written = new List<string>();
             var back = new List<string>();
@@ -856,6 +859,7 @@ namespace EunSung.TeamForge
         internal static void Update()
         {
             if (EditorApplication.isUpdating) return;
+            TeamForgeSharedFolders.Update();
             // First, so that a file whose name Unity changed goes to its new place.
             TeamForgeAssetMoves.Update();
             TeamForgeSharedDeletes.Update();
@@ -879,6 +883,7 @@ namespace EunSung.TeamForge
             // Deleted again before it was sent.
             if (!IsHere(guid)) return;
             var path = AssetDatabase.GUIDToAssetPath(guid);
+            TeamForgeSharedFolders.ShareFor(path);
             if (Scenes.TryGetValue(guid, out var scene))
             {
                 var made = Message(SceneReference(guid), path, Pack(scene));
@@ -1236,7 +1241,7 @@ namespace EunSung.TeamForge
             var end = folder.LastIndexOf('/');
             if (end < 0) return;
             EnsureFolder(folder.Substring(0, end));
-            AssetDatabase.CreateFolder(folder.Substring(0, end), folder.Substring(end + 1));
+            if (!TeamForgeSharedFolders.TryMake(folder)) AssetDatabase.CreateFolder(folder.Substring(0, end), folder.Substring(end + 1));
         }
 
         internal static string Pack(string text)
