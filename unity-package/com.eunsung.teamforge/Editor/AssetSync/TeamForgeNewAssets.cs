@@ -985,7 +985,8 @@ namespace EunSung.TeamForge
                 {
                     SentByRequest.Remove(applied.requestId);
                     Unanswered.Remove(sent.Guid);
-                    if (Back.Remove(sent.Guid) && !IsWhole(applied.path)) TeamForgeAssetEditService.ShareAll(sent.Guid);
+                    if (Back.Remove(sent.Guid) && !IsWhole(applied.path)) TeamForgeAssetEditService.ShareAll(sent.Guid,
+                        Unpack(applied.data) is { } theirs && HashOf(theirs.Replace("\r\n", "\n")) != sent.Text ? applied.asset : null);
                     ForgetDeferred(sent.Guid);
                     TeamForgeDifferences.Remove(sent.Guid);
                     Offered[sent.Guid] = applied.asset;
