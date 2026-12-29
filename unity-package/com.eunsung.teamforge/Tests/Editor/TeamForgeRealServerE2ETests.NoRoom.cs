@@ -49,7 +49,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabTooLargeForOneMessageDoesNotStopOtherEdits()
+        public IEnumerator RealServer_APrefabTooLargeForOneMessageDoesNotStopOtherEdits()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -79,7 +79,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ManyObjectsDeletedAtOnceGoTogether()
+        public IEnumerator RealServer_ManyObjectsDeletedAtOnceGoTogether()
         {
             const int Count = 300;
             using (var live = new SavedSceneSession(() => { for (var index = 0; index < Count + 1; index++) new GameObject("Rock " + index); }))
@@ -102,7 +102,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnUndoneDeletionOfManyOutlivesADroppedConnection()
+        public IEnumerator RealServer_AnUndoneDeletionOfManyOutlivesADroppedConnection()
         {
             const int Count = 40;
             using (var live = new SavedSceneSession(() => { for (var index = 0; index < Count; index++) new GameObject("Rock " + index); }, delayMilliseconds: 60))
@@ -126,7 +126,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneWithUnsavedWorkIsListedAsNotShared()
+        public IEnumerator RealServer_ASceneWithUnsavedWorkIsListedAsNotShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock")))
             {

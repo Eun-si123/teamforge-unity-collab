@@ -386,7 +386,7 @@ namespace EunSung.TeamForge.Tests
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
         // Unity can give it the identity of the one that is still there for teammates.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne()
+        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -423,7 +423,7 @@ namespace EunSung.TeamForge.Tests
 
         // It had the name and place of the one before it, and that one's rotation for teammates.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
+        public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Lamp"), delayMilliseconds: 60))
             {
@@ -457,7 +457,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
+        public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -701,7 +701,7 @@ namespace EunSung.TeamForge.Tests
                         ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
                     }.ToRecord()).ToArray(),
                 };
-                _unanswered[message.requestId] = () => { };
+                _unanswered[message.requestId] = () => { foreach (var row in message.objects) Rows[row.objectId] = row; };
                 Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(message, out var json), Is.True);
                 _ = SendText(json);
             }
@@ -971,7 +971,7 @@ namespace EunSung.TeamForge.Tests
                         HasSnapshot = true;
                         break;
                     case "hierarchy_seed_accepted":
-                        _unanswered.Remove(envelope.requestId);
+                        if (_unanswered.Remove(envelope.requestId, out var accepted)) accepted();
                         break;
                     case "transform_applied":
                         var moved = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);

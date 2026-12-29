@@ -16,7 +16,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_AssetsChangedWithoutAConnectionAreSharedAlsoAfterUnityWasClosed([Values] bool isClosed)
+        [Category("Trial")] public IEnumerator RealServer_AssetsChangedWithoutAConnectionAreSharedAlsoAfterUnityWasClosed([Values] bool isClosed)
         {
             Material paint = null, floor = null;
             TeamForgeAssetEditProbe tuning = null;
@@ -125,7 +125,7 @@ namespace EunSung.TeamForge.Tests
 
         // It was on its way when the connection was lost, and what the Session still has does not undo it.
         [UnityTest]
-        public IEnumerator RealServer_AMoveAndADeletionThatNeverArrivedAreSentAgain()
+        [Category("Trial")] public IEnumerator RealServer_AMoveAndADeletionThatNeverArrivedAreSentAgain()
         {
             Material paint = null;
             var data = string.Empty;

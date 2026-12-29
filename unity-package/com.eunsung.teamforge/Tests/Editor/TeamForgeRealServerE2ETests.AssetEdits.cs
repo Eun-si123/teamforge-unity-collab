@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
         private const string Text = TeamForgeComponentEdits.Text;
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatAnotherProgramWritesIntoAMaterialIsShared()
+        public IEnumerator RealServer_WhatAnotherProgramWritesIntoAMaterialIsShared()
         {
             Material paint = null;
             using (var live = new SavedSceneSession(() =>
@@ -359,7 +359,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
+        [Category("Trial")] public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
         {
             // By name: a Project can be without Unity's Terrain module.
             var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
@@ -436,7 +436,7 @@ namespace EunSung.TeamForge.Tests
 
 #if TEAMFORGE_TERRAIN
         [UnityTest]
-        public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
+        [Category("Trial")] public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
         {
             string path = null, layer = null;
             byte[] theirs = null;
@@ -499,6 +499,27 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.SaveAssets();
                 yield return Until(() => HasMine() && HeightAt(6, 7) > 0.4f, "the next version");
                 Assert.That(HeightAt(20, 21), Is.GreaterThan(0.2f));
+
+                // What is not sent yet stays when a teammate gives the Terrain another name.
+                Raise(8, 9);
+                var renamed = path.Replace("Dunes", "Hills");
+                teammate.MoveAssets((guid, renamed));
+                yield return Until(() => AssetDatabase.GUIDToAssetPath(guid) == renamed, "the new name");
+                path = renamed;
+                yield return Until(() => HasMine() && !TeamForgeNewAssets.HasUnsent, "what was painted before");
+                Assert.That(HeightAt(8, 9), Is.GreaterThan(0.4f));
+
+                // Undoing a stroke from before a teammate's version came would undo theirs as well.
+                var saved = AssetDatabase.LoadAssetAtPath<TerrainData>(path);
+                Undo.RegisterCompleteObjectUndo(saved, "Paint");
+                Raise(10, 11);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => HasMine() && !TeamForgeNewAssets.HasUnsent, "one more stroke");
+                var latin = System.Text.Encoding.GetEncoding("ISO-8859-1");
+                teammate.MakeMedia(guid, path, latin.GetBytes(latin.GetString(theirs).Replace("Dunes", "Hills")), TeamForgeMediaFiles.ReadMeta(path), TeamForgeMediaFiles.Read(path).Hash);
+                yield return Until(() => HeightAt(10, 11) == 0f && HeightAt(20, 21) > 0.2f, "the teammate's version");
+                Undo.PerformUndo();
+                Assert.That((HeightAt(10, 11), HeightAt(8, 9)), Is.EqualTo((0f, 0f)));
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var place in new[] { path, layer }) AssetDatabase.DeleteAsset(place);
             }
@@ -822,7 +843,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
+        [Category("Trial")] public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
@@ -960,7 +981,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnAssetPackIsSharedWhole()
+        [Category("Trial")] public IEnumerator RealServer_AnAssetPackIsSharedWhole()
         {
             const int materials = 60;
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))

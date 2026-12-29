@@ -11,7 +11,7 @@ namespace EunSung.TeamForge.Tests
     {
         // As ungrouping does: take out what is in it, and then delete it.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatATeammateTookOutOfADeletedGroupStays()
+        public IEnumerator RealServer_WhatATeammateTookOutOfADeletedGroupStays()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -65,7 +65,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatATeammatePutInAGroupThatWasDeletedHereStays()
+        public IEnumerator RealServer_WhatATeammatePutInAGroupThatWasDeletedHereStays()
         {
             using (var live = new SavedSceneSession(() =>
             {

@@ -148,7 +148,7 @@ namespace EunSung.TeamForge.Tests
 
         // Its new place waits for the teammate. Its new name was refused, and took that place with it.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_RenamingWhatWasMovedOutOfADeletedGroupLeavesItThereWhileATeammateHasIt()
+        public IEnumerator RealServer_RenamingWhatWasMovedOutOfADeletedGroupLeavesItThereWhileATeammateHasIt()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -222,7 +222,7 @@ namespace EunSung.TeamForge.Tests
 
         // And a change that is refused after its object was deleted here stopped the whole Hierarchy.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_DeletingWhatWasJustRenamedGoesOnWhenTheNameIsRefused()
+        public IEnumerator RealServer_DeletingWhatWasJustRenamedGoesOnWhenTheNameIsRefused()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -298,7 +298,7 @@ namespace EunSung.TeamForge.Tests
         // Deleted, brought back by Undo and deleted again before that was shared: the file of
         // the Scene still has the first one, and opening it again ended the collaboration.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
+        public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -333,7 +333,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Session deleted it and this Editor has not heard of that yet, so it comes back as another object.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
+        public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
         {
             using (var live = new SavedSceneSession(() =>
             {

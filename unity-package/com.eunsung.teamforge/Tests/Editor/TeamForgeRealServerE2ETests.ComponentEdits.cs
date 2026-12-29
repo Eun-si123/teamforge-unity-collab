@@ -587,7 +587,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
+        public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
         {
             using (var live = new SavedSceneSession(() =>
             {

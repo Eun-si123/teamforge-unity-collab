@@ -35,7 +35,7 @@ namespace EunSung.TeamForge.Tests
 
         // The same object for Unity, with another origin.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
+        public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -410,7 +410,7 @@ namespace EunSung.TeamForge.Tests
         private static GameObject Inside(string instance, string path) => GameObject.Find(instance).transform.Find(path)?.gameObject;
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_PrefabInstancesWithoutSomeOfTheirPartsAreTheSameForEveryone()
+        public IEnumerator RealServer_PrefabInstancesWithoutSomeOfTheirPartsAreTheSameForEveryone()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -473,7 +473,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ObjectsPutInsidePrefabInstancesAreTheSameForEveryone()
+        public IEnumerator RealServer_ObjectsPutInsidePrefabInstancesAreTheSameForEveryone()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -542,7 +542,7 @@ namespace EunSung.TeamForge.Tests
         // What a teammate placed while the connection was gone is built with
         // its parts, and what was put inside an instance here is kept.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_PrefabInstancesSurviveADrop()
+        public IEnumerator RealServer_PrefabInstancesSurviveADrop()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -669,7 +669,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: the part was not shared yet, so what is in it was missed, and sharing stopped.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
+        public IEnumerator RealServer_WhatWasPutInANewPartStaysWhenATeammateDeletesTheInstance()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -866,7 +866,7 @@ namespace EunSung.TeamForge.Tests
 
         // Whoever changed the Prefab makes its instances anew, as their rows say.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
+        public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -910,7 +910,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
+        public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
         {
             const int Count = 24;
             GameObject asset = null;
@@ -970,7 +970,7 @@ namespace EunSung.TeamForge.Tests
 
         // As many trees or enemies as a level has, and something new in their Prefab.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
+        public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
         {
             const int Count = 60;
             GameObject asset = null;

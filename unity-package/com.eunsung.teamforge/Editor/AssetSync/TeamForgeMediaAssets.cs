@@ -411,6 +411,10 @@ namespace EunSung.TeamForge
             return true;
         }
 
+        // What this user painted in a Terrain, for example, is still to be sent, also when it was saved just now.
+        internal static bool IsUnsentData(string guid, string path) => Shared.TryGetValue(guid, out var shared) && TeamForgeMediaFiles.IsData(path) &&
+            TeamForgeMediaFiles.Read(path)?.Hash != shared.Here;
+
         // As a teammate did.
         internal static void NoteMoved(string guid, string path, string stampBefore)
         {
@@ -1040,6 +1044,7 @@ namespace EunSung.TeamForge
             {
                 if (paths.Count != 0)
                 {
+                    foreach (var path in paths) if (TeamForgeMediaFiles.IsData(path)) TeamForgeNewAssets.ForgetUndoOf(path);
                     AssetDatabase.StartAssetEditing();
                     try { foreach (var path in paths) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate); }
                     finally { AssetDatabase.StopAssetEditing(); }
