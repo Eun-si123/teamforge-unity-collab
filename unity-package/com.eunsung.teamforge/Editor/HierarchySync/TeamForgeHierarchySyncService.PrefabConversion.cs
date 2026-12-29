@@ -198,9 +198,10 @@ namespace EunSung.TeamForge
         {
             foreach (var target in new List<GameObject>(PrefabLinks.EditedSince))
             {
-                if (target != null && TryFindSharedRow(target, out var row) && !ParentLockedByOther(row.SceneId, row.ObjectId) &&
-                    TeamForgeColliderSyncService.IsSceneEditReady(row.SceneId))
+                if (target != null && TryFindSharedRow(target, out var row))
                 {
+                    // It goes out as soon as it can.
+                    if (ParentLockedByOther(row.SceneId, row.ObjectId) || !TeamForgeColliderSyncService.IsSceneEditReady(row.SceneId)) continue;
                     // A part can have its new name, and all else that is not its own, from the Prefab.
                     var isPart = PrefabUtility.IsPartOfPrefabInstance(target) && !PrefabUtility.IsOutermostPrefabInstanceRoot(target);
                     var edited = row.Clone();
@@ -213,11 +214,7 @@ namespace EunSung.TeamForge
                     if (isDifferent) edited.CaptureObjectSettings(target);
                     var kind = edited.Name != row.Name ? "rename_object" : edited.ActiveState != row.ActiveState ? "set_active_state"
                         : isDifferent ? "set_object_settings" : null;
-                    if (kind != null)
-                    {
-                        SendOperation(CreateOperation(kind, edited, row));
-                        return true;
-                    }
+                    if (kind != null) return SendOperation(CreateOperation(kind, edited, row));
                 }
                 PrefabLinks.EditedSince.Remove(target);
             }
