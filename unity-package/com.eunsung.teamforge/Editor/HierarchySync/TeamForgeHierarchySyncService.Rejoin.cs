@@ -128,9 +128,7 @@ namespace EunSung.TeamForge
 
         private static void RejoinAfterPause()
         {
-            // An edit that waits for Edit Mode is in no Scene yet, which would read as if this user had undone it.
-            if (!_recoveryBlocked || _rejoinAfterPauseAt == 0 || IsPlayScene || PlayEdits.Count != 0 ||
-                EditorApplication.timeSinceStartup < _rejoinAfterPauseAt) return;
+            if (!_recoveryBlocked || _rejoinAfterPauseAt == 0 || IsPlayScene || EditorApplication.timeSinceStartup < _rejoinAfterPauseAt) return;
             _rejoinAfterPauseAt = 0;
             RejoinsAfterPause.Enqueue(EditorApplication.timeSinceStartup);
             TeamForgeConnectionService.Reconnect("Something did not fit together. The shared Scene is brought up to date.");
@@ -193,14 +191,15 @@ namespace EunSung.TeamForge
 
         private static void NoteLastShared()
         {
-            // Differences that wait for review, or for Edit Mode, are not all
-            // changes someone made here.
-            if ((_recoveryBlocked && _isPauseFinal) || PlayEdits.Count != 0) return;
+            // Differences that wait for review are not all changes someone made here.
+            if (_recoveryBlocked && _isPauseFinal) return;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (ReopenedSceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out _)) continue;
                 LastShared.SceneIds.Add(sceneId);
-                foreach (var state in Authoritative.SceneSnapshot(sceneId)) LastShared.Rows[Key(sceneId, state.ObjectId)] = state;
+                // What waits for Edit Mode is not in the Scene yet, and this user did not undo it.
+                foreach (var state in Authoritative.SceneSnapshot(sceneId))
+                    LastShared.Rows[Key(sceneId, state.ObjectId)] = PlayEdits.TryGetValue(Key(sceneId, state.ObjectId), out var waits) ? waits.Before : state;
             }
             if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
                 LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
