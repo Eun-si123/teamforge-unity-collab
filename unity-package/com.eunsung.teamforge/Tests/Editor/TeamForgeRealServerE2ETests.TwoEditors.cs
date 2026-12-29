@@ -654,6 +654,8 @@ namespace EunSung.TeamForge.Tests
             internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
+            // What can be refused when two work at the same time, and is not sent again.
+            internal readonly List<string> GivenUp = new List<string>();
             internal bool LogsChanges;
             // Files and Media also have what this one made or changed.
             internal bool KeepsOwn;
@@ -1121,8 +1123,8 @@ namespace EunSung.TeamForge.Tests
                         if (!_unanswered.TryGetValue(conflict.requestId, out var again)) break;
                         _unanswered.Remove(conflict.requestId);
                         if (conflict.reason == "stale_revision") again();
-                        else if (conflict.reason != "object_deleted" && conflict.reason != "locked_by_other_user" &&
-                            conflict.reason != "hierarchy_component_structure_changed") Refusals.Add(conflict.reason + ": " + conflict.detail);
+                        else (conflict.reason == "object_deleted" || conflict.reason == "locked_by_other_user" ||
+                            conflict.reason == "hierarchy_component_structure_changed" ? GivenUp : Refusals).Add(conflict.reason + ": " + conflict.detail);
                         break;
                     case "error":
                         var error = TeamForgeProtocol.Deserialize<ProtocolErrorMessage>(json);
