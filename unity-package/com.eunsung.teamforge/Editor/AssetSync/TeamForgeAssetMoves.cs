@@ -287,7 +287,12 @@ namespace EunSung.TeamForge
             }
             var applied = TeamForgeProtocol.Deserialize<AssetMovesAppliedMessage>(json);
             if (applied?.moves == null) return;
-            if (applied.connectionId != connection) foreach (var move in applied.moves) Receive(move, false);
+            if (applied.connectionId != connection)
+            {
+                foreach (var move in applied.moves) Receive(move, false);
+                // More of the same folder can follow.
+                if (applied.moves.Length == MaximumInMessage) _nextTry = EditorApplication.timeSinceStartup + RetrySeconds;
+            }
             else if (applied.requestId == _requestId)
             {
                 foreach (var move in InFlight) Put(move);
@@ -442,18 +447,24 @@ namespace EunSung.TeamForge
         {
             var before = steps.ConvertAll(step =>
             {
-                TeamForgeNewAssets.EnsureFolder(FolderOf(step.To));
                 // A Material's values are shared already and only wait for the user to save the Project.
                 if (!TeamForgeNewAssets.IsWhole(step.From)) AssetDatabase.SaveAssetIfDirty(new GUID(step.Guid));
-                return (Version: TeamForgeNewAssets.VersionToMove(step.Guid, step.From), Stamp: TeamForgeMediaFiles.StampOf(step.From));
+                return (Version: TeamForgeNewAssets.VersionToMove(step.Guid, step.From), Stamp: TeamForgeMediaFiles.StampOf(step.From),
+                    IsUnsent: TeamForgeMediaAssets.IsUnsentData(step.Guid, step.From));
             });
             var errors = new string[steps.Count];
             foreach (var step in steps) Placing.Add(step.Guid);
             var done = new List<string>();
             try
             {
+                MoveFolders(steps);
+                foreach (var step in steps) TeamForgeNewAssets.EnsureFolder(FolderOf(step.To));
                 AssetDatabase.StartAssetEditing();
-                try { for (var index = 0; index < steps.Count; index++) errors[index] = AssetDatabase.MoveAsset(steps[index].From, steps[index].To); }
+                try
+                {
+                    for (var index = 0; index < steps.Count; index++)
+                        if (AssetDatabase.GUIDToAssetPath(steps[index].Guid) != steps[index].To) errors[index] = AssetDatabase.MoveAsset(steps[index].From, steps[index].To);
+                }
                 finally { AssetDatabase.StopAssetEditing(); }
                 for (var index = 0; index < steps.Count; index++)
                 {
@@ -465,7 +476,7 @@ namespace EunSung.TeamForge
                     }
                     var here = AssetDatabase.GUIDToAssetPath(guid);
                     TeamForgeNewAssets.NoteRenamed(guid, here, before[index].Version);
-                    TeamForgeMediaAssets.NoteMoved(guid, here, before[index].Stamp);
+                    if (!before[index].IsUnsent) TeamForgeMediaAssets.NoteMoved(guid, here, before[index].Stamp);
                     if (here != Paths[guid]) Elsewhere[guid] = here;
                     else Elsewhere.Remove(guid);
                     if (!isLast) continue;
@@ -476,6 +487,45 @@ namespace EunSung.TeamForge
             }
             finally { Placing.Clear(); }
             if (done.Count != 0) TeamForgeDiagnostics.Info($"Moved {done.Count} asset(s) as a teammate did: {string.Join(", ", done)}");
+        }
+
+        // One whose files all go to one new place goes there itself, and keeps its GUID: a Sprite Atlas can name folders.
+        private static void MoveFolders(List<(string Guid, string From, string To, bool IsLast)> steps)
+        {
+            var places = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var step in steps) if (step.IsLast) places[step.From] = step.To;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var place in places)
+            {
+                // The one that was moved can be further up.
+                var folders = new Stack<(string From, string To)>();
+                for (var (from, to) = (FolderOf(place.Key), FolderOf(place.Value)); from != "Assets" && to != "Assets" && from != to; (from, to) = (FolderOf(from), FolderOf(to)))
+                {
+                    folders.Push((from, to));
+                    if (Path.GetFileName(from) != Path.GetFileName(to)) break;
+                }
+                while (folders.Count != 0)
+                {
+                    var (from, to) = folders.Pop();
+                    if (!seen.Add(from) || Directory.Exists(to) || !AssetDatabase.IsValidFolder(from) || to.StartsWith(from + "/", StringComparison.Ordinal) ||
+                        !GoesAsAWhole(from, to, places)) continue;
+                    TeamForgeNewAssets.EnsureFolder(FolderOf(to));
+                    // When it cannot, its files still go one by one.
+                    AssetDatabase.MoveAsset(from, to);
+                    break;
+                }
+            }
+        }
+
+        private static bool GoesAsAWhole(string from, string to, Dictionary<string, string> places)
+        {
+            foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+            {
+                var path = file.Replace('\\', '/');
+                if (path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) || Path.GetFileName(path).StartsWith(".", StringComparison.Ordinal)) continue;
+                if (!places.TryGetValue(path, out var target) || target != to + path.Substring(from.Length)) return false;
+            }
+            return true;
         }
 
         // The folder that was moved is gone for the teammate too.

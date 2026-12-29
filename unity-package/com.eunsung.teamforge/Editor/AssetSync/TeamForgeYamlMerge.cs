@@ -40,6 +40,8 @@ namespace EunSung.TeamForge
         private const string Managed = "\n  references:\n    version: ";
         // One that was recorded in a Timeline. It has its curves twice, which have to fit each other.
         private const string AnimationClip = "--- !u!74 ";
+        // Its cells say the places of their tiles in lists that both made longer.
+        private const string Tilemap = "--- !u!1839735485 ";
         private static readonly Regex Script = new Regex(@"^  m_Script: [^\n]*", RegexOptions.CultureInvariant | RegexOptions.Multiline);
         private static readonly Regex Father = new Regex(@"^  m_Father: " + Reference, RegexOptions.CultureInvariant | RegexOptions.Multiline);
         private static readonly Regex Children = new Regex(@"^  m_Children:\n((?:  - [^\n]*\n)*)", RegexOptions.CultureInvariant | RegexOptions.Multiline);
@@ -64,7 +66,7 @@ namespace EunSung.TeamForge
                     {
                         if (part.Header != pair.Value.Header) throw new CannotMergeException();
                         if (hadBefore && old.Body != part.Body && old.Body != pair.Value.Body && part.Body != pair.Value.Body &&
-                            (part.Header.StartsWith(AnimationClip, StringComparison.Ordinal) || part.Body.Contains(Managed) || pair.Value.Body.Contains(Managed))) throw new CannotMergeException();
+                            (part.Header.StartsWith(AnimationClip, StringComparison.Ordinal) || part.Header.StartsWith(Tilemap, StringComparison.Ordinal) || part.Body.Contains(Managed) || pair.Value.Body.Contains(Managed))) throw new CannotMergeException();
                         merged[pair.Key] = new Part { Header = pair.Value.Header, Body = MergeMap(hadBefore ? old.Body : null, part.Body, pair.Value.Body, 0, result) };
                     }
                     else if (!hadBefore) merged[pair.Key] = pair.Value;

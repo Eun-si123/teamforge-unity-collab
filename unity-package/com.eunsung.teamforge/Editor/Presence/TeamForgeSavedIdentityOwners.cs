@@ -85,7 +85,7 @@ namespace EunSung.TeamForge
             {
                 if (owner.Entity == entity) return true;
                 if (IsStillThere(owner) ? IsAnother(Find(owner.Entity), target, id)
-                    : id.targetPrefabId == 0UL && owner.Scene == target.scene && !WasSceneReadAgain(owner.SceneGuid))
+                    : id.targetPrefabId == 0UL && owner.Scene == target.scene)
                 {
                     Borrowed[entity] = objectId;
                     return false;
@@ -141,7 +141,7 @@ namespace EunSung.TeamForge
         // Right after it was saved. `isShared` is whether the Session has an object by that identity.
         internal static void NoteReused(Scene scene, Func<string, bool> isShared)
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode || WasSceneReadAgain(AssetDatabase.AssetPathToGUID(scene.path))) return;
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
             foreach (var (target, id) in IdsIn(scene))
                 if (ById.TryGetValue(id.ToString(), out var owner) && IsAnother(Find(owner.Entity), target, id) && isShared(id.ToString())) Reused.Add(id.ToString());
         }
@@ -182,16 +182,6 @@ namespace EunSung.TeamForge
         {
             var target = Find(owner.Entity);
             return target != null && target.scene.isLoaded && AssetDatabase.AssetPathToGUID(target.scene.path) == owner.SceneGuid;
-        }
-
-        // Reverting a Scene replaces all its objects at once. A deletion leaves
-        // the others.
-        private static bool WasSceneReadAgain(string sceneGuid)
-        {
-            foreach (var owner in ById.Values)
-                if (owner.SceneGuid == sceneGuid && IsStillThere(owner)) return false;
-            ForgetScene(sceneGuid);
-            return true;
         }
 
         private static void ForgetScene(string sceneGuid)

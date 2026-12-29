@@ -75,6 +75,7 @@ namespace EunSung.TeamForge
                 descriptorHash = pin.DescriptorHash, durableSessionId = TeamForgeConnectionService.DurableSessionId,
             };
             if (!scope.IsValid) return false;
+            scope.KeepKey();
             _renameScope = scope;
             _renameAuthorityEpoch = TeamForgeConnectionService.AuthorityEpoch;
             return true;
@@ -310,6 +311,7 @@ namespace EunSung.TeamForge
             if (!TeamForgeConnectionService.HierarchyRenameRecoveryAvailable || !TryRenameScope(out var scope)) return;
             foreach (var state in states)
             {
+                if (!RenameRecovery.HasFor(state.ObjectId)) continue;
                 var key = RenameKey(scope, state);
                 if (!RenameRecovery.TryGet(key, out var row) || row.createdRevision != state.CreatedRevision || row.desiredName != state.Name)
                     continue;

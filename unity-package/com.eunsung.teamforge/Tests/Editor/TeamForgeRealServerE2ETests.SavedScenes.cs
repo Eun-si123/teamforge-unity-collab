@@ -312,6 +312,46 @@ namespace EunSung.TeamForge.Tests
 
         // The Scene shows what the teammate did since, so the file stays as it was saved. Its values are
         // only older, and what this user does in it after that is still an edit.
+        // The Launcher opened a received Project, a layout group marked its Scene as changed, and
+        // teammates had gone on meanwhile. Nobody has done anything here yet.
+        [UnityTest]
+        public IEnumerator RealServer_ASceneThatChangesItselfWhenOpenedIsNoReasonToRefuseAFirstJoin()
+        {
+            var (opened, edited) = (TeamForgeSceneEdits.OpenedByLauncher, TeamForgeSceneEdits.SomethingEdited);
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Crate", "Door" }) new GameObject(name);
+            }))
+            {
+                if (IsPackagedHost) Assert.Ignore("Needs a second Session, to have forgotten the first.");
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-first-host");
+                yield return Until(() => SharedRow(GameObject.Find("Door")) != null && teammate.Rows.Count == 2, "the Session");
+                var (crateId, doorId) = (SharedRow(GameObject.Find("Crate")).ObjectId, SharedRow(GameObject.Find("Door")).ObjectId);
+                teammate.SceneId = SharedRow(GameObject.Find("Door")).SceneId;
+                yield return live.LeaveAndReopen();
+                yield return SavedSceneSession.ConnectTo("http://127.0.0.1:" + EditorPort, live.ProjectId, live.SessionId + "-other", "ci-first-other");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "another Session");
+                yield return live.LeaveAndReopen();
+
+                teammate.Rename(doorId, "Door of theirs");
+                teammate.Move(crateId, new Vector3(5f, 0f, 0f));
+                yield return Until(() => teammate.IsAnswered, "what the teammate did");
+                try
+                {
+                    (TeamForgeSceneEdits.OpenedByLauncher, TeamForgeSceneEdits.SomethingEdited) = (true, false);
+                    EditorSceneManager.MarkSceneDirty(GameObject.Find("Door").scene);
+                    yield return live.Connect("ci-first-guest");
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Door of theirs") != null &&
+                        GameObject.Find("Crate").transform.localPosition.x == 5f, "the Session's Scene");
+                }
+                finally { (TeamForgeSceneEdits.OpenedByLauncher, TeamForgeSceneEdits.SomethingEdited) = (opened, edited); }
+                yield return live.UntilSameAsServer(GameObject.Find("Crate").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
         {
@@ -723,6 +763,42 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => GameObject.Find("Crate") != null, "the Session's name");
                 yield return live.UntilSameAsServer(GameObject.Find("Crate").scene);
                 Assert.That(teammate.Rows.Values.Single().name, Is.EqualTo("Crate"));
+            }
+        }
+
+        // "Discard changes" in the menu of a Scene. What everyone has deleted stays deleted.
+        [UnityTest]
+        public IEnumerator RealServer_DiscardingTheChangesOfASceneMakesNothingTwice([Values] bool isShared, [Values] bool deletesAll)
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Lamp");
+                new GameObject("Rock");
+                new GameObject("Leaf");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-discard");
+                yield return Until(() => teammate.Rows.Count == 3 && SharedRow(GameObject.Find("Rock")) != null, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
+                Undo.DestroyObjectImmediate(GameObject.Find("Lamp"));
+                if (deletesAll)
+                {
+                    Undo.DestroyObjectImmediate(GameObject.Find("Rock"));
+                    Undo.DestroyObjectImmediate(GameObject.Find("Leaf"));
+                }
+                var left = deletesAll ? 0 : 2;
+                if (isShared) yield return Until(() => teammate.Rows.Count == left, "the deletion");
+                // The menu has no other name for scripts.
+                var discard = typeof(EditorSceneManager).GetMethod("ReloadScene", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(Scene) }, null);
+                discard.Invoke(null, new object[] { SceneManager.GetActiveScene() });
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                yield return live.UntilSameAsServer(SceneManager.GetActiveScene());
+                // A deletion that was not shared yet may still have gone out as the Scene closed. Then it holds for both.
+                Assert.That(teammate.Rows.Count, isShared ? Is.EqualTo(left) : Is.EqualTo(left).Or.EqualTo(3));
+                Assert.That(SceneManager.GetActiveScene().rootCount, Is.EqualTo(teammate.Rows.Count));
+                Assert.That(teammate.Refusals, Is.Empty);
             }
         }
     }

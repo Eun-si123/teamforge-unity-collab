@@ -20,6 +20,54 @@ namespace EunSung.TeamForge.Tests
         private const string Text = TeamForgeComponentEdits.Text;
 
         [UnityTest]
+        public IEnumerator RealServer_WhatAnotherProgramWritesIntoAMaterialIsShared()
+        {
+            Material paint = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                paint = NewAsset(new Material(Shader.Find("Standard")), "Paint.mat");
+                new GameObject("Wall");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-written-outside");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+                var (path, id) = (AssetDatabase.GetAssetPath(paint), TeamForgeAssetReference.Of(paint));
+                var text = File.ReadAllText(path);
+                Assert.That(text, Does.Contain("m_CustomRenderQueue: -1"));
+                // Nobody selected it, and nothing in Unity changed it.
+                File.WriteAllText(path, text.Replace("m_CustomRenderQueue: -1", "m_CustomRenderQueue: 2450"));
+                AssetDatabase.ImportAsset(path);
+                yield return Until(() => teammate.AssetValue(id, "m_CustomRenderQueue") == "2450" && !TeamForgeAssetEditService.HasUnsent, "what was written into it");
+
+                // What Unity saves was noticed as it was edited, so saving a teammate's value is no edit of mine.
+                teammate.EditAsset(id, typeof(Material), ("float:_Metallic", Number, "0.75"));
+                yield return Until(() => paint.GetFloat("_Metallic") == 0.75f, "the teammate's value");
+                // That one is not in the file yet, so what is written into it does not take it back for anyone.
+                File.WriteAllText(path, File.ReadAllText(path).Replace("m_CustomRenderQueue: 2450", "m_CustomRenderQueue: 2000"));
+                AssetDatabase.ImportAsset(path);
+                yield return Until(() => teammate.AssetValue(id, "m_CustomRenderQueue") == "2000" && !TeamForgeAssetEditService.HasUnsent, "what was written next");
+                Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.75f));
+                Assert.That(teammate.AssetValue(id, "float:_Metallic"), Is.EqualTo("0.75"));
+                AssetDatabase.SaveAssets();
+                teammate.EditAsset(id, typeof(Material), ("float:_Metallic", Number, "0.5"));
+                yield return UntilAssetsAgree(teammate, id, paint);
+                Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.5f));
+
+                // A teammate's new file at a place that is taken here gets another name, and the user hears of it.
+                var other = Guid.NewGuid().ToString("N");
+                teammate.MakeAsset(other + ":2100000", path, text);
+                yield return Until(() => TeamForgeNewAssets.IsHere(other), "the other Material");
+                var otherPath = AssetDatabase.GUIDToAssetPath(other);
+                Assert.That(otherPath, Is.Not.EqualTo(path));
+                Assert.That(new List<TeamForgeDifferences.Item>(TeamForgeDifferences.Items).Find(item => item.key == other)?.korean, Does.Contain(otherPath));
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var made in new[] { path, otherPath }) AssetDatabase.DeleteAsset(made);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
         {
             Material paint = null;
@@ -451,6 +499,27 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.SaveAssets();
                 yield return Until(() => HasMine() && HeightAt(6, 7) > 0.4f, "the next version");
                 Assert.That(HeightAt(20, 21), Is.GreaterThan(0.2f));
+
+                // What is not sent yet stays when a teammate gives the Terrain another name.
+                Raise(8, 9);
+                var renamed = path.Replace("Dunes", "Hills");
+                teammate.MoveAssets((guid, renamed));
+                yield return Until(() => AssetDatabase.GUIDToAssetPath(guid) == renamed, "the new name");
+                path = renamed;
+                yield return Until(() => HasMine() && !TeamForgeNewAssets.HasUnsent, "what was painted before");
+                Assert.That(HeightAt(8, 9), Is.GreaterThan(0.4f));
+
+                // Undoing a stroke from before a teammate's version came would undo theirs as well.
+                var saved = AssetDatabase.LoadAssetAtPath<TerrainData>(path);
+                Undo.RegisterCompleteObjectUndo(saved, "Paint");
+                Raise(10, 11);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => HasMine() && !TeamForgeNewAssets.HasUnsent, "one more stroke");
+                var latin = System.Text.Encoding.GetEncoding("ISO-8859-1");
+                teammate.MakeMedia(guid, path, latin.GetBytes(latin.GetString(theirs).Replace("Dunes", "Hills")), TeamForgeMediaFiles.ReadMeta(path), TeamForgeMediaFiles.Read(path).Hash);
+                yield return Until(() => HeightAt(10, 11) == 0f && HeightAt(20, 21) > 0.2f, "the teammate's version");
+                Undo.PerformUndo();
+                Assert.That((HeightAt(10, 11), HeightAt(8, 9)), Is.EqualTo((0f, 0f)));
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var place in new[] { path, layer }) AssetDatabase.DeleteAsset(place);
             }

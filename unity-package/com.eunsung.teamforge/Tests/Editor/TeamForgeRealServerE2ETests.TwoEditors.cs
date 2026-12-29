@@ -386,18 +386,18 @@ namespace EunSung.TeamForge.Tests
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
         // Unity can give it the identity of the one that is still there for teammates.
         [UnityTest]
-        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne()
+        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne([Values] bool isAlone)
         {
             using (var live = new SavedSceneSession(() =>
             {
-                new GameObject("Lamp");
+                if (!isAlone) new GameObject("Lamp");
                 new GameObject("Rock").transform.localRotation = Quaternion.Euler(30f, 0f, 0f);
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-saved-meanwhile");
-                yield return Until(() => teammate.Rows.Count == 2 && SharedRow(GameObject.Find("Rock")) != null, "the saved Scene to be shared");
+                yield return Until(() => teammate.Rows.Count == (isAlone ? 1 : 2) && SharedRow(GameObject.Find("Rock")) != null, "the saved Scene to be shared");
                 var rock = GameObject.Find("Rock");
                 teammate.SceneId = SharedRow(rock).SceneId;
                 var rockId = SharedRow(rock).ObjectId;
@@ -405,7 +405,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.IsAnswered, "the teammate's selection");
 
                 Undo.DestroyObjectImmediate(rock);
-                var leaf = new GameObject("Leaf");
+                var leaf = new GameObject("Leaf", typeof(TeamForgeComponentEditProbe));
                 Undo.RegisterCreatedObjectUndo(leaf, "Create");
                 yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Leaf"), "the new one");
                 Assert.That(EditorSceneManager.SaveScene(leaf.scene), Is.True);
@@ -413,10 +413,12 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Fern"), "its new name");
                 Assert.That(teammate.Rows[rockId].name, Is.EqualTo("Rock"));
                 Assert.That(teammate.Rows.Values.Single(row => row.name == "Fern").localRotation.w, Is.EqualTo(1f));
+                Assert.That(SharedRow(leaf).ObjectId, Is.Not.EqualTo(rockId));
+                yield return Until(() => teammate.Rows.Values.Single(row => row.name == "Fern").hasComponentEdits, "its Component");
                 teammate.Deselect(rockId);
                 yield return Until(() => !teammate.Rows.ContainsKey(rockId), "the deletion");
                 yield return live.UntilSameAsServer(leaf.scene);
-                Assert.That(teammate.Rows.Values.Select(row => row.name), Is.EquivalentTo(new[] { "Lamp", "Fern" }));
+                Assert.That(teammate.Rows.Values.Select(row => row.name), Is.EquivalentTo(isAlone ? new[] { "Fern" } : new[] { "Lamp", "Fern" }));
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
@@ -650,6 +652,8 @@ namespace EunSung.TeamForge.Tests
             internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
+            // What can be refused when two work at the same time, and is not sent again.
+            internal readonly List<string> GivenUp = new List<string>();
             internal bool LogsChanges;
             // Files and Media also have what this one made or changed.
             internal bool KeepsOwn;
@@ -689,18 +693,19 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
-            // One with a single object, as opening it does.
-            internal void ShareScene(string sceneId, string name)
+            // As opening it does.
+            internal void ShareScene(string sceneId, params string[] names)
             {
                 var message = new HierarchySeedMessage
                 {
                     type = "hierarchy_seed", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
-                    sceneId = sceneId, baseRevision = Revision, objects = new[] { new TeamForgeHierarchyState
+                    sceneId = sceneId, baseRevision = Revision, objects = names.Select((name, index) => new TeamForgeHierarchyState
                     {
-                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-1234-0", Name = name, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
-                    }.ToRecord() },
+                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-{1234 + index}-0", Name = name, SiblingIndex = index,
+                        ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                    }.ToRecord()).ToArray(),
                 };
-                _unanswered[message.requestId] = () => { };
+                _unanswered[message.requestId] = () => { foreach (var row in message.objects) Rows[row.objectId] = row; };
                 Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(message, out var json), Is.True);
                 _ = SendText(json);
             }
@@ -970,7 +975,7 @@ namespace EunSung.TeamForge.Tests
                         HasSnapshot = true;
                         break;
                     case "hierarchy_seed_accepted":
-                        _unanswered.Remove(envelope.requestId);
+                        if (_unanswered.Remove(envelope.requestId, out var accepted)) accepted();
                         break;
                     case "transform_applied":
                         var moved = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);
@@ -1094,8 +1099,8 @@ namespace EunSung.TeamForge.Tests
                         if (!_unanswered.TryGetValue(conflict.requestId, out var again)) break;
                         _unanswered.Remove(conflict.requestId);
                         if (conflict.reason == "stale_revision") again();
-                        else if (conflict.reason != "object_deleted" && conflict.reason != "locked_by_other_user" &&
-                            conflict.reason != "hierarchy_component_structure_changed") Refusals.Add(conflict.reason + ": " + conflict.detail);
+                        else (conflict.reason == "object_deleted" || conflict.reason == "locked_by_other_user" ||
+                            conflict.reason == "hierarchy_component_structure_changed" ? GivenUp : Refusals).Add(conflict.reason + ": " + conflict.detail);
                         break;
                     case "error":
                         var error = TeamForgeProtocol.Deserialize<ProtocolErrorMessage>(json);

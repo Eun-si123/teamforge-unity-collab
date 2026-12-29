@@ -30,6 +30,8 @@ namespace EunSung.TeamForge
             public string sessionId;
             public string session;
             public string shared;
+            // The same before it is a text, which takes long in a large Scene.
+            [NonSerialized] public KeptLastShared kept;
             public string edits;
             // Not everything in the file was shared when it was saved.
             public bool unsent;
@@ -87,6 +89,7 @@ namespace EunSung.TeamForge
             {
                 if (capture() is { } saved)
                 {
+                    if (saved.kept != null) saved.shared = JsonUtility.ToJson(saved.kept);
                     Directory.CreateDirectory(SavedScenesFolder);
                     File.WriteAllText(path, JsonUtility.ToJson(saved));
                     return saved.isFinal;
@@ -102,13 +105,20 @@ namespace EunSung.TeamForge
 
         private static readonly HashSet<string> SavedToNote = new HashSet<string>(StringComparer.Ordinal);
         private static double _noteSavedAt;
+        // In a large Scene that takes long enough to notice, so it waits until the user pauses.
+        private const double PauseForNote = 3.0;
+        private static double _busyAt;
 
         // What was still on its way when a Scene was saved, or when it joined, is shared once there
         // is nothing more to send. Then its file is as everyone has it.
         private static void TickSavedScenes()
         {
-            if (SavedToNote.Count == 0 || EditorApplication.timeSinceStartup < _noteSavedAt) return;
-            _noteSavedAt = EditorApplication.timeSinceStartup + 0.5;
+            if (SavedToNote.Count == 0) return;
+            var now = EditorApplication.timeSinceStartup;
+            var isLarge = Authoritative.Count > LargeSceneObjects;
+            if (isLarge && (GUIUtility.hotControl != 0 || HasUnsentComponents || TeamForgeTransformSyncService.HasMovesToSend)) _busyAt = now;
+            if (now < _noteSavedAt || (isLarge && now < _busyAt + PauseForNote)) return;
+            _noteSavedAt = now + 0.5;
             if (!_receivedSnapshot || _recoveryBlocked || IsPlayScene || _scanScheduled || _pendingOperation != null || PendingSeeds.Count != 0 ||
                 ReopenedSceneIds.Count != 0 || HasUnsentComponents) return;
             foreach (var sceneId in new List<string>(SavedToNote))
@@ -132,16 +142,16 @@ namespace EunSung.TeamForge
             if (!_receivedSnapshot || _recoveryBlocked || PlayEdits.Count != 0 || IsPlayScene || HasUnsentComponents ||
                 !TryGetSceneId(scene, out var sceneId) || ReopenedSceneIds.Contains(sceneId) ||
                 !(TryReadSavedScene(sceneId, scene) is { unsent: true } saved) || !(CaptureSavedScene(sceneId, scene) is { unsent: false } now)) return;
-            if (scene.isDirty) (saved.unsent, saved.shared, saved.edits, saved.inOtherScene) = (false, OfFile(saved.shared, now.shared), now.edits, now.inOtherScene);
+            if (scene.isDirty) (saved.unsent, saved.kept, saved.edits, saved.inOtherScene) = (false, OfFile(saved.shared, now.kept), now.edits, now.inOtherScene);
             else saved = now;
             WriteSavedScene(sceneId, scene, () => saved);
         }
 
-        // What teammates have by now of the objects in the file.
-        private static string OfFile(string saved, string now)
+        // What teammates have by now of the objects in the file. Null when that cannot be told.
+        private static KeptLastShared OfFile(string saved, KeptLastShared current)
         {
-            var (then, current) = (JsonUtility.FromJson<KeptLastShared>(saved), JsonUtility.FromJson<KeptLastShared>(now));
-            if (then?.scenes.Count != 1 || current?.scenes.Count != 1) return saved;
+            var then = JsonUtility.FromJson<KeptLastShared>(saved);
+            if (then?.scenes.Count != 1 || current.scenes.Count != 1) return null;
             var (file, open) = (then.scenes[0], current.scenes[0]);
             var idOf = new Dictionary<string, string>(StringComparer.Ordinal);
             for (var index = 0; index < open.fileIds.Count; index++)
@@ -159,7 +169,7 @@ namespace EunSung.TeamForge
             (file.rows, file.isUnrecorded) = (rows, open.isUnrecorded);
             file.broughtBack.Clear();
             current.scenes[0] = file;
-            return JsonUtility.ToJson(current);
+            return current;
         }
 
         // Everything in the file was shared, and teammates can have changed it since. So what the
@@ -251,7 +261,8 @@ namespace EunSung.TeamForge
                 var shared = new KeptLastShared();
                 shared.scenes.Add(kept);
                 shared.undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses.FindAll(key => key.Contains(sceneId));
-                if (LastShared.OwnDeletion is { } own && own.SceneId == sceneId) (shared.deletingSceneId, shared.deletingObjectId) = own;
+                foreach (var key in LastShared.OwnDeletions)
+                    if (key.StartsWith(sceneId + "\n", StringComparison.Ordinal)) shared.deleting.Add(key);
                 foreach (var key in LastShared.OwnCreation)
                     if (key.StartsWith(sceneId + "\n", StringComparison.Ordinal)) shared.creating.Add(key);
                 foreach (var edit in LastShared.OwnEdits.Values)
@@ -276,7 +287,7 @@ namespace EunSung.TeamForge
                     projectId = TeamForgeConnectionService.Settings.ProjectId,
                     sessionId = TeamForgeConnectionService.Settings.SessionId,
                     session = LastShared.Session,
-                    shared = JsonUtility.ToJson(shared),
+                    kept = shared,
                     edits = JsonUtility.ToJson(edits),
                 };
             }
@@ -404,7 +415,7 @@ namespace EunSung.TeamForge
                 if (saved.run != RunOfUnity())
                     foreach (var key in saved.inOtherScene)
                         if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(SplitKey(key).Item2)) LastShared.Rows.Remove(key);
-                if (shared.deletingSceneId.Length != 0) LastShared.OwnDeletion = (shared.deletingSceneId, shared.deletingObjectId);
+                LastShared.OwnDeletions.UnionWith(shared.deleting);
                 LastShared.OwnCreation.UnionWith(shared.creating);
                 foreach (var edit in shared.changing) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
                 var poses = TeamForgeTransformSyncService.UndecidedPoses;

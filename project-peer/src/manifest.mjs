@@ -358,7 +358,7 @@ export async function buildManifest({
     }
     return { ...embedded, fileCount, totalBytes, totalChunks };
   });
-  return { manifest: { ...base, manifestHash }, manifestHash, embeddedPackages,
+  return { manifest: { ...base, manifestHash }, manifestHash, embeddedPackages, omitted: discovery.omitted,
     ...(retainSourceCheck ? { assertSourceUnchanged: signal => assertProjectContentUnchanged(projectRoot, discovery, signal) } : {}),
   };
 }
