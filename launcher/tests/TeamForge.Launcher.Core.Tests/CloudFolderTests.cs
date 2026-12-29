@@ -38,6 +38,9 @@ internal static class CloudFolderTests
             PathSafety.RequireNoReparsePointsOnExistingPath(project);
             PathSafety.RequireRegularFile(file, 1024);
 
+            // The runtime loader and the rest of the Node side ask lstat, since a listing alone calls it a link.
+            Require((await NodeSaysAsync(root)) == "lstat-link:false", "a synced folder in Node");
+
             // The Launcher runs from there, but a Project is received elsewhere.
             if (flagged)
             {
@@ -57,6 +60,21 @@ internal static class CloudFolderTests
             if (registered) CfUnregisterSyncRoot(synced);
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static async Task<string> NodeSaysAsync(string root)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, UseShellExecute = false };
+        start.ArgumentList.Add("-e");
+        start.ArgumentList.Add("const fs=require('fs'),p=require('path'),r=process.argv[1];" +
+            "const e=fs.readdirSync(r,{withFileTypes:true}).find(x=>x.name==='OneDrive');" +
+            "console.log('listing-link:'+e.isSymbolicLink());console.log('lstat-link:'+fs.lstatSync(p.join(r,e.name)).isSymbolicLink())");
+        start.ArgumentList.Add(root);
+        using var node = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("Node did not start.");
+        var lines = (await node.StandardOutput.ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        await node.WaitForExitAsync();
+        Console.WriteLine("PASS synced folder in Node: " + string.Join(", ", lines));
+        return lines.Length == 2 ? lines[1] : string.Empty;
     }
 
     private static bool TryRegister(string path, out string problem)
