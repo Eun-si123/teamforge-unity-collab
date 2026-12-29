@@ -265,7 +265,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void AFolderThatATeammateDraggedElsewhereIsStillThatFolder()
+        public void AFolderThatATeammateDraggedElsewhereIsStillThatFolder()
         {
             using (var folder = new MovesFolder())
             {
@@ -286,7 +286,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void MoreOfALargeFolderIsWaitedFor()
+        public void MoreOfALargeFolderIsWaitedFor()
         {
             using (var folder = new MovesFolder())
             {

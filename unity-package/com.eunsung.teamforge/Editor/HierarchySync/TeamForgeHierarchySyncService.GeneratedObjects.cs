@@ -87,9 +87,12 @@ namespace EunSung.TeamForge
         private static List<GameObject> ObjectsIn(Scene scene)
         {
             var objects = new List<GameObject>();
-            foreach (var root in scene.GetRootGameObjects())
+            var roots = scene.GetRootGameObjects();
+            // Prefab Mode has a Scene of its own.
+            if (roots.Length != 0 && PrefabStageUtility.GetPrefabStage(roots[0]) != null) return objects;
+            foreach (var root in roots)
                 foreach (var transform in root.GetComponentsInChildren<Transform>(true))
-                    if (PrefabStageUtility.GetPrefabStage(transform.gameObject) == null && !Generated.Includes(transform)) objects.Add(transform.gameObject);
+                    if (!Generated.Includes(transform)) objects.Add(transform.gameObject);
             return objects;
         }
 
@@ -102,7 +105,7 @@ namespace EunSung.TeamForge
             return children;
         }
 
-        private static int SiblingIndexOf(Transform target) => target.GetSiblingIndex() - (Generated.Is(target) ? 0 : Generated.CountBefore(target));
+        private static int SiblingIndexOf(Transform target) => target.GetSiblingIndex() - (!Generated.IsAny || Generated.Is(target) ? 0 : Generated.CountBefore(target));
 
         private static int ChildCountOf(Transform parent, Scene scene) => Generated.IsAmongChildrenOf(parent, scene) ? SharedChildrenOf(parent, scene).Count
             : parent != null ? parent.childCount : scene.rootCount;

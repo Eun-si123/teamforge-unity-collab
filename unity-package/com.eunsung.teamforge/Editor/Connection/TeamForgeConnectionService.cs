@@ -2026,9 +2026,6 @@ namespace EunSung.TeamForge
             string json,
             string operation)
         {
-            var types = new List<string>();
-            foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(json, "\"(?:type|kind|objectId|propertyPath)\":\"([^\"]{0,90})\"")) if (types.Count < 9) types.Add(match.Groups[1].Value.Length > 40 ? match.Groups[1].Value.Substring(match.Groups[1].Value.Length - 12) : match.Groups[1].Value);
-            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "[Sent] {0:F3} {1} lately {2} {3}", EditorApplication.timeSinceStartup, json.Length, SentLately.Count, string.Join(" ", types));
             try
             {
                 await transport.SendTextAsync(json, CancellationToken.None);

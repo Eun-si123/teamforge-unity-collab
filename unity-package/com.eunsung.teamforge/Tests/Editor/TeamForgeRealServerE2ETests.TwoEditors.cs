@@ -244,7 +244,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // Neither can be in the other at once: the first one at the Server counts.
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_TwoObjectsPutIntoEachOtherEndWithTheSameScene()
         {
             using (var live = new SavedSceneSession(() =>
@@ -320,7 +320,7 @@ namespace EunSung.TeamForge.Tests
 
         // The teammate moves an object and deletes the group it is being put in,
         // and selects the Prefab instance another one is being taken out of.
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_WhatIsMovedWhileATeammateChangesItsParentEndsWithTheSameScene()
         {
             GameObject tower = null;
@@ -386,18 +386,18 @@ namespace EunSung.TeamForge.Tests
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
         // Unity can give it the identity of the one that is still there for teammates.
         [UnityTest]
-        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne()
+        [Category("Trial")] public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne([Values] bool isAlone)
         {
             using (var live = new SavedSceneSession(() =>
             {
-                new GameObject("Lamp");
+                if (!isAlone) new GameObject("Lamp");
                 new GameObject("Rock").transform.localRotation = Quaternion.Euler(30f, 0f, 0f);
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-saved-meanwhile");
-                yield return Until(() => teammate.Rows.Count == 2 && SharedRow(GameObject.Find("Rock")) != null, "the saved Scene to be shared");
+                yield return Until(() => teammate.Rows.Count == (isAlone ? 1 : 2) && SharedRow(GameObject.Find("Rock")) != null, "the saved Scene to be shared");
                 var rock = GameObject.Find("Rock");
                 teammate.SceneId = SharedRow(rock).SceneId;
                 var rockId = SharedRow(rock).ObjectId;
@@ -405,7 +405,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.IsAnswered, "the teammate's selection");
 
                 Undo.DestroyObjectImmediate(rock);
-                var leaf = new GameObject("Leaf");
+                var leaf = new GameObject("Leaf", typeof(TeamForgeComponentEditProbe));
                 Undo.RegisterCreatedObjectUndo(leaf, "Create");
                 yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Leaf"), "the new one");
                 Assert.That(EditorSceneManager.SaveScene(leaf.scene), Is.True);
@@ -413,10 +413,12 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Fern"), "its new name");
                 Assert.That(teammate.Rows[rockId].name, Is.EqualTo("Rock"));
                 Assert.That(teammate.Rows.Values.Single(row => row.name == "Fern").localRotation.w, Is.EqualTo(1f));
+                Assert.That(SharedRow(leaf).ObjectId, Is.Not.EqualTo(rockId));
+                yield return Until(() => teammate.Rows.Values.Single(row => row.name == "Fern").hasComponentEdits, "its Component");
                 teammate.Deselect(rockId);
                 yield return Until(() => !teammate.Rows.ContainsKey(rockId), "the deletion");
                 yield return live.UntilSameAsServer(leaf.scene);
-                Assert.That(teammate.Rows.Values.Select(row => row.name), Is.EquivalentTo(new[] { "Lamp", "Fern" }));
+                Assert.That(teammate.Rows.Values.Select(row => row.name), Is.EquivalentTo(isAlone ? new[] { "Fern" } : new[] { "Lamp", "Fern" }));
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
@@ -456,7 +458,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
         {
             GameObject tower = null;

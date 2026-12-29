@@ -60,7 +60,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ColliderAddEditSaveReopenRemoveAndReconnect()
+        public IEnumerator RealServer_ColliderAddEditSaveReopenRemoveAndReconnect()
         {
             var enabled = false;
             foreach (var argument in Environment.GetCommandLineArgs())

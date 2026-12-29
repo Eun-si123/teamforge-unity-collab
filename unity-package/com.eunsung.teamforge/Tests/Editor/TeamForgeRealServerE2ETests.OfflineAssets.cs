@@ -15,7 +15,7 @@ namespace EunSung.TeamForge.Tests
     // Assets changed without a connection, with Unity closed before or after (#1143).
     public sealed partial class TeamForgeRealServerE2ETests
     {
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_AssetsChangedWithoutAConnectionAreSharedAlsoAfterUnityWasClosed([Values] bool isClosed)
         {
             Material paint = null, floor = null;
@@ -80,7 +80,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // My own version comes back with the next snapshot. It is not a teammate's, and what I did after it is newer.
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_WhatArrivedAsTheConnectionWasLostIsNotTakenForATeammates()
         {
             AnimationClip walk = null;
@@ -124,7 +124,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // It was on its way when the connection was lost, and what the Session still has does not undo it.
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_AMoveAndADeletionThatNeverArrivedAreSentAgain()
         {
             Material paint = null;
@@ -167,7 +167,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_AnEnvironmentThatWasSavedWithoutAConnectionIsShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
@@ -221,7 +221,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // As when the Host's router gives it another one.
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_WorkWithoutAConnectionIsSharedAlsoWhenTheHostHasAnotherAddressAfterwards()
         {
             Material paint = null;

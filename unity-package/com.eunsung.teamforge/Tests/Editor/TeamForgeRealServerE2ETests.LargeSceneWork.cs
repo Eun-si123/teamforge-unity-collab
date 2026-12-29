@@ -48,6 +48,7 @@ namespace EunSung.TeamForge.Tests
 
                 Clock("One look", () => Call("TryCaptureAllLoadedScenes", false, null, null, null));
                 Clock("One comparison of all objects", () => Call("LocalObjectFlagsDiffer"));
+                LookParts();
                 Clock("Keeping the Transform baseline", () => typeof(TeamForgeTransformSyncService).GetMethod("PersistBaseline", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null));
 
                 var room = new GameObject("Room");
@@ -200,6 +201,59 @@ namespace EunSung.TeamForge.Tests
                 yield return live.Connect("ci-large");
                 yield return Longest("Joining again", () => TeamForgeHierarchySyncService.SnapshotReady && IsSettled, 60);
             }
+        }
+
+        private static void LookParts()
+        {
+            const BindingFlags Hidden = BindingFlags.Static | BindingFlags.NonPublic;
+            var service = typeof(TeamForgeHierarchySyncService);
+            var scene = EditorSceneManager.GetActiveScene();
+            var sceneId = SharedRow(GameObject.Find("Group 0")).SceneId;
+            MethodInfo Find(string name, int parameters) => service.GetMethods(Hidden | BindingFlags.Public).First(one => one.Name == name && one.GetParameters().Length == parameters);
+            T As<T>(string name, int parameters) where T : Delegate => (T)Delegate.CreateDelegate(typeof(T), Find(name, parameters));
+            List<GameObject> objects = null;
+            Clock("  its objects", () => objects = As<Func<UnityEngine.SceneManagement.Scene, List<GameObject>>>("ObjectsIn", 1)(scene));
+            var ids = new List<string>();
+            Clock("  global ids", () => { foreach (var one in objects) { TeamForgeObjectIdentity.TryGetGlobalObjectId(one, out var id); ids.Add(id); } });
+            GlobalObjectId[] raw = new GlobalObjectId[objects.Count];
+            Clock("   ids one by one", () => { for (var index = 0; index < raw.Length; index++) raw[index] = GlobalObjectId.GetGlobalObjectIdSlow(objects[index]); });
+            var array = objects.ToArray();
+            Clock("   ids in one call", () => GlobalObjectId.GetGlobalObjectIdsSlow(array, raw));
+            Clock("   ids as text", () => { foreach (var one in raw) _ = one.ToString(); });
+            Clock("   entity ids", () => { foreach (var one in objects) _ = one.GetEntityId(); });
+            Clock("   Scene of each", () => { foreach (var one in objects) _ = one.scene.isLoaded; });
+            Clock("   Prefab stage of each", () => { foreach (var one in objects) _ = UnityEditor.SceneManagement.PrefabStageUtility.GetPrefabStage(one); });
+            Clock("   Transforms", () => { foreach (var root in scene.GetRootGameObjects()) foreach (var one in root.GetComponentsInChildren<Transform>(true)) _ = one.gameObject; });
+            Clock("  logical ids", () => { foreach (var one in objects) TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(one, out _); });
+            var key = As<Func<string, string, string>>("Key", 2);
+            Clock("  a key for each", () => { foreach (var id in ids) key(sceneId, id); });
+            Clock("  names", () => { foreach (var one in objects) _ = one.name; });
+            var place = As<Func<Transform, int>>("SiblingIndexOf", 1);
+            Clock("  places", () => { foreach (var one in objects) place(one.transform); });
+            var states = objects.Select(_ => new TeamForgeHierarchyState { SceneId = sceneId }).ToList();
+            var rows = ids.Select(id => SharedRows.TryGet(sceneId, id, out var row) ? row : null).ToList();
+            var pose = As<Func<GameObject, TeamForgeHierarchyState, TeamForgeTransformState>>("OwnPose", 2);
+            Clock("  poses", () => { for (var index = 0; index < objects.Count; index++) pose(objects[index], rows[index]); });
+            Clock("  settings", () => { for (var index = 0; index < objects.Count; index++) states[index].CaptureObjectSettings(objects[index]); });
+            var values = As<Action<TeamForgeHierarchyState, GameObject, TeamForgeHierarchyState>>("CaptureComponentValues", 3);
+            Clock("  component values", () => { for (var index = 0; index < objects.Count; index++) values(states[index], objects[index], rows[index]); });
+            Clock("  whether a Prefab places them", () => { foreach (var one in objects) TeamForgeHierarchySyncService.HasPrefabDefinedPlacement(one); });
+            var arguments = new object[] { false, null, null, null };
+            Clock("  the whole look", () => Find("TryCaptureAllLoadedScenes", 4).Invoke(null, arguments));
+            var current = ((Dictionary<string, List<TeamForgeHierarchyState>>)arguments[1])[sceneId];
+            Clock("  sorting", () => { var copy = current.OrderBy(one => one.ObjectId, StringComparer.Ordinal).ToList(); copy.Sort(As<Comparison<TeamForgeHierarchyState>>("CompareHierarchyStates", 2)); });
+            List<TeamForgeHierarchyState> previous = null;
+            Clock("  the shared rows of the Scene", () => previous = SharedRows.SceneSnapshot(sceneId));
+            var dictionary = As<Func<IEnumerable<TeamForgeHierarchyState>, Dictionary<string, TeamForgeHierarchyState>>>("ToDictionary", 1);
+            Dictionary<string, TeamForgeHierarchyState> previousById = null, currentById = null;
+            Clock("  two dictionaries", () => (previousById, currentById) = (dictionary(previous), dictionary(current)));
+            Clock("  what is held", () => Find("HoldChanges", 6).Invoke(null, new object[] { sceneId, previous, previousById, currentById, arguments[2], current }));
+            Clock("  the orders", () => Find("NoteSharedOrders", 3).Invoke(null, new object[] { sceneId, previousById, current }));
+            var type = service.GetNestedType("SceneDifference", BindingFlags.NonPublic);
+            object difference = null;
+            Clock("  the difference", () => difference = type.GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)[0].Invoke(new object[] { sceneId, previous, previousById, current, currentById, arguments[2], false }));
+            foreach (var step in new[] { "FindMissing", "RefusesDeletion", "SendOne" })
+                Clock("   " + step, () => type.GetMethod(step, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(difference, null));
         }
 
         private static void RecordParts(UnityEngine.SceneManagement.Scene scene)

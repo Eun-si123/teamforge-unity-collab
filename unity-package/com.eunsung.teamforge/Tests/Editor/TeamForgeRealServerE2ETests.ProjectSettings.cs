@@ -193,7 +193,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // In another Color Space, the same Scene looks different.
-        [UnityTest]
+        [UnityTest, Category("Trial")]
         public IEnumerator RealServer_ColorSpaceNameAndSoundOfTheGameAreTheSameForEveryone()
         {
             const string space = "m_ActiveColorSpace", doppler = "Doppler Factor";

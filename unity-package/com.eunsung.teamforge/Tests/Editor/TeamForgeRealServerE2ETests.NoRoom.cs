@@ -79,7 +79,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ManyObjectsDeletedAtOnceGoTogether()
+        public IEnumerator RealServer_ManyObjectsDeletedAtOnceGoTogether()
         {
             const int Count = 300;
             using (var live = new SavedSceneSession(() => { for (var index = 0; index < Count + 1; index++) new GameObject("Rock " + index); }))

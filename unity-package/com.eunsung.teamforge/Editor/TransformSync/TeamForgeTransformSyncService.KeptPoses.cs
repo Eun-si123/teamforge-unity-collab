@@ -38,6 +38,8 @@ namespace EunSung.TeamForge
             internal static bool IsIdle => Waiting.Count == 0 && Moved.Count == 0 && !Array.Exists(Sending, target => target.Object != null);
         }
 
+        internal static bool HasMovesToSend => !KeptPoses.IsIdle;
+
         private static bool IsSendingKeptPose => Array.IndexOf(KeptPoses.Sending, _focus) >= 0;
 
         private static void EndKeptPoses()

@@ -85,7 +85,7 @@ namespace EunSung.TeamForge
             {
                 if (owner.Entity == entity) return true;
                 if (IsStillThere(owner) ? IsAnother(Find(owner.Entity), target, id)
-                    : id.targetPrefabId == 0UL && owner.Scene == target.scene && !WasSceneReadAgain(owner.SceneGuid))
+                    : id.targetPrefabId == 0UL && owner.Scene == target.scene && !WasSceneReadAgain(owner.SceneGuid, target, id))
                 {
                     Borrowed[entity] = objectId;
                     return false;
@@ -193,18 +193,21 @@ namespace EunSung.TeamForge
 
         private static GameObject Find(EntityId entity) => Resources.EntityIdToObject(entity) as GameObject;
 
-        private static bool IsStillThere(Owner owner)
-        {
-            var target = Find(owner.Entity);
-            return target != null && target.scene.isLoaded && AssetDatabase.AssetPathToGUID(target.scene.path) == owner.SceneGuid;
-        }
+        private static bool IsStillThere(Owner owner) => IsIn(owner.SceneGuid, Find(owner.Entity));
+
+        private static bool IsIn(string sceneGuid, GameObject target) =>
+            target != null && target.scene.isLoaded && AssetDatabase.AssetPathToGUID(target.scene.path) == sceneGuid;
 
         // Reverting a Scene replaces all its objects at once. A deletion leaves
-        // the others.
-        private static bool WasSceneReadAgain(string sceneGuid)
+        // the others, or what was made after everything was deleted.
+        private static bool WasSceneReadAgain(string sceneGuid, GameObject target = null, GlobalObjectId id = default)
         {
             foreach (var owner in ById.Values)
                 if (owner.SceneGuid == sceneGuid && IsStillThere(owner)) return false;
+            foreach (var entity in Borrowed.Keys)
+                if (IsIn(sceneGuid, Find(entity))) return false;
+            // Unity finds an object by such an identity only when it is in the file.
+            if (target != null && target.scene.isDirty && GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) != target) return false;
             ForgetScene(sceneGuid);
             return true;
         }

@@ -1116,7 +1116,8 @@ namespace EunSung.TeamForge
                     error = $"Parent identity for '{gameObject.name}' could not be resolved.";
                     return false;
                 }
-                Authoritative.TryPeekByKey(Key(sceneId, objectId), out var shared);
+                var key = Key(sceneId, objectId);
+                Authoritative.TryPeekByKey(key, out var shared);
                 var state = new TeamForgeHierarchyState
                 {
                     SceneId = sceneId,
@@ -1135,7 +1136,6 @@ namespace EunSung.TeamForge
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
                 CaptureComponentValues(state, gameObject, shared);
                 states.Add(state);
-                var key = Key(sceneId, objectId);
                 localObjects[key] = gameObject;
                 if (HasPrefabDefinedPlacement(gameObject))
                 {

@@ -17,7 +17,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Coordinator ends a connection that sends more than its limit in a second.
         [Test]
-        [Category("Trial")] public void EditsWaitWhileMuchIsSentAndAreNeverHeldBackEntirely()
+        public void EditsWaitWhileMuchIsSentAndAreNeverHeldBackEntirely()
         {
             const BindingFlags Hidden = BindingFlags.Static | BindingFlags.NonPublic;
             var service = typeof(TeamForgeConnectionService);
