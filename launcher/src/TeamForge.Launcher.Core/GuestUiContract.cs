@@ -41,31 +41,31 @@ public sealed record TrustPresentation(
         var warnings = new List<string>();
         if (publisherChanged)
         {
-            warnings.Add("the publisher fingerprint differs from the previously trusted value");
+            warnings.Add(LauncherLanguage.T("the publisher fingerprint differs from the previously trusted value", "보낸 사람의 지문이 전에 믿기로 한 것과 다릅니다"));
         }
         if (ownerChanged)
         {
-            warnings.Add("the project owner fingerprint differs from the previously trusted value");
+            warnings.Add(LauncherLanguage.T("the project owner fingerprint differs from the previously trusted value", "소유자의 지문이 전에 믿기로 한 것과 다릅니다"));
         }
         var warningText = warnings.Count == 0
             ? string.Empty
-            : $"Warning: {string.Join("; ", warnings)}. Verify it with the host before continuing.";
+            : LauncherLanguage.T($"Warning: {string.Join("; ", warnings)}. Verify it with the host before continuing.", $"주의: {string.Join(". ", warnings)}. 계속하기 전에 호스트에게 직접 확인하세요.");
         var shortFingerprint = publisher.Length > 16 ? publisher[..16] + "…" : publisher;
         return new TrustPresentation(
             challengeId,
             [
-                new("Project", projectId),
-                new("Approved Baseline", $"revision {revision}"),
-                new("Publisher fingerprint", shortFingerprint),
+                new(LauncherLanguage.Of("Project"), projectId),
+                new(LauncherLanguage.Of("Approved Baseline"), LauncherLanguage.T($"revision {revision}", $"{revision}번")),
+                new(LauncherLanguage.Of("Publisher fingerprint"), shortFingerprint),
             ],
             [
-                new("Project UUID", projectUuid),
-                new("Owner fingerprint", owner),
-                new("Publisher fingerprint", publisher),
-                new("Previous owner", previousOwner ?? "none"),
-                new("Previous publisher", previousPublisher ?? "none"),
-                new("Contains scripts", BooleanText(message, "containsScripts")),
-                new("Contains packages", BooleanText(message, "containsPackages")),
+                new(LauncherLanguage.Of("Project UUID"), projectUuid),
+                new(LauncherLanguage.Of("Owner fingerprint"), owner),
+                new(LauncherLanguage.Of("Publisher fingerprint"), publisher),
+                new(LauncherLanguage.Of("Previous owner"), previousOwner ?? LauncherLanguage.Of("none")),
+                new(LauncherLanguage.Of("Previous publisher"), previousPublisher ?? LauncherLanguage.Of("none")),
+                new(LauncherLanguage.Of("Contains scripts"), LauncherLanguage.Of(BooleanText(message, "containsScripts"))),
+                new(LauncherLanguage.Of("Contains packages"), LauncherLanguage.Of(BooleanText(message, "containsPackages"))),
             ],
             warningText,
             publisherChanged,

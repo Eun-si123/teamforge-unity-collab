@@ -48,7 +48,7 @@ public sealed record RecoveryPresentation(
     string Message,
     IReadOnlyList<RecoveryActionKind> Actions);
 
-public static class RecoveryUx
+public static partial class RecoveryUx
 {
     public static RecoveryPresentation Resolve(string code, DiagnosticContext state)
     {
@@ -319,6 +319,8 @@ public static class RecoveryUx
                 break;
         }
 
+        if (LauncherLanguage.IsKorean)
+            (title, message) = InKorean(stableCode, state, actions.Contains(RecoveryActionKind.OpenExistingVerifiedProject)) ?? UnknownInKorean(state);
         actions.Add(RecoveryActionKind.CopyDiagnostics);
         return new RecoveryPresentation(title, message, actions.Distinct().ToArray());
     }
