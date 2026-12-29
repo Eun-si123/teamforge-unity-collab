@@ -2692,7 +2692,7 @@ namespace EunSung.TeamForge.Tests
             internal void HierarchyField(string name, object value) => Field(typeof(TeamForgeHierarchySyncService), name).SetValue(null, value);
             internal T ReadHierarchy<T>(string name) => (T)Field(typeof(TeamForgeHierarchySyncService), name).GetValue(null);
             internal void ColliderReadinessChanged() => Invoke(typeof(TeamForgeHierarchySyncService), "OnColliderSceneChanged");
-            internal void ResetConnectionComponentState() => Invoke(typeof(TeamForgeConnectionService), "ResetComponentRecoveryPreviewState");
+            internal void ResetConnectionComponentState() => Invoke(typeof(TeamForgeConnectionService), "ForgetCoordinator");
             private void Snapshot(Type type, bool clearCollections)
             {
                 foreach (var field in type.GetFields(PrivateStatic))
