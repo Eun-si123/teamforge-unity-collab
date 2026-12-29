@@ -1074,7 +1074,7 @@ namespace EunSung.TeamForge
                 // Deleted here while the connection was away, and it is still what it was then.
                 if (!IsHere(guid) && TeamForgeSharedDeletes.IsGone(guid) && !(isWhole && isNews))
                 {
-                    TakeBackDeleted();
+                    if (!ToTakeBack.Contains(guid)) ToTakeBack.Add(guid);
                     continue;
                 }
                 if (isWhole) Shared[guid] = hash;
