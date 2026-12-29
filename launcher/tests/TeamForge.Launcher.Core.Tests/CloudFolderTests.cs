@@ -33,8 +33,12 @@ internal static class CloudFolderTests
                 Console.WriteLine($"SKIP synced folder: Windows made none here ({problem})");
                 return;
             }
+            // Windows hides the flag from some programs and shows it to others. Look the way those others do.
+            var plainly = (File.GetAttributes(synced) & FileAttributes.ReparsePoint) != 0;
+            var mode = RtlSetProcessPlaceholderCompatibilityMode(ExposePlaceholders);
             var flagged = (File.GetAttributes(synced) & FileAttributes.ReparsePoint) != 0;
-            Console.WriteLine($"PASS synced folder made, shown as a reparse point: {flagged}");
+            Console.WriteLine($"PASS synced folder made, a reparse point to this program as it is: {plainly} (mode {mode}), once shown: {flagged}");
+            Require(flagged, "a synced folder with its flag shown");
             PathSafety.RequireNoReparsePointsOnExistingPath(project);
             PathSafety.RequireRegularFile(file, 1024);
 
@@ -42,13 +46,10 @@ internal static class CloudFolderTests
             Require((await NodeSaysAsync(root)) == "lstat-link:false", "a synced folder in Node");
 
             // The Launcher runs from there, but a Project is received elsewhere.
-            if (flagged)
-            {
-                Require(CloudFolder.IsKept(project) && !CloudFolder.IsKept(root), "which folder is kept in sync");
-                Refused(() => DestinationPolicy.ValidateManagedRoot(project, root + "-launcher", _ => DriveType.Fixed));
-                Require(LauncherPaths.FromKnownFolders(Path.Combine(synced, "Documents"), Path.Combine(root, "AppData", "Local"), root)
-                    .DefaultProjectsRoot == Path.Combine(root, "TF"), "the folder offered to a Guest");
-            }
+            Require(CloudFolder.IsKept(project) && !CloudFolder.IsKept(root), "which folder is kept in sync");
+            Refused(() => DestinationPolicy.ValidateManagedRoot(project, root + "-launcher", _ => DriveType.Fixed));
+            Require(LauncherPaths.FromKnownFolders(Path.Combine(synced, "Documents"), Path.Combine(root, "AppData", "Local"), root)
+                .DefaultProjectsRoot == Path.Combine(root, "TF"), "the folder offered to a Guest");
 
             var inside = Path.Combine(synced, "junction");
             WindowsJunction.Create(inside, project);
@@ -57,7 +58,11 @@ internal static class CloudFolderTests
         }
         finally
         {
-            if (registered) CfUnregisterSyncRoot(synced);
+            if (registered)
+            {
+                RtlSetProcessPlaceholderCompatibilityMode(0);
+                CfUnregisterSyncRoot(synced);
+            }
             Directory.Delete(root, recursive: true);
         }
     }
@@ -142,6 +147,12 @@ internal static class CloudFolderTests
 
     [DllImport("cldapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int CfRegisterSyncRoot(string path, ref SyncRegistration registration, ref SyncPolicies policies, uint flags);
+
+    private const sbyte ExposePlaceholders = 2;
+
+    /// <summary>Answers the mode it was in: 0 the program's default, 1 hidden, 2 shown.</summary>
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    private static extern sbyte RtlSetProcessPlaceholderCompatibilityMode(sbyte mode);
 
     [DllImport("cldapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int CfUnregisterSyncRoot(string path);
