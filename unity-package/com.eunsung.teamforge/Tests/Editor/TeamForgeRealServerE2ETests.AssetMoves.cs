@@ -80,6 +80,15 @@ namespace EunSung.TeamForge.Tests
                 SetRate(clipGuid, 24f);
                 yield return Until(() => TeammatesClip().Contains("m_SampleRate: 24"), "a change after the teammate's move");
 
+                // All that is in a folder goes to a new one, which is that folder with another name.
+                var folderGuid = AssetDatabase.AssetPathToGUID(theirFolder);
+                var renamedFolder = AssetDatabase.GenerateUniqueAssetPath(live.Folder + "/Renamed");
+                teammate.MoveAssets((clipGuid, renamedFolder + "/Jog.anim"), (paintGuid, renamedFolder + "/Wall paint.mat"));
+                yield return Until(() => PlaceOf(clipGuid) == renamedFolder + "/Jog.anim" && PlaceOf(paintGuid) == renamedFolder + "/Wall paint.mat", "the renamed folder");
+                Assert.That(PlaceOf(folderGuid), Is.EqualTo(renamedFolder));
+                Assert.That(AssetDatabase.LoadAssetAtPath<AnimationClip>(PlaceOf(clipGuid)).frameRate, Is.EqualTo(24f));
+                theirFolder = renamedFolder;
+
                 // To where this Project has another file.
                 var takenPath = NewFile("Taken.tga", Image(8, 21));
                 var takenGuid = AssetDatabase.AssetPathToGUID(takenPath);

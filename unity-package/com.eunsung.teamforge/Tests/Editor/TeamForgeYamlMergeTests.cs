@@ -84,6 +84,20 @@ Transform:
         }
 
         [Test]
+        public void ATilemapThatBothPaintedIsNotPutTogether()
+        {
+            // A cell says which tile of the list it has, and both made that list longer.
+            string Painted(string cell, string tile) => Text(Before) + "--- !u!1839735485 &40\nTilemap:\n  m_GameObject: {fileID: 20}\n  m_Tiles:\n" +
+                "  - first: {x: 0, y: 0, z: 0}\n    second:\n      m_TileIndex: 0\n" + cell +
+                "  m_TileAssetArray:\n  - m_RefCount: 1\n    m_Data: {fileID: 1, guid: aa, type: 2}\n" + tile;
+            string Cell(int x) => $"  - first: {{x: {x}, y: 0, z: 0}}\n    second:\n      m_TileIndex: 1\n";
+            string Tile(string guid) => $"  - m_RefCount: 1\n    m_Data: {{fileID: 1, guid: {guid}, type: 2}}\n";
+            var (before, mine) = (Painted(string.Empty, string.Empty), Painted(Cell(1), Tile("bb")));
+            Assert.That(TeamForgeYamlMerge.Merge(before, mine, Painted(Cell(2), Tile("cc"))), Is.Null);
+            Assert.That(TeamForgeYamlMerge.Merge(before, mine, before.Replace("m_Name: Window", "m_Name: Skylight"))?.Text, Does.Contain("guid: bb").And.Contain("Skylight"));
+        }
+
+        [Test]
         public void TheSameValueStaysAsItWasSharedFirst()
         {
             var before = Text(Before);

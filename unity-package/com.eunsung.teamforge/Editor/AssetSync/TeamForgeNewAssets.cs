@@ -1106,6 +1106,7 @@ namespace EunSung.TeamForge
                         var merged = isChangedHere && !isEdited ? MergeOf(file, here, before, text) : null;
                         if (isEdited || (isChangedHere && merged?.HasOverlap != false)) KeepCopy(here, isEdited);
                         KeepText(guid, text);
+                        ForgetUndoOf(here);
                         if (merged == null) WriteNamed(here, file.asset, text, hash);
                         else
                         {
@@ -1153,6 +1154,12 @@ namespace EunSung.TeamForge
             finally { AssetDatabase.StopAssetEditing(); }
             if (replaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
+        }
+
+        // Undo of a brush stroke or a new state brings back all of the asset as it was before, without what a teammate did since.
+        internal static void ForgetUndoOf(string path)
+        {
+            foreach (var part in AssetDatabase.LoadAllAssetsAtPath(path)) if (part != null) Undo.ClearUndo(part);
         }
 
         private static void WriteNamed(string path, string asset, string text, string hash)
