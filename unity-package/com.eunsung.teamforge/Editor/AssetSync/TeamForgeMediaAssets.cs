@@ -365,7 +365,7 @@ namespace EunSung.TeamForge
             if (isNew) Fresh.Add(guid);
             TeamForgeNewAssets.SetOnlyHere(guid, true);
             if (Fresh.Contains(guid) || Shared.ContainsKey(guid) || ToGet.ContainsKey(guid)) Noted.Add(guid);
-            else if (Unknown.Add(guid)) NotShared(guid, path, ("it was changed before TeamForge had read what it replaces", "TeamForge가 바꾸기 전 내용을 읽기 전에 바뀌었습니다"));
+            else if (Unknown.Add(guid)) NotShared(guid, path, TeamForgeNewAssets.ChangedTooSoon);
             return true;
         }
 
@@ -377,6 +377,21 @@ namespace EunSung.TeamForge
             Fresh.Add(guid);
             Changed.Add(guid);
             ToRead.Add(guid);
+            return true;
+        }
+
+        // Someone deleted it, and now it is back or used again, as it is here. False for a file that is none of these.
+        internal static bool ShareAgain(string guid, string path)
+        {
+            if (!_isOn || !IsMedia(path)) return false;
+            ToTakeBack.Remove(guid);
+            // Otherwise a teammate's newer version is on its way.
+            if (ToGet.ContainsKey(guid)) return true;
+            Shared.Remove(guid);
+            Fresh.Add(guid);
+            Changed.Add(guid);
+            ToRead.Insert(0, guid);
+            TeamForgeNewAssets.SetOnlyHere(guid, true);
             return true;
         }
 
@@ -831,7 +846,7 @@ namespace EunSung.TeamForge
                     if (applied.outcome != "kept" && !string.IsNullOrEmpty(applied.path)) TeamForgeSharedDeletes.Returned(applied.asset);
                     if (applied.connectionId != connection)
                         Receive(new TeamForgeAssetMediaDto { asset = applied.asset, path = applied.path, sha256 = applied.sha256, size = applied.size,
-                            meta = applied.meta, replaces = applied.replaces, by = applied.by });
+                            meta = applied.meta, replaces = applied.replaces, by = applied.by }, true);
                     else if (_sent != null && applied.requestId == _sent.RequestId) Settle();
                     break;
                 case "asset_media_wanted":
@@ -896,7 +911,8 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        private static void Receive(TeamForgeAssetMediaDto file)
+        // `isNews` is false for what the Session had before, which may have been deleted here since.
+        private static void Receive(TeamForgeAssetMediaDto file, bool isNews = false)
         {
             if (!TryRead(file, out var meta, out var hash))
             {
@@ -917,7 +933,7 @@ namespace EunSung.TeamForge
                 NoteDeleted();
                 return;
             }
-            if (Shared.TryGetValue(file.asset, out var shared) && shared.Hash == hash) return;
+            if (Shared.TryGetValue(file.asset, out var shared) && shared.Hash == hash && (!isNews || TeamForgeNewAssets.IsHere(file.asset))) return;
             ToGet[file.asset] = new Wanted { File = file, Meta = meta, Hash = hash };
             // It may be here already, or have been changed here too.
             if (TeamForgeNewAssets.IsHere(file.asset)) ToRead.Insert(0, file.asset);
@@ -1093,6 +1109,7 @@ namespace EunSung.TeamForge
                 var path = File.Exists(place) || File.Exists(place + ".meta") ? AssetDatabase.GenerateUniqueAssetPath(place) : place;
                 // One that Unity did not notice yet, which would lose its settings here.
                 if (File.Exists(path)) throw new IOException($"'{path}' is another file");
+                if (path != place) TeamForgeNewAssets.NoteOtherName(file.asset, place, path);
                 File.WriteAllText(path + ".meta", wanted.Meta);
                 Put(PartOf(wanted), path);
                 paths.Add(path);

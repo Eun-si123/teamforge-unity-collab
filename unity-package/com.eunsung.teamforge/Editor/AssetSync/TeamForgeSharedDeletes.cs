@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -40,6 +41,9 @@ namespace EunSung.TeamForge
         // The user wants to go on with these.
         private static readonly HashSet<string> KeptHere = new HashSet<string>(StringComparer.Ordinal);
         private static readonly HashSet<string> Told = new HashSet<string>(StringComparer.Ordinal);
+        // Those that this user went on to use, and that went to everyone again.
+        private static readonly HashSet<string> Used = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly Regex AnyGuid = new Regex("(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", RegexOptions.CultureInvariant);
         private static double _nextCheck;
 
         internal static IReadOnlyList<Offer> Offers { get; private set; } = Array.Empty<Offer>();
@@ -59,6 +63,7 @@ namespace EunSung.TeamForge
         {
             Queue();
             Deleted.Clear();
+            Used.Clear();
         }
 
         private static void Queue()
@@ -118,10 +123,28 @@ namespace EunSung.TeamForge
                 else ToSend[guid] = path;
         }
 
-        // Undone in the file system, or by version control.
-        internal static void NoteBack(string guid)
+        // Undone in the file system, or by version control. False for one that was not deleted here.
+        internal static bool NoteBack(string guid)
         {
-            if (Gone.Remove(guid)) ToSend[guid] = string.Empty;
+            if (!Gone.Remove(guid)) return false;
+            ToSend[guid] = string.Empty;
+            return true;
+        }
+
+        // What goes to teammates names a file that one of them deleted, and they need it again for that.
+        internal static void NoteUse(string text)
+        {
+            if (Deleted.Count == 0 || string.IsNullOrEmpty(text)) return;
+            foreach (Match match in AnyGuid.Matches(text)) if (Deleted.ContainsKey(match.Value)) NoteUseOf(AssetDatabase.GUIDToAssetPath(match.Value));
+        }
+
+        // The same for an asset with all that it is made of.
+        internal static void NoteUseOf(string path)
+        {
+            if (Deleted.Count == 0 || string.IsNullOrEmpty(path)) return;
+            foreach (var used in AssetDatabase.GetDependencies(path, true))
+                if (AssetDatabase.AssetPathToGUID(used) is var guid && Deleted.ContainsKey(guid) && TeamForgeNewAssets.IsHere(guid) && !IsOnItsWay(guid) && Used.Add(guid))
+                    TeamForgeNewAssets.ShareAgain(guid);
         }
 
         // Someone shared the file itself again.
@@ -142,6 +165,7 @@ namespace EunSung.TeamForge
             Deleted.Remove(guid);
             KeptHere.Remove(guid);
             Told.Remove(guid);
+            Used.Remove(guid);
         }
 
         // Once this Session's assets are known.
@@ -158,8 +182,11 @@ namespace EunSung.TeamForge
             foreach (var pair in ToSend)
             {
                 if (deletes.Count == MaximumInMessage) break;
+                // The file itself says that it is back, and whoever deleted theirs gets it with that.
+                if (pair.Value.Length == 0 && IsOnItsWay(pair.Key)) continue;
                 deletes.Add(new TeamForgeAssetDeleteDto { asset = pair.Key, path = pair.Value });
             }
+            if (deletes.Count == 0) return;
             var message = new AssetDeletesMessage
             {
                 type = "asset_deletes",

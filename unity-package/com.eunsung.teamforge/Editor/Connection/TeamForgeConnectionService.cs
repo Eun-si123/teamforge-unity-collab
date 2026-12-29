@@ -1869,6 +1869,7 @@ namespace EunSung.TeamForge
                 return false;
             }
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
+            TeamForgeSharedDeletes.NoteUse(json);
             if (isBatched)
             {
                 AddToRealtimeBatch(prepared);

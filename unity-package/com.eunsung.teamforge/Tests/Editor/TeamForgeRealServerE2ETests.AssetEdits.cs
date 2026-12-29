@@ -20,6 +20,48 @@ namespace EunSung.TeamForge.Tests
         private const string Text = TeamForgeComponentEdits.Text;
 
         [UnityTest]
+        public IEnumerator RealServer_WhatAnotherProgramWritesIntoAMaterialIsShared()
+        {
+            Material paint = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                paint = NewAsset(new Material(Shader.Find("Standard")), "Paint.mat");
+                new GameObject("Wall");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-written-outside");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+                var (path, id) = (AssetDatabase.GetAssetPath(paint), TeamForgeAssetReference.Of(paint));
+                var text = File.ReadAllText(path);
+                Assert.That(text, Does.Contain("m_CustomRenderQueue: -1"));
+                // Nobody selected it, and nothing in Unity changed it.
+                File.WriteAllText(path, text.Replace("m_CustomRenderQueue: -1", "m_CustomRenderQueue: 2450"));
+                AssetDatabase.ImportAsset(path);
+                yield return Until(() => teammate.AssetValue(id, "m_CustomRenderQueue") == "2450" && !TeamForgeAssetEditService.HasUnsent, "what was written into it");
+
+                // What Unity saves was noticed as it was edited, so saving a teammate's value is no edit of mine.
+                teammate.EditAsset(id, typeof(Material), ("float:_Metallic", Number, "0.75"));
+                yield return Until(() => paint.GetFloat("_Metallic") == 0.75f, "the teammate's value");
+                AssetDatabase.SaveAssets();
+                teammate.EditAsset(id, typeof(Material), ("float:_Metallic", Number, "0.5"));
+                yield return UntilAssetsAgree(teammate, id, paint);
+                Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.5f));
+
+                // A teammate's new file at a place that is taken here gets another name, and the user hears of it.
+                var other = Guid.NewGuid().ToString("N");
+                teammate.MakeAsset(other + ":2100000", path, text);
+                yield return Until(() => TeamForgeNewAssets.IsHere(other), "the other Material");
+                var otherPath = AssetDatabase.GUIDToAssetPath(other);
+                Assert.That(otherPath, Is.Not.EqualTo(path));
+                Assert.That(new List<TeamForgeDifferences.Item>(TeamForgeDifferences.Items).Find(item => item.key == other)?.korean, Does.Contain(otherPath));
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var made in new[] { path, otherPath }) AssetDatabase.DeleteAsset(made);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
         {
             Material paint = null;

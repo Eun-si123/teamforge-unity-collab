@@ -48,6 +48,7 @@ namespace EunSung.TeamForge
                 if (!TeamForgeConnectionService.PrefabOverridesAvailable &&
                     parent != null && PrefabUtility.IsPartOfPrefabInstance(parent.gameObject)) continue;
                 var assetPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance);
+                TeamForgeSharedDeletes.NoteUseOf(assetPath);
                 if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal) ||
                     TeamForgeNewAssets.IsPrefabOnlyHere(assetPath)) continue;
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);

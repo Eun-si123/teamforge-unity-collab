@@ -295,15 +295,29 @@ namespace EunSung.TeamForge
 #endif
                 if (!TeamForgeAssetEdits.IsShareable(asset)) NoteBaseline(AssetDatabase.GetAssetPath(asset), DateTime.MinValue);
                 if (!TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) continue;
-                var entry = EntryOf(reference, asset);
                 // Without a connection, only a change to what this Editor saw before can be told from what
                 // teammates did meanwhile. A tool changes one that nobody selected, and its file has what it was.
-                if (_connection.Length == 0) entry.Shared ??= TeamForgeAssetEdits.ReadSaved(asset);
-                if (entry.Shared != null || _connection.Length != 0) MarkChanged(reference);
-                else Notice(reference, $"What was changed in '{asset.name}' without a connection is not shared, because TeamForge had not read it before. " +
-                    "Teammates get it with the next Project Baseline.",
-                    $"연결이 끊긴 동안 '{asset.name}'에서 바꾼 것은 공유되지 않습니다. TeamForge가 바꾸기 전 값을 읽지 못했습니다. Host가 Project를 다시 올리면 전달됩니다.");
+                if (_connection.Length == 0) EntryOf(reference, asset).Shared ??= TeamForgeAssetEdits.ReadSaved(asset);
+                NoteChanged(reference, asset);
             }
+        }
+
+        // By another program, or by a tool that writes the file itself.
+        internal static void NoteWrittenOutside(string path)
+        {
+            var asset = AssetDatabase.LoadMainAssetAtPath(path);
+            if (_session.Length == 0 || !TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) return;
+            var entry = EntryOf(reference, asset);
+            if (entry.Shared == null) NoteChanged(reference, asset);
+            else if (!entry.Changed) NoteDifference(reference, entry);
+        }
+
+        private static void NoteChanged(string reference, Object asset)
+        {
+            if (EntryOf(reference, asset).Shared != null || _connection.Length != 0) MarkChanged(reference);
+            else Notice(reference, $"What was changed in '{asset.name}' without a connection is not shared, because TeamForge had not read it before. " +
+                "Teammates get it with the next Project Baseline.",
+                $"연결이 끊긴 동안 '{asset.name}'에서 바꾼 것은 공유되지 않습니다. TeamForge가 바꾸기 전 값을 읽지 못했습니다. Host가 Project를 다시 올리면 전달됩니다.");
         }
 
         // Data that painting a Terrain or a bake writes: too large to send while
@@ -537,6 +551,7 @@ namespace EunSung.TeamForge
                     $"'{entry.Asset.name}'은(는) 값이 너무 많아 고치는 동안 공유할 수 없습니다. 파일을 직접 전달하세요.");
                 return false;
             }
+            foreach (var value in values) TeamForgeSharedDeletes.NoteUse(value.value);
             if (!TeamForgeConnectionService.SendAssetEdit(message))
             {
                 entry.Changed = true;

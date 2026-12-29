@@ -55,6 +55,10 @@ import {
 } from "./component-property-transaction.mjs";
 import { inspectComponentRecoveryPreview } from "./component-property-recovery-preview.mjs";
 
+// Whoever deleted a file hears of it when it is shared again, also where the Session kept it.
+const orBack = (session, { asset, path, data }, outcome) =>
+  outcome === "kept" && path !== "" && data !== "" && session.assetDeletes.has(asset.slice(0, 32)) ? "added" : outcome;
+
 export const AUTHORITY_EFFECTS = Object.freeze({
   SEND: "send",
   BROADCAST: "broadcast",
@@ -1045,7 +1049,7 @@ export class SessionAuthority {
     if (message.userId !== connection.userId) return refuse("asset_file_identity_mismatch", "Asset files can only be sent with this connection's identity.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
-    const outcome = commitAssetFile(active.session, message);
+    const outcome = orBack(active.session, message, commitAssetFile(active.session, message));
     if (outcome === "asset_files_limit") return refuse(outcome, "This Session cannot hold more new asset files.");
     if (outcome === "asset_file_outdated") return refuse(outcome, "A teammate changed this file first.");
     const { asset, path, data } = message;
@@ -1067,7 +1071,7 @@ export class SessionAuthority {
     if (isCode(message) && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
-    const outcome = assetMediaOutcome(active.session, message, this.config, true);
+    const outcome = orBack(active.session, message, assetMediaOutcome(active.session, message, this.config, true));
     if (outcome === "wanted") return { effects: [], wanted: true };
     if (outcome === "asset_media_outdated") return refuse(outcome, "A teammate changed this file first.");
     if (outcome === "asset_media_too_large") return refuse(outcome, `A media file can be at most ${this.config.maxAssetMediaFileBytes} bytes.`);
