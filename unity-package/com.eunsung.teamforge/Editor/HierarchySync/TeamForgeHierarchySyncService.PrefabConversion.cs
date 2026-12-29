@@ -52,17 +52,24 @@ namespace EunSung.TeamForge
             // A teammate changed a Prefab, and is about to say what that did to
             // its instances here.
             internal static double LeftToTeammateSince = double.NegativeInfinity;
+            // What this user changed meanwhile.
+            internal static readonly HashSet<GameObject> EditedSince = new HashSet<GameObject>();
+            // The object of each retired row, until that one is deleted for everyone.
+            internal static readonly Dictionary<string, GameObject> Outgoing = new Dictionary<string, GameObject>(StringComparer.Ordinal);
 
             internal static void Forget(string key)
             {
                 ByKey.Remove(key);
                 Retired.Remove(key);
+                Outgoing.Remove(key);
             }
 
             internal static void Clear()
             {
                 ByKey.Clear();
                 Retired.Clear();
+                Outgoing.Clear();
+                EditedSince.Clear();
                 Shapes.Clear();
                 Settled.Clear();
                 Applied.Clear();
@@ -182,7 +189,56 @@ namespace EunSung.TeamForge
                 foreach (var pair in LocalObjectByKey)
                     if (pair.Value != null && Authoritative.TryPeekByKey(pair.Key, out var row) && NeedsRenewal(pair.Key, row, PrefabLinkOf(pair.Value))) return true;
             PrefabLinks.LeftToTeammateSince = double.NegativeInfinity;
+            PrefabLinks.EditedSince.Clear();
             return false;
+        }
+
+        // An instance is made anew as its row says, so what this user changes in it goes out before that.
+        private static bool SendEditOfInstance()
+        {
+            foreach (var target in new List<GameObject>(PrefabLinks.EditedSince))
+            {
+                // A part can have its new name from the Prefab.
+                if (target != null && TryFindSharedRow(target, out var row) && !ParentLockedByOther(row.SceneId, row.ObjectId) &&
+                    TeamForgeColliderSyncService.IsSceneEditReady(row.SceneId) &&
+                    (!PrefabUtility.IsPartOfPrefabInstance(target) || PrefabUtility.IsOutermostPrefabInstanceRoot(target)))
+                {
+                    var edited = row.Clone();
+                    edited.Name = NameOf(target);
+                    var isActiveShared = TeamForgeConnectionService.HierarchyActiveStateAvailable && !string.IsNullOrEmpty(row.ActiveState) &&
+                        !TeamForgeAnimationPreview.DrivesActive(target);
+                    if (isActiveShared) edited.ActiveState = TeamForgeHierarchyState.ActiveStateOf(target);
+                    var isDifferent = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && row.TracksObjectSettings && row.ObjectSettingsDiffer(target);
+                    if (isDifferent) edited.CaptureObjectSettings(target);
+                    var kind = edited.Name != row.Name ? "rename_object" : edited.ActiveState != row.ActiveState ? "set_active_state"
+                        : isDifferent ? "set_object_settings" : null;
+                    if (kind != null)
+                    {
+                        SendOperation(CreateOperation(kind, edited, row));
+                        return true;
+                    }
+                }
+                PrefabLinks.EditedSince.Remove(target);
+            }
+            return false;
+        }
+
+        // What teammates changed in an object that is made anew goes along with it.
+        private static void TakeEditsOfOutgoing()
+        {
+            if (PrefabLinks.Outgoing.Count == 0 || ComponentEdits.ToApply.Count == 0) return;
+            foreach (var key in new List<string>(ComponentEdits.ToApply))
+                if (PrefabLinks.Outgoing.ContainsKey(key) && ComponentEdits.ToApply.Remove(key)) ApplySharedComponentEdits(key);
+        }
+
+        private static void TakeEditOfOutgoing(TeamForgeHierarchyState row)
+        {
+            var key = Key(row.SceneId, row.ObjectId);
+            if (!PrefabLinks.Outgoing.TryGetValue(key, out var target) || target == null || !Authoritative.TryPeekByKey(key, out var before)) return;
+            if (row.Name != before.Name) target.name = row.Name;
+            if (row.ActiveState != before.ActiveState && TeamForgeHierarchyState.TryGetActiveSelf(row.ActiveState, out var isActive)) target.SetActive(isActive);
+            if (row.TracksObjectSettings && (row.Tag != before.Tag || row.Layer != before.Layer || row.StaticFlags != before.StaticFlags)) row.ApplyObjectSettings(target);
+            RecordPrefabOverride(target, target);
         }
 
         // What it is here, by PrefabLinkOf, and what teammates have.
@@ -351,10 +407,13 @@ namespace EunSung.TeamForge
                 PrefabLinks.Waiting |= locked;
                 if (locked || members.Count == 0) continue;
                 foreach (var key in members)
+                    if (ComponentEdits.ToApply.Remove(key)) ApplySharedComponentEdits(key);
+                foreach (var key in members)
                 {
                     var target = LocalObjectByKey[key];
                     LocalObjectByKey[key] = null;
                     PrefabLinks.Retired.Add(key);
+                    PrefabLinks.Outgoing[key] = target;
                     if (Authoritative.TryPeekByKey(key, out var row) && TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId))
                         TeamForgeHierarchyIdentityRegistry.Retire(row.ObjectId);
                     TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);

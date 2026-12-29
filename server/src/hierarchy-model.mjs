@@ -1126,6 +1126,16 @@ function hasSeenWhatItEdits(session, message, key, ownRevisions) {
   // list before was news to the first of them already, and its name is not what a move changes.
   if (target?.hierarchyRevision > seen && !(message.kind === "reparent_object" && ownRevisions?.has(target.hierarchyRevision))) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
+  // An instance whose Prefab changed is deleted and made again, as its Editor has it. A value that a
+  // teammate changed in it just before has to be there first.
+  if (message.kind === "delete_object" && target) {
+    const objects = session.hierarchyObjects;
+    const sceneId = message.sceneId.trim();
+    for (const id of descendantsIncluding(objects, sceneId, message.objectId.trim())) {
+      const revision = objects.get(objectKey(sceneId, id))?.hierarchyRevision;
+      if (revision > seen && !ownRevisions?.has(revision)) return false;
+    }
+  }
   if (!hasSeenChildrenItEdits(session, message, seen, target, ownRevisions)) return false;
   return message.kind !== "reparent_object" || (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
 }

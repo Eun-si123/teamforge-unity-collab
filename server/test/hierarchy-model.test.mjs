@@ -801,6 +801,9 @@ test("a teammate's paste elsewhere does not make a structural edit stale (#1143)
   expect("stale_revision", ["delete_object", {}], under("child"));
   expect("stale_revision", ["delete_object", {}], under("inner"));
   expect("stale_revision", ["delete_object", {}, "parent"], under("inner"));
+  expect("stale_revision", ["delete_object", {}], ["rename_object", { objectId: "inner", name: "Renamed" }]);
+  expect("stale_revision", ["delete_object", {}, "parent"], ["rename_object", { objectId: "inner", name: "Renamed" }]);
+  expect("applied", ["delete_object", {}], ["rename_object", { objectId: "target", name: "Renamed" }]);
   // What it names was deleted or moved: the sender hears of that first.
   expect("stale_revision", create, deleted("parent"));
   expect("stale_revision", move, deleted("target"));

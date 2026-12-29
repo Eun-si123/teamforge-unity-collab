@@ -127,8 +127,9 @@ namespace EunSung.TeamForge
                 return;
             }
             // A closed Scene reads its rows again when it is opened.
-            if (!Authoritative.TryPeekByKey(key, out var state) || state.ComponentEdits == null ||
-                !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null) return;
+            if (!Authoritative.TryPeekByKey(key, out var state) || state.ComponentEdits == null) return;
+            if (!PrefabLinks.Outgoing.TryGetValue(key, out var target)) TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target);
+            if (target == null) return;
             var failed = BuildSharedComponents(key, state, target, out var unsent);
             foreach (var shared in state.ComponentEdits)
             {

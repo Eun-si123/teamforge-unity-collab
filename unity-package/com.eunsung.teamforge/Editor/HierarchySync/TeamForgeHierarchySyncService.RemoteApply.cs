@@ -47,7 +47,11 @@ namespace EunSung.TeamForge
                     foreach (var state in GetRemotePlacementApplyOrder(message, changed))
                     {
                         if (keepsUnsent && WentAlong(message, state, scene)) continue;
-                        if (_receivedSnapshot && KeepsUnsentDeletion(state)) continue;
+                        if (_receivedSnapshot && KeepsUnsentDeletion(state))
+                        {
+                            TakeEditOfOutgoing(state);
+                            continue;
+                        }
                         var applyTransform =
                             (message.kind == "create_object" || message.kind == "reparent_object") &&
                             (state.ObjectId == message.objectId ||
