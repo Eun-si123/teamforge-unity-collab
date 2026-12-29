@@ -87,7 +87,8 @@ Transform:
         public void ATilemapThatBothPaintedIsNotPutTogether()
         {
             // A cell says which tile of the list it has, and both made that list longer.
-            string Painted(string cell, string tile) => Text(Before) + "--- !u!1839735485 &40\nTilemap:\n  m_GameObject: {fileID: 20}\n  m_Tiles:\n" +
+            string Painted(string cell, string tile) => Text(Before).Replace("  - component: {fileID: 22}\n", "  - component: {fileID: 22}\n  - component: {fileID: 40}\n") +
+                "--- !u!1839735485 &40\nTilemap:\n  m_GameObject: {fileID: 20}\n  m_Tiles:\n" +
                 "  - first: {x: 0, y: 0, z: 0}\n    second:\n      m_TileIndex: 0\n" + cell +
                 "  m_TileAssetArray:\n  - m_RefCount: 1\n    m_Data: {fileID: 1, guid: aa, type: 2}\n" + tile;
             string Cell(int x) => $"  - first: {{x: {x}, y: 0, z: 0}}\n    second:\n      m_TileIndex: 1\n";
