@@ -21,7 +21,8 @@ namespace EunSung.TeamForge.Tests
                 yield return live.Connect("ci-folders");
                 yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
                 var home = AssetDatabase.GenerateUniqueAssetPath(live.Folder + "/Folders");
-                string PlaceOf(string guid) => AssetDatabase.GUIDToAssetPath(guid);
+                // Unity still says where a deleted one was.
+                string PlaceOf(string guid) => AssetDatabase.GUIDToAssetPath(guid) is var place && (File.Exists(place) || Directory.Exists(place)) ? place : null;
                 string SharedPlaceOf(string guid) => teammate.Folders.TryGetValue(guid, out var place) ? place : null;
 
                 // Mine, with nothing in them.

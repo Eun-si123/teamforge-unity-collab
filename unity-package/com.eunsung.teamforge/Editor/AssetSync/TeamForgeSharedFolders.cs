@@ -50,7 +50,7 @@ namespace EunSung.TeamForge
             if (deleted.Length == 0 || Places.Count == 0) return;
             var gone = new HashSet<string>(deleted, StringComparer.Ordinal);
             foreach (var place in Places)
-                if (gone.Contains(place.Value) && !AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(place.Key))) ToSend.Add(place.Key);
+                if (gone.Contains(place.Value) && PlaceHere(place.Key) == null) ToSend.Add(place.Key);
         }
 
         internal static void Update()
@@ -83,7 +83,7 @@ namespace EunSung.TeamForge
         {
             var paths = new List<string>();
             foreach (var guid in ToRemove)
-                if (AssetDatabase.GUIDToAssetPath(guid) is var path && AssetDatabase.IsValidFolder(path)) paths.Add(path);
+                if (PlaceHere(guid) is { } path) paths.Add(path);
             ToRemove.Clear();
             // What is in a folder before the folder.
             paths.Sort((one, other) => other.Length.CompareTo(one.Length));
@@ -104,16 +104,15 @@ namespace EunSung.TeamForge
             var values = new List<TeamForgeComponentValueDto>();
             foreach (var guid in new List<string>(ToSend))
             {
-                var path = AssetDatabase.GUIDToAssetPath(guid);
-                var isHere = AssetDatabase.IsValidFolder(path);
+                var path = PlaceHere(guid);
                 Places.TryGetValue(guid, out var known);
                 if (Sent.TryGetValue(guid, out var sent)) known = sent;
-                if (isHere ? path == known || !IsFolderPath(path) || (known == null && Places.Count + Sent.Count >= MaximumFolders) : string.IsNullOrEmpty(known))
+                if (path != null ? path == known || !IsFolderPath(path) || (known == null && Places.Count + Sent.Count >= MaximumFolders) : string.IsNullOrEmpty(known))
                 {
                     ToSend.Remove(guid);
                     continue;
                 }
-                values.Add(new TeamForgeComponentValueDto { path = Prefix + guid, kind = isHere ? TeamForgeComponentEdits.Text : TeamForgeAssetEdits.Gone, value = isHere ? path : string.Empty });
+                values.Add(new TeamForgeComponentValueDto { path = Prefix + guid, kind = path != null ? TeamForgeComponentEdits.Text : TeamForgeAssetEdits.Gone, value = path ?? string.Empty });
                 if (values.Count == MaximumInMessage) break;
             }
             if (values.Count == 0 || !TeamForgeConnectionService.SendAssetEdit(new AssetEditMessage
@@ -163,9 +162,13 @@ namespace EunSung.TeamForge
         {
             for (var folder = ParentOf(path); folder != "Assets" && !Directory.Exists(folder); folder = ParentOf(folder))
                 foreach (var place in Places)
-                    if (place.Value == folder && AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(place.Key))) return true;
+                    if (place.Value == folder && PlaceHere(place.Key) != null) return true;
             return false;
         }
+
+        // Null for one that is not here. Unity still says where a deleted one was, and another can be there now.
+        private static string PlaceHere(string guid) => AssetDatabase.GUIDToAssetPath(guid) is { Length: > 0 } path &&
+            AssetDatabase.IsValidFolder(path) && AssetDatabase.AssetPathToGUID(path) == guid ? path : null;
 
         private static string ParentOf(string path) => path.Substring(0, path.LastIndexOf('/'));
 
@@ -173,8 +176,8 @@ namespace EunSung.TeamForge
         private static bool Place(string guid, string path)
         {
             if (Directory.Exists(path) || File.Exists(path)) return false;
-            var here = AssetDatabase.GUIDToAssetPath(guid);
-            if (!AssetDatabase.IsValidFolder(here))
+            var here = PlaceHere(guid);
+            if (here == null)
             {
                 TeamForgeNewAssets.EnsureFolder(path);
                 return true;
@@ -194,7 +197,7 @@ namespace EunSung.TeamForge
             // Two people can have made one at the same time.
             foreach (var place in Places)
                 if (place.Value == folder && (guid == null || string.CompareOrdinal(place.Key, guid) < 0)) guid = place.Key;
-            if (guid == null || AssetDatabase.IsValidFolder(AssetDatabase.GUIDToAssetPath(guid)) || Directory.Exists(folder) || File.Exists(folder + ".meta")) return false;
+            if (guid == null || PlaceHere(guid) != null || Directory.Exists(folder) || File.Exists(folder + ".meta")) return false;
             File.WriteAllText(folder + ".meta", $"fileFormatVersion: 2\nguid: {guid}\nfolderAsset: yes\nDefaultImporter:\n  externalObjects: {{}}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n");
             Directory.CreateDirectory(folder);
             AssetDatabase.ImportAsset(folder);
