@@ -2,7 +2,7 @@
 // Local, read-only pre-push gate for owner-directed Agent commits.
 // Inspect the exact unpublished Git objects, including metadata and trailers.
 // This intentionally does NOT impersonate or override independent contributors.
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 
 const owner = 'Eun-si123';
 const ownerMail = '267835237+Eun-si123@users.noreply.github.com';
@@ -57,24 +57,45 @@ if (import.meta.main) {
     process.exitCode=2;
   } else {
     try {
-      runGit('rev-parse','--verify',base+'^{commit}');
-      runGit('merge-base','--is-ancestor',base,'HEAD');
-      const hashes=runGit('rev-list','--reverse',base+'..HEAD').trim().split(/\s+/).filter(Boolean);
-      if (!hashes.length) throw new Error('no new commits in range');
-      if (hashes.length>250) throw new Error('too many commits for a bounded audit');
-      let failures=0;
-      for (const hash of hashes) {
-        const raw=runGit('show','--no-patch','--format=%an%x00%ae%x00%cn%x00%ce%x00%B',hash);
-        const issues=inspectLocalCommit(parseCommit(raw));
-        for (const reason of issues) {
-          console.error('Commit '+hash.slice(0,12)+': '+reason);
-          failures++;
+      // Pin both ends, then consume the entire Git range incrementally. A
+      // successful exit from the enumerator is required even after valid rows.
+      const baseHash=runGit('rev-parse','--verify',base+'^{commit}').trim();
+      const headHash=runGit('rev-parse','--verify','HEAD^{commit}').trim();
+      runGit('merge-base','--is-ancestor',baseHash,headHash);
+      const range=baseHash+'..'+headHash;
+      const expected=runGit('rev-list','--count',range).trim();
+      const child=spawn('git',['rev-list','--reverse',range],{stdio:['ignore','pipe','ignore']});
+      const completed=new Promise(resolve=>{
+        child.once('error',()=>resolve(false));
+        child.once('close',code=>resolve(code===0));
+      });
+      let failures=0,count=0,pending='';
+      try {
+        for await (const chunk of child.stdout) {
+          const lines=(pending+chunk.toString('utf8')).split('\n');
+          pending=lines.pop();
+          for (const hash of lines) {
+            if (hash.length!==headHash.length || !/^[0-9a-f]+$/.test(hash)) throw new Error('invalid commit hash');
+            const raw=runGit('show','--no-patch','--format=%an%x00%ae%x00%cn%x00%ce%x00%B',hash);
+            for (const reason of inspectLocalCommit(parseCommit(raw))) {
+              console.error('Commit '+hash.slice(0,12)+': '+reason);
+              failures++;
+            }
+            count++;
+          }
+          if (pending.length>headHash.length) throw new Error('invalid commit hash');
         }
+        if (!await completed || pending || !count || String(count)!==expected) throw new Error('incomplete commit range');
+      } finally {
+        if (child.exitCode===null && child.signalCode===null) child.kill();
+        await completed;
       }
+      if (runGit('rev-parse','--verify',base+'^{commit}').trim()!==baseHash ||
+          runGit('rev-parse','--verify','HEAD^{commit}').trim()!==headHash) throw new Error('commit range changed');
       if (failures) {
         console.error('Pre-push identity check blocked owner-directed Agent publication; sanitize unpublished commits before pushing.');
         process.exitCode=1;
-      } else console.log('Pre-push identity check passed for '+hashes.length+' local owner-directed Agent commit(s).');
+      } else console.log('Pre-push identity check passed for '+count+' local owner-directed Agent commit(s).');
     } catch {
       console.error('Pre-push identity check could not establish a complete safe commit range');
       process.exitCode=2;
