@@ -171,7 +171,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ExtendedColliderCapabilityIsOptInAndRequiresExplicitHelloAck()
+        public void ExtendedColliderCapabilityIsOptInAndRequiresExplicitHelloAck()
         {
             Assert.That(TeamForgeProtocol.Serialize(new HelloMessage()), Does.Not.Contain("supportsExtendedCollider"));
             Assert.That(TeamForgeProtocol.Serialize(new ComponentRecoveryPreviewHelloMessage()), Does.Not.Contain("supportsExtendedCollider"));
@@ -218,7 +218,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ComponentPreviewResetClearsPendingAndExpiredStateWithoutLyingAboutOptIn()
+        public void ComponentPreviewResetClearsPendingAndExpiredStateWithoutLyingAboutOptIn()
         {
             using (var fixture = new ComponentPreviewStateFixture())
             {

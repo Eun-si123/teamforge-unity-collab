@@ -43,7 +43,7 @@ namespace EunSung.TeamForge.Tests
 
         // Each that the English has a text for.
         [Test]
-        [Category("Trial")] public void WhatToDoAboutAFailureIsThereInKorean([Values("scene_baseline_mismatch", "project_identity_mismatch", "port_conflict", "durable_store_busy", "lifecycle_identity_mismatch",
+        public void WhatToDoAboutAFailureIsThereInKorean([Values("scene_baseline_mismatch", "project_identity_mismatch", "port_conflict", "durable_store_busy", "lifecycle_identity_mismatch",
             "project_registry_limit", "access_code_incorrect", "invalid_authentication_token", "coordinator_timeout", "durable_session_archive_failed", "case_collision",
             "teamforge_package_not_transferable", "external_local_package", "non_nfc_path", "non_portable_path", "windows_reserved_path", "invalid_path_control", "symlink_rejected",
             "metadata_too_large", "teamforge_version_mismatch", "incompatible_project_descriptor", "host_direct_peer_unavailable", "host_runtime_exited", "host_commit_reply_timeout",
@@ -59,7 +59,7 @@ namespace EunSung.TeamForge.Tests
         });
 
         [Test]
-        [Category("Trial")] public void HostReviewsSayTheSameInKorean() => InKorean(() =>
+        public void HostReviewsSayTheSameInKorean() => InKorean(() =>
         {
             var review = new TeamForgeHostFlow.Review { added = 3, changed = 41, deleted = 5, totalFiles = 900, omitted = 21, omittedPreview = new[] { "Assets/Secrets" }, changedPreview = new[] { "Assets/Tree.mat" } };
             var text = TeamForgeHostFlow.PublishReviewText(review);
@@ -73,7 +73,7 @@ namespace EunSung.TeamForge.Tests
         });
 
         [Test]
-        [Category("Trial")] public void PublishReviewNamesWhatGuestsDoNotGet()
+        public void PublishReviewNamesWhatGuestsDoNotGet()
         {
             var review = new TeamForgeHostFlow.Review { firstPublish = true, omitted = 21, omittedPreview = new[] { "Assets/Secrets" } };
             StringAssert.Contains("Not sent, because of their names (21)", TeamForgeHostFlow.PublishReviewText(review));
@@ -153,7 +153,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("non_nfc_path")]
         [TestCase("windows_reserved_path")]
         [TestCase("symlink_rejected")]
-        [Category("Trial")] public void AProjectThatCannotBeSharedSaysWhatToDo(string code) =>
+        public void AProjectThatCannotBeSharedSaysWhatToDo(string code) =>
             Assert.That(TeamForgeRecoveryUx.FromStableCode(code).Message, Does.Contain("Technical Details names").And.Contain("start again"));
 
         [Test]

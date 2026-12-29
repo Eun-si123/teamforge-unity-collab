@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEngine;
 
@@ -10,11 +11,21 @@ namespace EunSung.TeamForge
     // every Editor that had it before knows which class it is now.
     internal static class TeamForgeScriptClasses
     {
-        private const string KnownKey = "TeamForge.ScriptClasses.Known";
-        private const string RenamedKey = "TeamForge.ScriptClasses.Renamed";
+        // A Session can go on tomorrow, and a class can get its new name while Unity is closed.
+        private static string MemoryPath => Path.Combine(Directory.GetCurrentDirectory(), "Library", "TeamForge", "ScriptClasses-v1.json");
 
-        // The type name a class has now, by each it had before. Kept until Unity is closed, as compiling forgets it.
-        private static readonly Dictionary<string, string> Renamed = Read(RenamedKey);
+        [Serializable]
+        private sealed class Memory
+        {
+            // In pairs: the GUID of a script and its class, and an earlier class and what it is now.
+            public string[] known = Array.Empty<string>();
+            public string[] renamed = Array.Empty<string>();
+        }
+
+        private static Memory _memory = Recall(MemoryPath);
+
+        // The type name a class has now, by each it had before.
+        private static readonly Dictionary<string, string> Renamed = Pairs(_memory.renamed);
 
         // At the start of each connection, and so after each compile.
         internal static void Look()
@@ -24,9 +35,12 @@ namespace EunSung.TeamForge
                 if (script != null && AssetDatabase.GetAssetPath(script) is { } path && path.StartsWith("Assets/", StringComparison.Ordinal) && script.GetClass() is { } type &&
                     (typeof(MonoBehaviour).IsAssignableFrom(type) || typeof(ScriptableObject).IsAssignableFrom(type)))
                     now[AssetDatabase.AssetPathToGUID(path)] = TeamForgeComponentProperties.TypeNameOf(type);
-            Note(Read(KnownKey), now);
-            Write(KnownKey, now);
-            Write(RenamedKey, Renamed);
+            var before = Pairs(_memory.known);
+            Note(before, now);
+            // One that has no class at the moment, as while its file and its class have different names, can have one again.
+            foreach (var pair in before)
+                if (!now.ContainsKey(pair.Key) && File.Exists(AssetDatabase.GUIDToAssetPath(pair.Key))) now[pair.Key] = pair.Value;
+            Remember(MemoryPath, now, Renamed);
         }
 
         // By the GUID of each script.
@@ -37,8 +51,9 @@ namespace EunSung.TeamForge
                 if (!now.TryGetValue(pair.Key, out var called) || called == pair.Value || Type.GetType(pair.Value, throwOnError: false) != null) continue;
                 foreach (var former in new List<string>(Renamed.Keys)) if (Renamed[former] == pair.Value) Renamed[former] = called;
                 Renamed[pair.Value] = called;
-                Renamed.Remove(called);
             }
+            // A class of its own again, as when a new script is given the name that another had.
+            foreach (var called in now.Values) Renamed.Remove(called);
         }
 
         internal static string NowCalled(string type) => Renamed.TryGetValue(type, out var called) ? called : type;
@@ -67,23 +82,50 @@ namespace EunSung.TeamForge
             return all.ToArray();
         }
 
-        private static Dictionary<string, string> Read(string key)
+        private static Memory Recall(string path)
+        {
+            try
+            {
+                if (File.Exists(path) && JsonUtility.FromJson<Memory>(File.ReadAllText(path)) is { known: { }, renamed: { } } memory) return memory;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is ArgumentException) { }
+            // Then it is as in a Project that is new here.
+            return new Memory();
+        }
+
+        private static void Remember(string path, Dictionary<string, string> known, Dictionary<string, string> renamed)
+        {
+            var before = JsonUtility.ToJson(_memory);
+            _memory = new Memory { known = Lines(known), renamed = Lines(renamed) };
+            var text = JsonUtility.ToJson(_memory);
+            if (text == before) return;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, text);
+            }
+            // It is still known until Unity compiles or is closed.
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+        }
+
+        private static Dictionary<string, string> Pairs(string[] lines)
         {
             var pairs = new Dictionary<string, string>(StringComparer.Ordinal);
-            var lines = SessionState.GetString(key, string.Empty).Split('\n');
             for (var index = 0; index + 1 < lines.Length; index += 2) pairs[lines[index]] = lines[index + 1];
             return pairs;
         }
 
-        private static void Write(string key, Dictionary<string, string> pairs)
+        private static string[] Lines(Dictionary<string, string> pairs)
         {
             var lines = new List<string>();
-            foreach (var pair in pairs)
+            var keys = new List<string>(pairs.Keys);
+            keys.Sort(StringComparer.Ordinal);
+            foreach (var key in keys)
             {
-                lines.Add(pair.Key);
-                lines.Add(pair.Value);
+                lines.Add(key);
+                lines.Add(pairs[key]);
             }
-            SessionState.SetString(key, string.Join("\n", lines));
+            return lines.ToArray();
         }
     }
 }

@@ -111,6 +111,33 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        [Category("Trial")] public void AClassIsFollowedUntilAnotherHasItsEarlierName()
+        {
+            Dictionary<string, string> Scripts(params string[] pairs)
+            {
+                var scripts = new Dictionary<string, string>();
+                for (var index = 0; index < pairs.Length; index += 2) scripts[pairs[index]] = pairs[index + 1];
+                return scripts;
+            }
+            const string crate = "TeamForgeNoCrate, Assembly-CSharp", box = "TeamForgeNoBox, Assembly-CSharp", chest = "TeamForgeNoChest, Assembly-CSharp";
+            TeamForgeScriptClasses.Note(Scripts("a", crate), Scripts("a", box));
+            Assert.That(TeamForgeScriptClasses.NowCalled(crate), Is.EqualTo(box));
+            TeamForgeScriptClasses.Note(Scripts("a", box), Scripts("a", chest));
+            Assert.That(TeamForgeScriptClasses.NowCalled(crate), Is.EqualTo(chest));
+            Assert.That(TeamForgeScriptClasses.NowCalled(box), Is.EqualTo(chest));
+
+            // A new script takes the first name.
+            TeamForgeScriptClasses.Note(Scripts("a", chest), Scripts("a", chest, "b", crate));
+            Assert.That(TeamForgeScriptClasses.NowCalled(crate), Is.EqualTo(crate));
+            Assert.That(TeamForgeScriptClasses.NowCalled(box), Is.EqualTo(chest));
+            // And back, as when the change of the name is undone.
+            TeamForgeScriptClasses.Note(Scripts("a", chest), Scripts("a", box));
+            Assert.That(TeamForgeScriptClasses.NowCalled(box), Is.EqualTo(box));
+            Assert.That(TeamForgeScriptClasses.NowCalled(chest), Is.EqualTo(box));
+            TeamForgeScriptClasses.Note(Scripts(), Scripts("a", box, "c", chest));
+        }
+
+        [Test]
         public void AValueOnlyHereIsKnownUntilItIsNoLongerSo()
         {
             var (owner, other) = (new GameObject("Owner"), new GameObject("Not shared"));
