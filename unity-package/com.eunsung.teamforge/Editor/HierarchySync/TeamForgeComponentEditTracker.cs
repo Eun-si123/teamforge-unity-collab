@@ -33,6 +33,8 @@ namespace EunSung.TeamForge
         // Those with a value nobody else could use when it was read, such as a
         // reference to an object that was not shared yet.
         private readonly HashSet<Component> _withLocalValues = new HashSet<Component>();
+        // By path: values changed here that nobody else has, because they cannot be sent.
+        private readonly Dictionary<Component, HashSet<string>> _onlyHere = new Dictionary<Component, HashSet<string>>();
         // Values that were refused, by path, with what everyone else has. They
         // stay here, and are not sent again, until someone changes them again.
         private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>> _refused =
@@ -60,6 +62,7 @@ namespace EunSung.TeamForge
             _changed.Clear();
             _isChanged.Clear();
             _withLocalValues.Clear();
+            _onlyHere.Clear();
             _refused.Clear();
             _renamed.Clear();
         }
@@ -112,6 +115,7 @@ namespace EunSung.TeamForge
         {
             ForgetChange(component);
             _baselines.Remove(component);
+            _onlyHere.Remove(component);
             _refused.Remove(component);
             _renamed.Remove(component);
         }
@@ -123,6 +127,8 @@ namespace EunSung.TeamForge
                     _baselines.Remove(component);
             foreach (var component in new List<Component>(_refused.Keys))
                 if (Living(component) == null) _refused.Remove(component);
+            foreach (var component in new List<Component>(_onlyHere.Keys))
+                if (Living(component) == null) _onlyHere.Remove(component);
         }
 
         private Dictionary<string, TeamForgePropertyValue> Read(Component component, bool onlyOverrides = false, TeamForgeComponentEditDto shared = null)
@@ -140,6 +146,11 @@ namespace EunSung.TeamForge
             foreach (var component in _withLocalValues) NoteChanged(Living(component));
             _withLocalValues.Clear();
         }
+
+        // Something of it is not the same for the others, although nothing is left to send. After a
+        // compile nobody knows of which value that was said.
+        internal bool HasLocalDifference(Component component) =>
+            _onlyHere.TryGetValue(component, out var paths) ? paths.Count != 0 : _withLocalValues.Contains(component);
 
         // The unsent values of a changed Component, which then count as shared.
         // Null when nothing is left to send. `local` names a value that cannot
@@ -182,7 +193,11 @@ namespace EunSung.TeamForge
                 {
                     // Not when what it referred to was deleted, which everyone has.
                     if ((known || whole) && !(wasKnown && before.Kind == TeamForgeComponentEdits.Reference && pair.Value.Text == TeamForgeComponentProperties.Missing))
+                    {
                         local ??= pair.Key;
+                        if (!_onlyHere.TryGetValue(component, out var onlyHere)) _onlyHere[component] = onlyHere = new HashSet<string>(StringComparer.Ordinal);
+                        onlyHere.Add(pair.Key);
+                    }
                     // Teammates go on with what this was, or with nothing. That comes back with
                     // every later value of the Component, and is no reason to lose it here.
                     if (pair.Value.Text != TeamForgeComponentProperties.Missing && (wasKnown ? !before.IsLocal : defaults?.TryGetValue(pair.Key, out before) == true))
@@ -200,6 +215,7 @@ namespace EunSung.TeamForge
             }
             foreach (var value in current.Values)
                 if (value.IsLocal) { _withLocalValues.Add(component); break; }
+            if (_onlyHere.TryGetValue(component, out var paths)) paths.RemoveWhere(path => !current.TryGetValue(path, out var value) || !value.IsLocal);
             _baselines[component] = current;
             if (values.Count == 0 && !whole) return null;
             TeamForgeComponentProperties.Place(component, out var index, out var count);

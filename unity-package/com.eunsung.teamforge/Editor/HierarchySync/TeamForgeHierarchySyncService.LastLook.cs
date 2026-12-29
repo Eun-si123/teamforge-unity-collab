@@ -42,7 +42,10 @@ namespace EunSung.TeamForge
             // way too, and what a tool did at the same moment is found a little later.
             internal static bool WaitsAfterTeammate()
             {
-                if (Authoritative.Count <= LargeSceneObjects) return false;
+                // More of this user's change is still to go, which needs a new look now.
+                if (Authoritative.Count <= LargeSceneObjects || GoesOn) return false;
+                // What was found before does not have it, which is no deletion made here.
+                IsAsFound = false;
                 var now = EditorApplication.timeSinceStartup;
                 _theirsUntil = now + SecondsUntilTold;
                 if (_laterAt == 0.0) _laterAt = now + SecondsAfterTeammate;
@@ -73,7 +76,7 @@ namespace EunSung.TeamForge
             {
                 var watch = Stopwatch.StartNew();
                 Count++;
-                _laterAt = 0.0;
+                _laterAt = _theirsUntil = 0.0;
                 BindReturnedObjects();
                 ApplyMissedRows();
                 FollowObjectsToOtherScenes();
@@ -110,7 +113,7 @@ namespace EunSung.TeamForge
             {
                 Clear();
                 NextAt = 0.0;
-                _laterAt = 0.0;
+                _laterAt = _theirsUntil = 0.0;
             }
 
             private static void Clear()

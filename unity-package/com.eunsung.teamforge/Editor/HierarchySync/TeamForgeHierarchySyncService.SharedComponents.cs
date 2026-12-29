@@ -115,7 +115,7 @@ namespace EunSung.TeamForge
                     ComponentEdits.Tracker.Refuse(edit, Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(),
                         shared => shared.type == edit.Values.type && shared.index == edit.Values.index));
             NoticeComponentEdit("refused:" + reason + sent.Key, $"Your change to '{state.Name}' stays in this Scene and is not shared: {detail}",
-                $"'{state.Name}'에서 바꾼 것은 내 Scene에만 있고 공유되지 않습니다. Session이 받지 않았습니다({reason}).", DifferenceOf(sent.Key, sent.Edits.Count == 0 ? string.Empty : sent.Edits[0].Values.type));
+                $"'{state.Name}'에서 바꾼 것은 내 Scene에만 있고 공유되지 않습니다. Session이 받지 않았습니다({reason}).", DifferenceOf(sent.Key, sent.Edits.Count == 0 ? string.Empty : sent.Edits[0].Values.type, sent.Edits.Count == 0 ? 0 : sent.Edits[0].Values.index));
         }
 
         private static void ApplySharedComponentEdits(string key)
@@ -149,7 +149,7 @@ namespace EunSung.TeamForge
                 }
                 if (missing == null)
                 {
-                    if (TeamForgeDifferences.Items.Count != 0) TeamForgeDifferences.Remove("theirs " + DifferenceOf(key, shared.type));
+                    if (TeamForgeDifferences.Items.Count != 0) TeamForgeDifferences.Remove("theirs " + DifferenceOf(key, shared.type, shared.index));
                     continue;
                 }
                 ComponentEdits.Waiting.Add(key);
@@ -159,7 +159,7 @@ namespace EunSung.TeamForge
                     NoticeComponentEdit("waiting:" + shared.type + pair.Key + pair.Value,
                         $"A teammate changed {name} on '{state.Name}', but {(pair.Key.Length == 0 ? "it" : "'" + pair.Key + "'")} {pair.Value}. " +
                         "It stays as it is here until that is resolved.",
-                        $"팀원이 '{state.Name}'의 {name.Substring(name.LastIndexOf('.') + 1)}에서 바꾼 값을 아직 넣지 못했습니다. 넣을 수 있게 되면 저절로 들어갑니다.", "theirs " + DifferenceOf(key, shared.type));
+                        $"팀원이 '{state.Name}'의 {name.Substring(name.LastIndexOf('.') + 1)}에서 바꾼 값을 아직 넣지 못했습니다. 넣을 수 있게 되면 저절로 들어갑니다.", "theirs " + DifferenceOf(key, shared.type, shared.index));
                     break;
                 }
             }

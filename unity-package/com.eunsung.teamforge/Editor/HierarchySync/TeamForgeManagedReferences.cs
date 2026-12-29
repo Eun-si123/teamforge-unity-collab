@@ -95,6 +95,7 @@ namespace EunSung.TeamForge
             if (property == null || value.kind != TeamForgeComponentEdits.Text) return false;
             if (value.value.Length == 0)
             {
+                if (!TeamForgeComponentProperties.CanReplaceManaged(property, out var clearReason)) { reason = clearReason; return false; }
                 property.managedReferenceValue = null;
                 return true;
             }
@@ -102,8 +103,18 @@ namespace EunSung.TeamForge
             {
                 if (value.value[0] == SameAs)
                 {
-                    var other = PropertyAt(serialized, value.value.Substring(1) + Suffix);
+                    var sourcePath = value.value.Substring(1);
+                    using var other = PropertyAt(serialized, sourcePath + Suffix);
                     if (other == null || other.managedReferenceId == ManagedReferenceUtility.RefIdNull) return false;
+                    if (other.managedReferenceId == property.managedReferenceId) return true;
+                    // The source can be private on this peer even if the destination is public.
+                    // Do not make a new shared path to an item in a local-only list.
+                    if (TeamForgeComponentProperties.IsInLocalArray(serialized, sourcePath))
+                    {
+                        reason = "would link to an item in a local-only list; your original reference was kept";
+                        return false;
+                    }
+                    if (!TeamForgeComponentProperties.CanReplaceManaged(property, out var aliasReason)) { reason = aliasReason; return false; }
                     property.managedReferenceId = other.managedReferenceId;
                     return true;
                 }
@@ -114,6 +125,7 @@ namespace EunSung.TeamForge
                 var field = NameOf(property.managedReferenceFieldTypename) is { } name ? Type.GetType(name, throwOnError: false) : null;
                 if (!type.IsSerializable || type.IsAbstract || type.ContainsGenericParameters || typeof(UnityEngine.Object).IsAssignableFrom(type) ||
                     (field != null && !field.IsAssignableFrom(type))) return false;
+                if (!TeamForgeComponentProperties.CanReplaceManaged(property, out var typeReason)) { reason = typeReason; return false; }
                 property.managedReferenceValue =
                     type.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null) != null || type.IsValueType
                         ? Activator.CreateInstance(type, true) : FormatterServices.GetUninitializedObject(type);

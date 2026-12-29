@@ -419,6 +419,7 @@ namespace EunSung.TeamForge
                 // refused does not take the other with it.
                 if (!whole && (!ComponentEdits.Tracker.IsChanged(component) || types.Count != 0)) continue;
                 if (alone && !whole && edits.Count != 0) continue;
+                TeamForgeComponentProperties.Place(component, out var index, out _);
                 var label = $"{component.GetType().Name} on '{state.Name}'";
                 var korean = $"'{state.Name}'의 {component.GetType().Name}";
                 if (!whole && Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), shared => shared.whole && shared.type == type) is { } known &&
@@ -426,15 +427,14 @@ namespace EunSung.TeamForge
                 {
                     ComponentEdits.Tracker.ForgetChange(component);
                     NoticeComponentEdit("count:" + type, $"Your change to {label} is not shared: this object has another number of them for the others.",
-                        $"{korean}에서 바꾼 것은 공유되지 않습니다. 팀원에게는 이 Component의 개수가 다릅니다.", DifferenceOf(key, type));
+                        $"{korean}에서 바꾼 것은 공유되지 않습니다. 팀원에게는 이 Component의 개수가 다릅니다.", DifferenceOf(key, type, index));
                     continue;
                 }
-                TeamForgeComponentProperties.Place(component, out var index, out _);
                 var edit = ComponentEdits.Tracker.Take(component, out var local, out var large, whole,
                     Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), shared => shared.type == type && shared.index == index));
-                var difference = DifferenceOf(key, type);
+                var difference = DifferenceOf(key, type, index);
                 // Whatever kept this one here is no longer so.
-                if (!large && local == null) TeamForgeDifferences.Remove(difference);
+                if (!large && local == null && !ComponentEdits.Tracker.HasLocalDifference(component)) TeamForgeDifferences.Remove(difference);
                 if (large)
                 {
                     if (whole) tooLarge.Add(type);
@@ -548,7 +548,7 @@ namespace EunSung.TeamForge
         private static bool HasWhole(TeamForgeHierarchyState state, Component component) => state.ComponentEdits != null &&
             Array.Exists(state.ComponentEdits, shared => shared.whole && shared.type == TeamForgeComponentProperties.TypeNameOf(component));
 
-        private static string DifferenceOf(string key, string type) => "component " + key + " " + type;
+        private static string DifferenceOf(string key, string type, int index = 0) => "component " + key + " " + type + (index == 0 ? string.Empty : " " + index);
 
         // Said once for each kind, and listed for each object where teammates have something else.
         private static void NoticeComponentEdit(string key, string message, string korean = null, string difference = null)

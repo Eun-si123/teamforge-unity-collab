@@ -107,7 +107,7 @@ namespace EunSung.TeamForge
             }
             Held.ForgetScene(left);
             ReopenedSceneIds.Remove(left);
-            if (!_wasConnected || _recoveryBlocked) return;
+            if (!_wasConnected) return;
             var name = System.IO.Path.GetFileNameWithoutExtension(AssetDatabase.GUIDToAssetPath(left));
             // Its objects are not the ones teammates have there.
             if (TryGetSceneId(scene, out var savedId) && AuthoritativeSceneIds.Contains(savedId))
@@ -115,6 +115,7 @@ namespace EunSung.TeamForge
                 PauseHierarchyRecovery($"'{name}' was saved over '{scene.name}', which is also shared.", canRejoin: false);
                 return;
             }
+            if (_recoveryBlocked) return;
             if (savedId != null && TeamForgeNewAssets.IsNewScene(savedId, scene.path) && TeamForgeNewAssets.SceneText(savedId, scene.path) != null)
             {
                 var shared = $"'{scene.name}' is a new Scene, and your teammates get it too. They still have '{name}' as it was last shared.";
