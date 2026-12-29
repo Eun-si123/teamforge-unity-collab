@@ -444,6 +444,7 @@ namespace EunSung.TeamForge
                 LocalObjectByKey.Remove(Key(message.sceneId, deletedObjectId));
                 UnsafePrefabKeys.Remove(Key(message.sceneId, deletedObjectId));
                 PrefabLinks.Forget(Key(message.sceneId, deletedObjectId));
+                TeamForgeDifferences.RemoveOf(DifferenceOf(Key(message.sceneId, deletedObjectId), string.Empty));
                 // Undone here before the Coordinator answered.
                 if (ownPending && TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out var back))
                 {

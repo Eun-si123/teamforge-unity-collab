@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -135,6 +137,64 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Its file is older than what was shared, which is no deletion made here.
+        [UnityTest]
+        public IEnumerator RealServer_AStoppedSceneOpenedAgainTakesNothingFromTeammates()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Crate"), delayMilliseconds: 1))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-stop-open");
+                yield return Until(() => SharedRow(GameObject.Find("Crate")) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Crate")).SceneId;
+                var crateId = teammate.Rows.Keys.Single();
+                var lampId = teammate.Create("Lamp", string.Empty);
+                teammate.Rename(crateId, "Box");
+                yield return Until(() => GameObject.Find("Lamp") != null && GameObject.Find("Box") != null, "what the teammate did");
+                var connection = TeamForgeConnectionService.ConnectionId;
+
+                Pause.Invoke(null, new object[] { "This is a test.", true });
+                EditorSceneManager.OpenScene(SceneManager.GetActiveScene().path, OpenSceneMode.Single);
+                Assert.That(GameObject.Find("Lamp"), Is.Null);
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && TeamForgeConnectionService.ConnectionId != connection, "the Editor to join again");
+                yield return Until(() => GameObject.Find("Lamp") != null && GameObject.Find("Box") != null, "the Session's Scene");
+                for (var end = EditorApplication.timeSinceStartup + 3; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Rows.Keys, Is.EquivalentTo(new[] { crateId, lampId }));
+                Assert.That(teammate.Rows[crateId].name, Is.EqualTo("Box"));
+            }
+        }
+
+        // One look serves many changes of this user, and does not have what arrived after it.
+        [UnityTest]
+        public IEnumerator RealServer_ATeammatesObjectsStayWhileThisUserMakesMany()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 40))
+            {
+                TeamForgeHierarchySyncService.LargeSceneObjects = 0;
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-many");
+                yield return Until(() => SharedRow(GameObject.Find("Ground")) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Ground")).SceneId;
+                var theirs = new List<string>();
+                for (var round = 0; round < 12; round++)
+                {
+                    for (var index = 0; index < 40; index++) Undo.RegisterCreatedObjectUndo(new GameObject($"Mine {round} {index}"), "Create");
+                    for (var count = 0; count < 3; count++)
+                    {
+                        theirs.Add(teammate.Create($"Theirs {theirs.Count}", string.Empty));
+                        for (var end = EditorApplication.timeSinceStartup + 0.07; EditorApplication.timeSinceStartup < end;) yield return null;
+                    }
+                }
+                yield return Until(() => teammate.Rows.Count == 1 + 12 * 40 + theirs.Count, "everything of both");
+                Assert.That(theirs.Where(id => !teammate.Rows.ContainsKey(id)), Is.Empty);
+                for (var index = 0; index < theirs.Count; index++)
+                    Assert.That(SharedRow(GameObject.Find("Theirs " + index))?.ObjectId, Is.EqualTo(theirs[index]));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         private static readonly System.Reflection.MethodInfo Pause = typeof(TeamForgeHierarchySyncService).GetMethod("PauseHierarchyRecovery",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
 
@@ -144,7 +204,7 @@ namespace EunSung.TeamForge.Tests
         {
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             var type = typeof(TeamForgeHierarchySyncService);
-            var rejoins = (System.Collections.Generic.Queue<double>)type.GetField("RejoinsAfterPause", flags).GetValue(null);
+            var rejoins = (Queue<double>)type.GetField("RejoinsAfterPause", flags).GetValue(null);
             var (blocked, at, final) = (type.GetField("_recoveryBlocked", flags), type.GetField("_rejoinAfterPauseAt", flags), type.GetField("_isPauseFinal", flags));
             void Reset()
             {

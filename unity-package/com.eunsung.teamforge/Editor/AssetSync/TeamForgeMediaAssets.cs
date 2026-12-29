@@ -1005,6 +1005,7 @@ namespace EunSung.TeamForge
                 ToSend.RemoveAll(file => file.Guid == guid);
                 Shared[guid] = new SharedFile { Hash = wanted.Hash, Here = wanted.Hash, IsInStep = true };
                 TeamForgeNewAssets.SetOnlyHere(guid, false);
+                TeamForgeDifferences.Remove(guid);
             }
             try
             {

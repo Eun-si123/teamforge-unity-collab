@@ -306,6 +306,9 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.DestroyGameObjectHierarchy:
                     case ObjectChangeKind.ChangeGameObjectParent:
                     case ObjectChangeKind.ChangeChildrenOrder:
+                    case ObjectChangeKind.ChangeRootOrder:
+                    case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
+                    case ObjectChangeKind.UpdatePrefabInstances:
                         _scanScheduled = true;
                         LastLook.NextAt = 0.0;
                         return;
@@ -365,7 +368,8 @@ namespace EunSung.TeamForge
             if (_wasConnected)
             {
                 _scanScheduled = true;
-                if (_receivedSnapshot && !_recoveryBlocked)
+                // Also after a stop: its file is no edit of what was shared since.
+                if (_receivedSnapshot)
                 {
                     // Reopening a Scene replaces its native instances. Track the new instances
                     // before the next user edit, including while Collider admission is pending.
@@ -380,7 +384,7 @@ namespace EunSung.TeamForge
                                 LocalObjectByKey[Key(sceneId, state.ObjectId)] = target;
                         }
                     }
-                    TrySeedMissingCleanScenes();
+                    if (!_recoveryBlocked) TrySeedMissingCleanScenes();
                 }
                 TeamForgeNewAssets.SceneOpened();
             }

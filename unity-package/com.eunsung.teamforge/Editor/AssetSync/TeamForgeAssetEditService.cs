@@ -866,6 +866,7 @@ namespace EunSung.TeamForge
                     break;
                 }
             }
+            else if (!Waiting.ContainsKey(edit.asset) && Notices.Remove("theirs " + edit.asset)) TeamForgeDifferences.Remove("theirs " + edit.asset);
             SceneView.RepaintAll();
         }
 

@@ -110,6 +110,38 @@ namespace EunSung.TeamForge.Tests
             finally { Object.DestroyImmediate(owner); }
         }
 
+        [Test]
+        public void AValueOnlyHereIsKnownUntilItIsNoLongerSo()
+        {
+            var (owner, other) = (new GameObject("Owner"), new GameObject("Not shared"));
+            try
+            {
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var tracker = new TeamForgeComponentEditTracker(_ => null, _ => null, _ => false);
+                tracker.Observe(probe);
+                string Take()
+                {
+                    tracker.NoteChanged(probe);
+                    tracker.Take(probe, out var local, out _);
+                    return local;
+                }
+                probe.target = other;
+                Assert.That(Take(), Is.EqualTo("target"));
+                Assert.That(tracker.HasLocalDifference(probe), Is.True);
+                probe.speed = 3f;
+                Assert.That(Take(), Is.Null, "Nothing new of it stays here.");
+                Assert.That(tracker.HasLocalDifference(probe), Is.True);
+                probe.target = null;
+                Assert.That(Take(), Is.Null);
+                Assert.That(tracker.HasLocalDifference(probe), Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(other);
+            }
+        }
+
         [TestCase(1024, false)]
         [TestCase(1025, true)]
         public void SharedInspectorEditKeepsLocalOnlyNestedListAndStillAppliesSibling(int count, bool local)

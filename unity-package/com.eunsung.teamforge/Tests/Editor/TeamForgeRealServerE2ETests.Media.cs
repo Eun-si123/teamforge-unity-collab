@@ -374,6 +374,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeDifferences.Items, Is.Empty);
                 TeamForgeDifferences.Restore(kept);
                 Assert.That(TeamForgeDifferences.Items.Single().english, Is.EqualTo("second"));
+                TeamForgeDifferences.Add("theirs component 1 Light", "light", "빛");
+                TeamForgeDifferences.Add("component 12 Light", "light", "빛");
+                TeamForgeDifferences.RemoveOf("component 1 ");
+                Assert.That(TeamForgeDifferences.Items.Select(item => item.key), Is.EqualTo(new[] { "a", "component 12 Light" }));
                 for (var index = 0; index < TeamForgeDifferences.MaximumItems + 5; index++) TeamForgeDifferences.Add("file " + index, "file", "파일");
                 Assert.That(TeamForgeDifferences.Items, Has.Count.EqualTo(TeamForgeDifferences.MaximumItems));
             }
