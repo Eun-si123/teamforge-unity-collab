@@ -689,16 +689,17 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
-            // One with a single object, as opening it does.
-            internal void ShareScene(string sceneId, string name)
+            // As opening it does.
+            internal void ShareScene(string sceneId, params string[] names)
             {
                 var message = new HierarchySeedMessage
                 {
                     type = "hierarchy_seed", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
-                    sceneId = sceneId, baseRevision = Revision, objects = new[] { new TeamForgeHierarchyState
+                    sceneId = sceneId, baseRevision = Revision, objects = names.Select((name, index) => new TeamForgeHierarchyState
                     {
-                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-1234-0", Name = name, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
-                    }.ToRecord() },
+                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-{1234 + index}-0", Name = name, SiblingIndex = index,
+                        ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                    }.ToRecord()).ToArray(),
                 };
                 _unanswered[message.requestId] = () => { };
                 Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(message, out var json), Is.True);

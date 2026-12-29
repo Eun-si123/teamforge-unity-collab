@@ -1855,8 +1855,12 @@ namespace EunSung.TeamForge
 
         private static long HierarchyMessageLimit(string type) => SendsInParts(type) ? _maxAssembledMessageBytes : 1024 * 1024;
 
+        // The last one that was to go was not sent, and never can be.
+        internal static bool IsHierarchyTooLarge { get; private set; }
+
         internal static bool SendHierarchyJson(string json, string operation, bool isBatched = false)
         {
+            IsHierarchyTooLarge = false;
             if (!isBatched) FlushRealtimeBatch();
             if (State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null ||
                 string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
@@ -1904,6 +1908,7 @@ namespace EunSung.TeamForge
 
         private static void WarnHierarchyTooLarge(string operation, long size, long limit)
         {
+            IsHierarchyTooLarge = true;
             var warning = $"{operation} was not sent: it is {size} bytes, above this connection's {limit}-byte limit." +
                 (MessagePartsAvailable ? string.Empty
                     : " Update the TeamForge server to share a Hierarchy larger than one message.");

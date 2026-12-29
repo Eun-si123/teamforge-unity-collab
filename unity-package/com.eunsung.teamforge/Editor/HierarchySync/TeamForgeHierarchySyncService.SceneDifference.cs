@@ -29,11 +29,11 @@ namespace EunSung.TeamForge
             private Dictionary<string, int> _lastSharedLocalSlots;
 
             // A frame in which a teammate gets all of these is still a short one.
-            private const int MaximumAtOnce = 32;
+            internal const int MaximumAtOnce = 32;
             private int _sent;
 
-            // The first shared object that is not here any more.
-            internal TeamForgeHierarchyState MissingRoot { get; private set; }
+            // The shared objects that are not here any more, without what was in them.
+            internal List<TeamForgeHierarchyState> MissingRoots { get; private set; }
 
             internal SceneDifference(string sceneId, List<TeamForgeHierarchyState> previous, Dictionary<string, TeamForgeHierarchyState> previousById,
                 List<TeamForgeHierarchyState> current, Dictionary<string, TeamForgeHierarchyState> currentById, Dictionary<string, GameObject> objects, bool goesOn)
@@ -136,12 +136,8 @@ namespace EunSung.TeamForge
                             state.ObjectId);
                         return true;
                     }
-                    if (MissingRoot == null)
-                    {
-                        MissingRoot = state;
-                        _missingRootIds = new HashSet<string>();
-                    }
-                    _missingRootIds.Add(state.ObjectId);
+                    (MissingRoots ??= new List<TeamForgeHierarchyState>()).Add(state);
+                    (_missingRootIds ??= new HashSet<string>()).Add(state.ObjectId);
                 }
                 return false;
             }
@@ -150,7 +146,7 @@ namespace EunSung.TeamForge
             {
                 // The Collider of a built-in shape is deleted with it, which
                 // takes this Scene's Collider collaboration.
-                if (MissingRoot == null || !TeamForgeConnectionService.PrimitiveTemplateSyncAvailable || !string.IsNullOrEmpty(ColliderEpochOf(_sceneId))) return false;
+                if (MissingRoots == null || !TeamForgeConnectionService.PrimitiveTemplateSyncAvailable || !string.IsNullOrEmpty(ColliderEpochOf(_sceneId))) return false;
                 // A shared ancestor cannot need checking twice within this frozen snapshot.
                 var visited = new HashSet<string>();
                 foreach (var row in _previous)
@@ -336,6 +332,11 @@ namespace EunSung.TeamForge
                     if (_sent != 0 && _objects.TryGetValue(Key(_sceneId, state.ObjectId), out var next) &&
                         _prefabPlacements?.ContainsKey(state.ObjectId) != true && (IsUnsafePrefabContext(next) || IsSharedAsPrimitive(next, state) || !CanShareAsHierarchyOnly(next))) return true;
                     PrefabPlacement placement = null;
+                    if (NoRoom.Objects.Count != 0 && HasNoRoom(_objects.GetValueOrDefault(Key(_sceneId, state.ObjectId))))
+                    {
+                        (_groupsWithUnsharedSlots ??= new HashSet<string>(StringComparer.Ordinal)).Add(state.ParentObjectId);
+                        continue;
+                    }
                     if (!_objects.TryGetValue(Key(_sceneId, state.ObjectId), out var target) ||
                         (IsUnsafePrefabContext(target) && _prefabPlacements?.TryGetValue(state.ObjectId, out placement) != true))
                     {

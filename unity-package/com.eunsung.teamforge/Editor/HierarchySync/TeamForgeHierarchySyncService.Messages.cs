@@ -135,6 +135,11 @@ namespace EunSung.TeamForge
                 RejectSnapshot("The signed Project registry does not match this Editor's publication. Verify the Project and reconnect before recovering Hierarchy changes.");
                 return;
             }
+            if (!firstSnapshot && KeepsUnsavedWork(states, snapshotSceneIds, out var unsaved))
+            {
+                PauseHierarchyRecovery(unsaved);
+                return;
+            }
             TeamForgeHierarchyState protectedPlayRow = null;
             if (firstSnapshot && !PrepareInitialSnapshot(states, deleted, snapshotSceneIds, out var safetyError,
                     out protectedPlayRow))
@@ -202,6 +207,7 @@ namespace EunSung.TeamForge
             PendingSeeds.Remove(message.requestId);
             RetriedSeedSceneIds.Remove(pending.SceneId);
             AuthoritativeSceneIds.Add(pending.SceneId);
+            TeamForgeDifferences.Remove(pending.SceneId);
             TeamForgeNewAssets.ShareScene(pending.SceneId);
             foreach (var state in pending.States)
             {
@@ -505,7 +511,7 @@ namespace EunSung.TeamForge
             {
                 var rejected = _pendingOperation;
                 FinishPending();
-                if (SendsAgain(rejected, message)) return;
+                if (SendsAgain(rejected, message) || StaysForLackOfRoom(rejected, message.reason)) return;
                 if (MarkRenameForReview(rejected, "The Coordinator rejected the rename (" + message.reason + ").") ||
                     MarkReparentForReview(rejected, "The Coordinator rejected the reparent (" + message.reason + ").") ||
                     MarkSiblingForReview(rejected, "The Coordinator rejected the sibling move (" + message.reason + ").")) return;
@@ -522,7 +528,7 @@ namespace EunSung.TeamForge
                 var retry = message.reason == "hierarchy_seed_revision_conflict" &&
                     message.serverRevision > rejectedSeed.BaseRevision &&
                     RetriedSeedSceneIds.Add(rejectedSeed.SceneId);
-                if (!retry) RejectedSeedSceneIds.Add(rejectedSeed.SceneId);
+                if (!retry && RejectedSeedSceneIds.Add(rejectedSeed.SceneId)) NoteSceneNotShared(rejectedSeed.SceneId, rejectedSeed.States.Count, message.reason);
                 SetStatus(retry ? "Hierarchy baseline revision advanced; retrying the clean Scene after this batch." :
                     $"Hierarchy baseline seed conflicted ({message.reason}). Disconnect/reconnect after resolving the Scene state.");
                 ResumeAfterSeedBatch();
@@ -668,6 +674,7 @@ namespace EunSung.TeamForge
             {
                 PendingSeeds.Remove(message.requestId);
                 RejectedSeedSceneIds.Add(rejectedSeed.SceneId);
+                NoteSceneNotShared(rejectedSeed.SceneId, rejectedSeed.States.Count, message.code);
                 _conflictCount += 1;
                 SetStatus($"Hierarchy baseline seed rejected ({message.code}). Reconnect after resolving the Scene state.");
                 ResumeAfterSeedBatch();

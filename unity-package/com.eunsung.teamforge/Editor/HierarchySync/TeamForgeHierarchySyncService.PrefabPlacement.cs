@@ -40,7 +40,7 @@ namespace EunSung.TeamForge
             {
                 if (previousById.ContainsKey(added.ObjectId) ||
                     !currentObjects.TryGetValue(Key(sceneId, added.ObjectId), out var instance) || instance == null ||
-                    !PrefabUtility.IsOutermostPrefabInstanceRoot(instance) || IsPrefabModeObject(instance) ||
+                    !PrefabUtility.IsOutermostPrefabInstanceRoot(instance) || IsPrefabModeObject(instance) || HasNoRoom(instance) ||
                     !IsNewSessionObject(sceneId, instance, added.ObjectId, previousById)) continue;
                 // Placing inside another instance adds an object to that
                 // instance, which its own asset does not describe.
