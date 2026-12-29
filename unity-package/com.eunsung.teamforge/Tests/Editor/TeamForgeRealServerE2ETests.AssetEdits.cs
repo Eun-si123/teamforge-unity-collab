@@ -20,7 +20,55 @@ namespace EunSung.TeamForge.Tests
         private const string Text = TeamForgeComponentEdits.Text;
 
         [UnityTest]
-        public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
+        [Category("Trial")] public IEnumerator RealServer_WhatAnotherProgramWritesIntoAMaterialIsShared()
+        {
+            Material paint = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                paint = NewAsset(new Material(Shader.Find("Standard")), "Paint.mat");
+                new GameObject("Wall");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-written-outside");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+                var (path, id) = (AssetDatabase.GetAssetPath(paint), TeamForgeAssetReference.Of(paint));
+                var text = File.ReadAllText(path);
+                Assert.That(text, Does.Contain("m_CustomRenderQueue: -1"));
+                // Nobody selected it, and nothing in Unity changed it.
+                File.WriteAllText(path, text.Replace("m_CustomRenderQueue: -1", "m_CustomRenderQueue: 2450"));
+                AssetDatabase.ImportAsset(path);
+                yield return Until(() => teammate.AssetValue(id, "m_CustomRenderQueue") == "2450" && !TeamForgeAssetEditService.HasUnsent, "what was written into it");
+
+                // What Unity saves was noticed as it was edited, so saving a teammate's value is no edit of mine.
+                teammate.EditAsset(id, typeof(Material), ("float:_Metallic", Number, "0.75"));
+                yield return Until(() => paint.GetFloat("_Metallic") == 0.75f, "the teammate's value");
+                // That one is not in the file yet, so what is written into it does not take it back for anyone.
+                File.WriteAllText(path, File.ReadAllText(path).Replace("m_CustomRenderQueue: 2450", "m_CustomRenderQueue: 2000"));
+                AssetDatabase.ImportAsset(path);
+                yield return Until(() => teammate.AssetValue(id, "m_CustomRenderQueue") == "2000" && !TeamForgeAssetEditService.HasUnsent, "what was written next");
+                Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.75f));
+                Assert.That(teammate.AssetValue(id, "float:_Metallic"), Is.EqualTo("0.75"));
+                AssetDatabase.SaveAssets();
+                teammate.EditAsset(id, typeof(Material), ("float:_Metallic", Number, "0.5"));
+                yield return UntilAssetsAgree(teammate, id, paint);
+                Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.5f));
+
+                // A teammate's new file at a place that is taken here gets another name, and the user hears of it.
+                var other = Guid.NewGuid().ToString("N");
+                teammate.MakeAsset(other + ":2100000", path, text);
+                yield return Until(() => TeamForgeNewAssets.IsHere(other), "the other Material");
+                var otherPath = AssetDatabase.GUIDToAssetPath(other);
+                Assert.That(otherPath, Is.Not.EqualTo(path));
+                Assert.That(new List<TeamForgeDifferences.Item>(TeamForgeDifferences.Items).Find(item => item.key == other)?.korean, Does.Contain(otherPath));
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var made in new[] { path, otherPath }) AssetDatabase.DeleteAsset(made);
+            }
+        }
+
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
         {
             Material paint = null;
             TeamForgeAssetEditProbe tuning = null;
@@ -311,7 +359,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
+        [Category("Trial")] public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
         {
             // By name: a Project can be without Unity's Terrain module.
             var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
@@ -388,7 +436,7 @@ namespace EunSung.TeamForge.Tests
 
 #if TEAMFORGE_TERRAIN
         [UnityTest]
-        public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
+        [Category("Trial")] public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
         {
             string path = null, layer = null;
             byte[] theirs = null;
@@ -609,7 +657,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnAssetMadeInTheSessionIsMadeForEveryone()
+        [Category("Trial")] public IEnumerator RealServer_AnAssetMadeInTheSessionIsMadeForEveryone()
         {
             TeamForgeAssetEditProbe template = null;
             using (var live = new SavedSceneSession(() =>
@@ -659,7 +707,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
+        [Category("Trial")] public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
         {
             TeamForgeAssetEditProbe tuning = null;
             var cleanup = new List<string>();
@@ -774,7 +822,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
+        [Category("Trial")] public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
@@ -830,7 +878,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ANewPrefabIsThereBeforeItsInstances()
+        [Category("Trial")] public IEnumerator RealServer_ANewPrefabIsThereBeforeItsInstances()
         {
             GameObject hut = null;
             using (var live = new SavedSceneSession(() =>
@@ -912,7 +960,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnAssetPackIsSharedWhole()
+        [Category("Trial")] public IEnumerator RealServer_AnAssetPackIsSharedWhole()
         {
             const int materials = 60;
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))

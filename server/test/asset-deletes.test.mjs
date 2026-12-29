@@ -56,14 +56,14 @@ test("teammates hear who deleted a file, also later, until someone shares it aga
     await new Promise((resolve, reject) => socket.once("open", resolve).once("error", reject));
     const send = sent => socket.send(JSON.stringify({ ...sent, userId }));
     // Whatever was sent before a pong has arrived with it.
-    const settle = async () => {
+    const settle = async (types = /^(?:asset_deletes|error|hello_ack)/) => {
       const requestId = `ping-${userId}-${Math.random()}`;
       send({ type: "ping", protocolVersion: 1, requestId, clientTimestampUnixMs: 1 });
       for (let tries = 0; !received.some(reply => reply.type === "pong" && reply.requestId === requestId); tries++) {
         assert.ok(tries < 500, JSON.stringify(received));
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      return received.splice(0).filter(reply => /^(?:asset_deletes|error|hello_ack)/.test(reply.type));
+      return received.splice(0).filter(reply => types.test(reply.type));
     };
     send({ type: "hello", protocolVersion: 1, requestId: "hello", userName: `Name of ${userId}`, userColor: "#12ABEF", projectId: "p", sessionId: "s",
       supportsPresence: true, supportsAssetEdits: true, supportsAssetFiles: true, supportsAssetDeletes });
@@ -88,8 +88,22 @@ test("teammates hear who deleted a file, also later, until someone shares it aga
   assert.equal((await a.settle())[0].code, "invalid_asset_deletes");
   assert.deepEqual((await connect("late")).joined.map(reply => [reply.type, reply.deletes]), [["asset_deletes_snapshot", mine.deletes]]);
 
-  b.send({ type: "asset_file", protocolVersion: 1, requestId: "f", asset: `${guid(1)}:2100000`, path: "Assets/Old/1.mat",
-    data: gzipSync("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n").toString("base64") });
+  const again = { type: "asset_file", protocolVersion: 1, requestId: "f", asset: `${guid(1)}:2100000`, path: "Assets/Old/1.mat",
+    data: gzipSync("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n").toString("base64") };
+  b.send(again);
   assert.deepEqual(await b.settle(), []);
   assert.deepEqual((await connect("later")).joined[0].deletes, [mine.deletes[1]]);
+
+  // The Session still has it when it is deleted once more. Whoever goes on to use it brings it back for the other.
+  await a.settle();
+  const answers = async () => (await a.settle(/^asset_file_applied/)).map(reply => [reply.connectionId, reply.path, reply.data, reply.outcome]);
+  b.send(again);
+  await b.settle();
+  assert.deepEqual(await answers(), [], "nobody deleted it");
+  a.send(message([file(1)]));
+  await a.settle();
+  b.send(again);
+  await b.settle();
+  assert.deepEqual(await answers(), [[b.ack.connectionId, again.path, again.data, "added"]]);
+  assert.deepEqual((await connect("last")).joined[0].deletes, [mine.deletes[1]]);
 });

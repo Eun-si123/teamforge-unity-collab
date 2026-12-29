@@ -397,6 +397,7 @@ namespace EunSung.TeamForge
                 if (PrefabUtility.IsPartOfPrefabInstance(root))
                 {
                     var path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root);
+                    TeamForgeSharedDeletes.NoteUseOf(path);
                     if (!path.StartsWith("Assets/", StringComparison.Ordinal) || TeamForgeNewAssets.IsPrefabOnlyHere(path) ||
                         !CanPlaceAgain(root, path)) continue;
                 }

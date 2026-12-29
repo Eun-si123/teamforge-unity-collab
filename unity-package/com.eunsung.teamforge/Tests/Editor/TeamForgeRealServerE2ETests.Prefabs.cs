@@ -866,7 +866,7 @@ namespace EunSung.TeamForge.Tests
 
         // Whoever changed the Prefab makes its instances anew, as their rows say.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
+        public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -910,7 +910,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
+        public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
         {
             const int Count = 24;
             GameObject asset = null;
@@ -970,7 +970,7 @@ namespace EunSung.TeamForge.Tests
 
         // As many trees or enemies as a level has, and something new in their Prefab.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
+        public IEnumerator RealServer_AChangedPrefabReachesItsManyInstancesSoon()
         {
             const int Count = 60;
             GameObject asset = null;

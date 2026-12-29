@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -37,9 +38,14 @@ namespace EunSung.TeamForge
         private static string _requestId;
         // Deleted in this Project, by whoever uses it.
         private static readonly HashSet<string> Gone = new HashSet<string>(StringComparer.Ordinal);
+        // Of these, those that teammates were not told of, because they were too many.
+        private static readonly HashSet<string> Quiet = new HashSet<string>(StringComparer.Ordinal);
         // The user wants to go on with these.
         private static readonly HashSet<string> KeptHere = new HashSet<string>(StringComparer.Ordinal);
         private static readonly HashSet<string> Told = new HashSet<string>(StringComparer.Ordinal);
+        // Those that this user went on to use, and that went to everyone again.
+        private static readonly HashSet<string> Used = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly Regex AnyGuid = new Regex("(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", RegexOptions.CultureInvariant);
         private static double _nextCheck;
 
         internal static IReadOnlyList<Offer> Offers { get; private set; } = Array.Empty<Offer>();
@@ -50,6 +56,7 @@ namespace EunSung.TeamForge
             Lost();
             ToSend.Clear();
             Gone.Clear();
+            Quiet.Clear();
             KeptHere.Clear();
             Told.Clear();
         }
@@ -59,6 +66,7 @@ namespace EunSung.TeamForge
         {
             Queue();
             Deleted.Clear();
+            Used.Clear();
         }
 
         private static void Queue()
@@ -74,6 +82,7 @@ namespace EunSung.TeamForge
             public List<string> toSend = new List<string>();
             public List<string> paths = new List<string>();
             public List<string> gone = new List<string>();
+            public List<string> quiet = new List<string>();
             public List<string> keptHere = new List<string>();
             public List<string> told = new List<string>();
         }
@@ -85,6 +94,7 @@ namespace EunSung.TeamForge
             kept.toSend.AddRange(ToSend.Keys);
             kept.paths.AddRange(ToSend.Values);
             kept.gone.AddRange(Gone);
+            kept.quiet.AddRange(Quiet);
             kept.keptHere.AddRange(KeptHere);
             kept.told.AddRange(Told);
             return kept;
@@ -95,6 +105,7 @@ namespace EunSung.TeamForge
             if (kept == null) return;
             for (var index = 0; index < kept.toSend.Count; index++) ToSend[kept.toSend[index]] = kept.paths[index];
             Gone.UnionWith(kept.gone);
+            if (kept.quiet != null) Quiet.UnionWith(kept.quiet);
             KeptHere.UnionWith(kept.keptHere);
             Told.UnionWith(kept.told);
         }
@@ -108,6 +119,7 @@ namespace EunSung.TeamForge
             foreach (var (guid, _) in gone) Gone.Add(guid);
             if (gone.Count > MaximumAtOnce)
             {
+                foreach (var (guid, _) in gone) Quiet.Add(guid);
                 TeamForgeAssetEditService.Notice("many deleted", $"{gone.Count} files were deleted together in your Project only. Teammates keep them until the next Project Baseline.",
                     $"파일 {gone.Count}개를 한꺼번에 지워서 내 프로젝트에서만 지워졌습니다. 팀원에게는 Host가 Project를 다시 올릴 때까지 남아 있습니다.");
                 return;
@@ -118,16 +130,35 @@ namespace EunSung.TeamForge
                 else ToSend[guid] = path;
         }
 
-        // Undone in the file system, or by version control.
-        internal static void NoteBack(string guid)
+        // Undone in the file system, or by version control. False for one that no teammate heard of.
+        internal static bool NoteBack(string guid)
         {
-            if (Gone.Remove(guid)) ToSend[guid] = string.Empty;
+            if (!Gone.Remove(guid) | Quiet.Remove(guid)) return false;
+            ToSend[guid] = string.Empty;
+            return true;
+        }
+
+        // What goes to teammates names a file that one of them deleted, and they need it again for that.
+        internal static void NoteUse(string text)
+        {
+            if (Deleted.Count == 0 || string.IsNullOrEmpty(text)) return;
+            foreach (Match match in AnyGuid.Matches(text)) if (Deleted.ContainsKey(match.Value)) NoteUseOf(AssetDatabase.GUIDToAssetPath(match.Value));
+        }
+
+        // The same for an asset with all that it is made of.
+        internal static void NoteUseOf(string path)
+        {
+            if (Deleted.Count == 0 || string.IsNullOrEmpty(path)) return;
+            foreach (var used in AssetDatabase.GetDependencies(path, true))
+                if (AssetDatabase.AssetPathToGUID(used) is var guid && Deleted.ContainsKey(guid) && TeamForgeNewAssets.IsHere(guid) && !IsOnItsWay(guid) && Used.Add(guid))
+                    TeamForgeNewAssets.ShareAgain(guid);
         }
 
         // Someone shared the file itself again.
         internal static void Returned(string guid)
         {
             Gone.Remove(guid);
+            Quiet.Remove(guid);
             Forget(guid);
             // My deletion was of what it was before, and nobody is to delete this one.
             ToSend.Remove(guid);
@@ -142,6 +173,7 @@ namespace EunSung.TeamForge
             Deleted.Remove(guid);
             KeptHere.Remove(guid);
             Told.Remove(guid);
+            Used.Remove(guid);
         }
 
         // Once this Session's assets are known.
@@ -158,8 +190,11 @@ namespace EunSung.TeamForge
             foreach (var pair in ToSend)
             {
                 if (deletes.Count == MaximumInMessage) break;
+                // The file itself says that it is back, and whoever deleted theirs gets it with that.
+                if (pair.Value.Length == 0 && IsOnItsWay(pair.Key)) continue;
                 deletes.Add(new TeamForgeAssetDeleteDto { asset = pair.Key, path = pair.Value });
             }
+            if (deletes.Count == 0) return;
             var message = new AssetDeletesMessage
             {
                 type = "asset_deletes",
