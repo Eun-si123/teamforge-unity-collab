@@ -223,9 +223,9 @@ function safeSend(socket, message, lazyPayload) {
     }
     try {
       for (const part of parts) socket.send(part);
-      // Pongs wait behind it, for as long as a slow connection needs.
+      // Pongs wait behind it and those before it, for as long as a slow connection needs.
       const state = socket[CLIENT_STATE];
-      state.lastPongAt = Math.max(state.lastPongAt, performance.now() + payloadBytes / SLOW_CONNECTION_BYTES_PER_MILLISECOND);
+      state.lastPongAt = Math.max(state.lastPongAt, performance.now()) + payloadBytes / SLOW_CONNECTION_BYTES_PER_MILLISECOND;
       return true;
     } catch {
       socket.terminate();
