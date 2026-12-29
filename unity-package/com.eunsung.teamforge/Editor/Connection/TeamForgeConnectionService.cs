@@ -1826,6 +1826,7 @@ namespace EunSung.TeamForge
 
         internal static bool SendHierarchy(object message, string operation)
         {
+            IsHierarchyTooLarge = false;
             var isBatched = _realtimeBatchDepth > 0 && HierarchyBatchesAvailable && message is HierarchyOperationMessage operationMessage &&
                 TeamForgeRealtimeBatch.IsBatchableEdit(operationMessage.kind);
             if (message == null || State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null)
@@ -1855,8 +1856,12 @@ namespace EunSung.TeamForge
 
         private static long HierarchyMessageLimit(string type) => SendsInParts(type) ? _maxAssembledMessageBytes : 1024 * 1024;
 
+        // The last one that was to go was not sent, and never can be.
+        internal static bool IsHierarchyTooLarge { get; private set; }
+
         internal static bool SendHierarchyJson(string json, string operation, bool isBatched = false)
         {
+            IsHierarchyTooLarge = false;
             if (!isBatched) FlushRealtimeBatch();
             if (State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null ||
                 string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
@@ -1869,6 +1874,11 @@ namespace EunSung.TeamForge
                 return false;
             }
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
+            if (!inParts && _maxInboundMessageBytes > 0 && prepared.Length > _maxInboundMessageBytes / 3 && Encoding.UTF8.GetByteCount(prepared) is var size && size > _maxInboundMessageBytes)
+            {
+                WarnHierarchyTooLarge(operation, size, _maxInboundMessageBytes);
+                return false;
+            }
             TeamForgeSharedDeletes.NoteUse(json);
             if (isBatched)
             {
@@ -1904,6 +1914,7 @@ namespace EunSung.TeamForge
 
         private static void WarnHierarchyTooLarge(string operation, long size, long limit)
         {
+            IsHierarchyTooLarge = true;
             var warning = $"{operation} was not sent: it is {size} bytes, above this connection's {limit}-byte limit." +
                 (MessagePartsAvailable ? string.Empty
                     : " Update the TeamForge server to share a Hierarchy larger than one message.");

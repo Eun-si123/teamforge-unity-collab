@@ -475,7 +475,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Session has the instance, and the file does not say so.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsTakenOutOfAPrefabThatWasSharedAsItsSceneClosedIsDeletedForEveryone()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsTakenOutOfAPrefabThatWasSharedAsItsSceneClosedIsDeletedForEveryone()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {

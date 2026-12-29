@@ -38,8 +38,7 @@ namespace EunSung.TeamForge
         private sealed class KeptLastShared
         {
             public string session = string.Empty;
-            public string deletingSceneId = string.Empty;
-            public string deletingObjectId = string.Empty;
+            public List<string> deleting = new List<string>();
             // Made here, and nobody answered yet.
             public List<string> creating = new List<string>();
             public List<HierarchyOperationMessage> changing = new List<HierarchyOperationMessage>();
@@ -157,7 +156,7 @@ namespace EunSung.TeamForge
             }
             else FollowObjectsDraggedOffline();
             var kept = new KeptLastShared { session = LastShared.Session, undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses };
-            if (LastShared.OwnDeletion is { } own) (kept.deletingSceneId, kept.deletingObjectId) = own;
+            kept.deleting.AddRange(LastShared.OwnDeletions);
             kept.creating.AddRange(LastShared.OwnCreation);
             kept.changing.AddRange(LastShared.OwnEdits.Values);
             var references = new List<GameObject>();
@@ -284,7 +283,7 @@ namespace EunSung.TeamForge
                 if (!LastShared.SceneIds.Contains(scene.sceneId) && TryFindLoadedScene(scene.sceneId, out var open))
                     TeamForgeDiagnostics.Warning($"What was shared of '{open.name}' could not be brought back after {(compiled ? "compiling" : "Play Mode")}.");
             }
-            if (LastShared.SceneIds.Contains(kept.deletingSceneId)) LastShared.OwnDeletion = (kept.deletingSceneId, kept.deletingObjectId);
+            LastShared.OwnDeletions.UnionWith(kept.deleting.FindAll(key => LastShared.SceneIds.Contains(SplitKey(key).Item1)));
             LastShared.OwnCreation.UnionWith(kept.creating);
             foreach (var edit in kept.changing) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
             if (compiled) TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;

@@ -68,7 +68,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
+        public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
         {
             Material paint = null;
             TeamForgeAssetEditProbe tuning = null;

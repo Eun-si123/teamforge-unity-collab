@@ -141,7 +141,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
+        public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
         {
             string prefab = null, paint = null, clip = null, notes = null;
             using (var live = new SavedSceneSession(() =>
@@ -219,7 +219,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ManyFilesDeletedAtOnceDoNotEndTheConnection()
+        public IEnumerator RealServer_ManyFilesDeletedAtOnceDoNotEndTheConnection()
         {
             const int Count = 90;
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 20))

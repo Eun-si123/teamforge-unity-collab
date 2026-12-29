@@ -386,7 +386,7 @@ namespace EunSung.TeamForge.Tests
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
         // Unity can give it the identity of the one that is still there for teammates.
         [UnityTest]
-        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne()
+        [Category("Trial")] public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -423,7 +423,7 @@ namespace EunSung.TeamForge.Tests
 
         // It had the name and place of the one before it, and that one's rotation for teammates.
         [UnityTest]
-        public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
+        [Category("Trial")] public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Lamp"), delayMilliseconds: 60))
             {
@@ -457,7 +457,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -689,16 +689,17 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
-            // One with a single object, as opening it does.
-            internal void ShareScene(string sceneId, string name)
+            // As opening it does.
+            internal void ShareScene(string sceneId, params string[] names)
             {
                 var message = new HierarchySeedMessage
                 {
                     type = "hierarchy_seed", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
-                    sceneId = sceneId, baseRevision = Revision, objects = new[] { new TeamForgeHierarchyState
+                    sceneId = sceneId, baseRevision = Revision, objects = names.Select((name, index) => new TeamForgeHierarchyState
                     {
-                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-1234-0", Name = name, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
-                    }.ToRecord() },
+                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-{1234 + index}-0", Name = name, SiblingIndex = index,
+                        ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                    }.ToRecord()).ToArray(),
                 };
                 _unanswered[message.requestId] = () => { };
                 Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(message, out var json), Is.True);

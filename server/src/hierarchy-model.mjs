@@ -1126,9 +1126,10 @@ function hasSeenWhatItEdits(session, message, key, ownRevisions) {
     return seen < session.revision && !(target?.hierarchyRevision > seen &&
       (changesLength(message.componentEdits) || replacesValues(message.componentEdits, target.componentEdits)));
   if (seen > session.revision) return false;
-  // Moving one of several out of a list gives those behind it another place. What a teammate did to that
-  // list before was news to the first of them already, and its name is not what a move changes.
-  if (target?.hierarchyRevision > seen && !(message.kind === "reparent_object" && ownRevisions?.has(target.hierarchyRevision))) return false;
+  // Moving or deleting one of several gives those behind it another place. What a teammate did to that
+  // list before was news to the first of them already, and its name is not what a move or a deletion depends on.
+  if (target?.hierarchyRevision > seen &&
+      !((message.kind === "reparent_object" || message.kind === "delete_object") && ownRevisions?.has(target.hierarchyRevision))) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
   // An instance whose Prefab changed is deleted and made again, as its Editor has it. A value that a
   // teammate changed in it just before has to be there first.

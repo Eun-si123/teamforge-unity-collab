@@ -587,7 +587,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
+        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -693,11 +693,11 @@ namespace EunSung.TeamForge.Tests
                    EditorApplication.timeSinceStartup < deadline) yield return null;
         }
 
-        private static IEnumerator Until(Func<bool> condition, string what)
+        private static IEnumerator Until(Func<bool> condition, string what, double seconds = 20.0)
         {
-            var deadline = EditorApplication.timeSinceStartup + 20.0;
+            var deadline = EditorApplication.timeSinceStartup + seconds;
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
-            Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
+            Assert.That(condition(), Is.True, $"Waited {seconds} seconds for {what}. " +
                 $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
                 $"Waiting: {TeamForgeHierarchySyncService.Waiting}. Assets: {TeamForgeAssetEditService.Pending}. " +
                 (SavedSceneSession.Open is { } open ? $"The teammate has {string.Join(", ", open.Teammate.Rows.Values.Take(20).Select(row => $"{row.name} {row.objectId.Split('-').Last()} in {row.sceneId.Substring(0, 4)}"))}. " +
