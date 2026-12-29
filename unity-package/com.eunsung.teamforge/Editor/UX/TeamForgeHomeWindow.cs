@@ -651,9 +651,10 @@ namespace EunSung.TeamForge
             {
                 if (string.IsNullOrWhiteSpace(settings.AuthenticationToken)) return;
                 GUIUtility.systemCopyBuffer = settings.AuthenticationToken;
-                EditorUtility.DisplayDialog("Host access code copied",
-                    "The reusable access code is now on your clipboard. Share it only with intended Guests " +
-                    "through a trusted channel. It is not part of the signed invite.", "OK");
+                EditorUtility.DisplayDialog(T("Host access code copied", "액세스 코드를 복사했습니다"),
+                    T("The reusable access code is now on your clipboard. Share it only with intended Guests " +
+                        "through a trusted channel. It is not part of the signed invite.",
+                        "같이 할 팀원에게만 메신저 같은 믿을 수 있는 방법으로 보내 주세요. 초대에는 이 코드가 들어 있지 않습니다."), T("OK", "확인"));
             })
             {
                 text = T("Copy code", "코드 복사"),
@@ -665,15 +666,17 @@ namespace EunSung.TeamForge
             {
                 if (!CanEditConnectionConfiguration())
                 {
-                    EditorUtility.DisplayDialog("Leave collaboration first",
-                        "Stop the Host and leave the current session before changing its access code.", "OK");
+                    EditorUtility.DisplayDialog(T("Leave collaboration first", "협업을 먼저 끝내 주세요"),
+                        T("Stop the Host and leave the current session before changing its access code.",
+                            "협업을 중지하고 세션에서 나간 뒤에 액세스 코드를 바꿀 수 있습니다."), T("OK", "확인"));
                     return;
                 }
                 TryRegenerateHostAccessCode(
                     !string.IsNullOrWhiteSpace(settings.AuthenticationToken),
-                    () => EditorUtility.DisplayDialog("Regenerate Host access code?",
-                        "This replaces the saved code and invalidates the old code for the next Host start. " +
-                        "Guests will need the new code. Continue?", "Regenerate", "Cancel"),
+                    () => EditorUtility.DisplayDialog(T("Regenerate Host access code?", "액세스 코드를 다시 만들까요?"),
+                        T("This replaces the saved code and invalidates the old code for the next Host start. " +
+                            "Guests will need the new code. Continue?",
+                            "다음에 협업을 시작할 때부터 지금 코드는 쓸 수 없습니다. 팀원에게 새 코드를 다시 알려 줘야 합니다."), T("Regenerate", "다시 만들기"), T("Cancel", "취소")),
                     code =>
                     {
                         TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
