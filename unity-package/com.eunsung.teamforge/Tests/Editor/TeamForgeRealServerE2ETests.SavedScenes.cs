@@ -315,7 +315,7 @@ namespace EunSung.TeamForge.Tests
         // The Launcher opened a received Project, a layout group marked its Scene as changed, and
         // teammates had gone on meanwhile. Nobody has done anything here yet.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneThatChangesItselfWhenOpenedIsNoReasonToRefuseAFirstJoin()
+        public IEnumerator RealServer_ASceneThatChangesItselfWhenOpenedIsNoReasonToRefuseAFirstJoin()
         {
             var (opened, edited) = (TeamForgeSceneEdits.OpenedByLauncher, TeamForgeSceneEdits.SomethingEdited);
             using (var live = new SavedSceneSession(() =>
@@ -353,7 +353,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
+        public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -399,7 +399,7 @@ namespace EunSung.TeamForge.Tests
 
         // Teammates cannot open that Scene, so for them nothing may be deleted.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsDraggedToASceneOfMyOwnWithoutAConnectionStaysForTeammates()
+        public IEnumerator RealServer_WhatIsDraggedToASceneOfMyOwnWithoutAConnectionStaysForTeammates()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -437,7 +437,7 @@ namespace EunSung.TeamForge.Tests
 
         // The first attempt to come back fails before the shared Scene is here, and then Unity is closed.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasNotSentIsKeptWhenAConnectionFailsAtItsStart()
+        public IEnumerator RealServer_WhatWasNotSentIsKeptWhenAConnectionFailsAtItsStart()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
             {
@@ -522,7 +522,7 @@ namespace EunSung.TeamForge.Tests
 
         // How its instance there changes is not known without the Scene, so the Prefab waits for it.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabEditedWhileItsSceneWasClosedIsSharedOnceItIsOpened()
+        public IEnumerator RealServer_APrefabEditedWhileItsSceneWasClosedIsSharedOnceItIsOpened()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {

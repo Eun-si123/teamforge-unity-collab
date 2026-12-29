@@ -27,7 +27,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void PublishReviewNamesWhatGuestsDoNotGet()
+        public void PublishReviewNamesWhatGuestsDoNotGet()
         {
             var review = new TeamForgeHostFlow.Review { firstPublish = true, omitted = 21, omittedPreview = new[] { "Assets/Secrets" } };
             StringAssert.Contains("Not sent, because of their names (21)", TeamForgeHostFlow.PublishReviewText(review));

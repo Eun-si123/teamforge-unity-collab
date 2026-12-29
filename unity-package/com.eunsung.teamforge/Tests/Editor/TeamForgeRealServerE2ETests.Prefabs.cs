@@ -879,7 +879,7 @@ namespace EunSung.TeamForge.Tests
                 var path = AssetDatabase.GetAssetPath(asset);
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-edit-instance");
-                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == 6, "the saved Scene");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == 6 && SharedRow(GameObject.Find("Saved")) != null, "the saved Scene");
                 var saved = GameObject.Find("Saved");
                 var scene = saved.scene;
                 var probe = saved.transform.Find("Middle").GetComponent<TeamForgeComponentEditProbe>();
@@ -923,7 +923,7 @@ namespace EunSung.TeamForge.Tests
                 var teammate = live.Teammate;
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-renewed-instances");
-                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6, "the saved Scene");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && teammate.Rows.Count == Count * 6 && SharedRow(GameObject.Find("Tower 0")) != null, "the saved Scene");
                 var towers = Enumerable.Range(0, Count).Select(index => GameObject.Find("Tower " + index)).ToArray();
                 var roots = towers.Select(tower => SharedRow(tower).ObjectId).ToArray();
                 var middles = towers.Select(tower => SharedRow(tower.transform.Find("Middle").gameObject).ObjectId).ToArray();

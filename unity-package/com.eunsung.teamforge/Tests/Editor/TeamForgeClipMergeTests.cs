@@ -47,7 +47,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void WhatTwoPeopleAnimatedIsAllThere()
+        public void WhatTwoPeopleAnimatedIsAllThere()
         {
             var before = FileOf();
             var mine = FileOf(clip =>
@@ -81,7 +81,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void ACurveThatBothChangedIsNotPutTogether()
+        public void ACurveThatBothChangedIsNotPutTogether()
         {
             var before = FileOf();
             Assert.That(TeamForgeClipMerge.Merge(before, FileOf(clip => Move(clip, "Door", "m_LocalPosition.x", 3f)), FileOf(clip => Move(clip, "Door", "m_LocalPosition.x", 4f))), Is.Null);
