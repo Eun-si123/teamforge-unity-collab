@@ -485,7 +485,7 @@ namespace EunSung.TeamForge
             }
             SetOrdinaryStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
             if (!_scanScheduled && ownPending && LastLook.CanGoOn(message, isRenewal)) LastLook.GoesOn = true;
-            else _scanScheduled = true;
+            else if (ownPending || !isWritten || !LastLook.WaitsAfterTeammate()) _scanScheduled = true;
             RaiseChanged();
         }
 

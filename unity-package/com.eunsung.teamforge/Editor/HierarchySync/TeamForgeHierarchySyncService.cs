@@ -334,7 +334,7 @@ namespace EunSung.TeamForge
 
         private static void OnHierarchyChanged()
         {
-            if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges)
+            if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges && !LastLook.IsToldOfTeammate())
             {
                 _scanScheduled = true;
             }
@@ -450,7 +450,7 @@ namespace EunSung.TeamForge
                 _comparesAllObjects = false;
                 EditedObjects.Clear();
             }
-            if (WaitsForConversion() || HeldChangeCanGo()) _scanScheduled = true;
+            if (WaitsForConversion() || HeldChangeCanGo() || LastLook.IsDue) _scanScheduled = true;
             if ((!_scanScheduled && !LastLook.GoesOn) || EditorApplication.timeSinceStartup < LastLook.NextAt)
             {
                 TickComponentEdits();

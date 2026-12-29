@@ -72,6 +72,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 yield return Until(() => GameObject.Find("Theirs 49") != null, "the teammate's objects");
                 Debug.Log($"[Measured] 50 objects of a teammate arrived after {(int)looks.GetValue(null) - before} looks.");
+                // Every few seconds, however many come.
+                Assert.That((int)looks.GetValue(null) - before, Is.LessThan(10));
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }

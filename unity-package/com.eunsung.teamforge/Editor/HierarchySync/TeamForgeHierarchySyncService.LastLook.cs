@@ -14,11 +14,15 @@ namespace EunSung.TeamForge
     // thing after another.
     public static partial class TeamForgeHierarchySyncService
     {
+        // With more than these a look takes long enough to notice. A test can have it at once.
+        internal static int LargeSceneObjects = 500;
+
         private static class LastLook
         {
             private const double GoodForSeconds = 2.0;
-            private const int LargeSceneObjects = 500;
             private const double PauseForEachSecond = 4.0;
+            private const double SecondsAfterTeammate = 5.0;
+            private const double SecondsUntilTold = 1.0;
 
             internal static Dictionary<string, List<TeamForgeHierarchyState>> ByScene;
             internal static Dictionary<string, GameObject> Objects;
@@ -30,6 +34,29 @@ namespace EunSung.TeamForge
             internal static int Count;
             private static double _at;
             private static double _took;
+            private static double _theirsUntil;
+            private static double _laterAt;
+
+            // Unity says after a frame that the Hierarchy changed, but not who did it. When a teammate's
+            // change was just made here it was that one. Unity tells of what the user does in another
+            // way too, and what a tool did at the same moment is found a little later.
+            internal static bool WaitsAfterTeammate()
+            {
+                if (Authoritative.Count <= LargeSceneObjects) return false;
+                var now = EditorApplication.timeSinceStartup;
+                _theirsUntil = now + SecondsUntilTold;
+                if (_laterAt == 0.0) _laterAt = now + SecondsAfterTeammate;
+                return true;
+            }
+
+            internal static bool IsToldOfTeammate()
+            {
+                var isTheirs = EditorApplication.timeSinceStartup < _theirsUntil;
+                _theirsUntil = 0.0;
+                return isTheirs;
+            }
+
+            internal static bool IsDue => _laterAt != 0.0 && EditorApplication.timeSinceStartup >= _laterAt;
 
             // A script can destroy one that it found. Unity tells of that later.
             internal static bool IsRecent
@@ -46,6 +73,7 @@ namespace EunSung.TeamForge
             {
                 var watch = Stopwatch.StartNew();
                 Count++;
+                _laterAt = 0.0;
                 BindReturnedObjects();
                 ApplyMissedRows();
                 FollowObjectsToOtherScenes();
@@ -82,6 +110,7 @@ namespace EunSung.TeamForge
             {
                 Clear();
                 NextAt = 0.0;
+                _laterAt = 0.0;
             }
 
             private static void Clear()

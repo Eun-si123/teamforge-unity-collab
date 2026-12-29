@@ -512,6 +512,7 @@ namespace EunSung.TeamForge.Tests
             public void Dispose()
             {
                 Open = null;
+                TeamForgeHierarchySyncService.LargeSceneObjects = 500;
                 Teammate.Dispose();
                 EditorSettings.enterPlayModeOptionsEnabled = _playOptionsEnabled;
                 EditorSettings.enterPlayModeOptions = _playOptions;
