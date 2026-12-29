@@ -765,5 +765,40 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(teammate.Rows.Values.Single().name, Is.EqualTo("Crate"));
             }
         }
+
+        // "Discard changes" in the menu of a Scene. What everyone has deleted stays deleted.
+        [UnityTest]
+        public IEnumerator RealServer_DiscardingTheChangesOfASceneMakesNothingTwice([Values] bool isShared, [Values] bool deletesAll)
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Lamp");
+                new GameObject("Rock");
+                new GameObject("Leaf");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-discard");
+                yield return Until(() => teammate.Rows.Count == 3 && SharedRow(GameObject.Find("Rock")) != null, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
+                Undo.DestroyObjectImmediate(GameObject.Find("Lamp"));
+                if (deletesAll)
+                {
+                    Undo.DestroyObjectImmediate(GameObject.Find("Rock"));
+                    Undo.DestroyObjectImmediate(GameObject.Find("Leaf"));
+                }
+                var count = !isShared ? 3 : deletesAll ? 0 : 2;
+                yield return isShared ? Until(() => teammate.Rows.Count == count, "the deletion") : null;
+                // The menu has no other name for scripts.
+                var discard = typeof(EditorSceneManager).GetMethod("ReloadScene", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(Scene) }, null);
+                discard.Invoke(null, new object[] { SceneManager.GetActiveScene() });
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                yield return Until(() => SceneManager.GetActiveScene().rootCount == count, "what everyone has");
+                yield return live.UntilSameAsServer(SceneManager.GetActiveScene());
+                Assert.That(teammate.Rows.Count, Is.EqualTo(count));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
     }
 }
