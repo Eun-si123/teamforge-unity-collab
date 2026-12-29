@@ -17,7 +17,9 @@ Check the live Issue, PRs, CI and local worktrees before claiming work. Use a di
 python3 scripts/agent-ops.py preflight --area engineering-ci --branch agent/engineering-ci/check-workflows
 ```
 
-On a conflict, compare the reported PR head and area paths with your planned change, including both sides of a rename. A matching branch name is excluded only for the same repository and observed local branch head; a missing or moved head needs reconciliation. An occupied area blocks automatic selection, not independent investigation. Path overlap cannot detect every shared contract. See [useful evidence exchange](AGENT_WORK_QUEUE.md#exchange-useful-evidence-at-coordination-points) for coordinating a split.
+On a conflict, compare the reported PR head and area paths with your planned change, including both sides of a rename. A matching branch name is excluded only for the same repository, checked-out task branch and matching local task/worktree commits; a missing or moved head needs reconciliation. An occupied area blocks automatic selection, not independent investigation. Path overlap cannot detect every shared contract. See [useful evidence exchange](AGENT_WORK_QUEUE.md#exchange-useful-evidence-at-coordination-points) for coordinating a split.
+
+The preflight also reports the observed remote main, worktree HEAD and existing task ref on a clean overlap result. A fresh origin/main is not proof that either local checkout contains it. BASE_REVIEW_REQUIRED means inspect divergence or incomplete history before editing; an ahead branch containing current main remains valid. No automatic reset, rebase or checkout.
 
 Recheck before writing or submitting. Preflight covers open PRs only: a manually dispatched CI trial may be running on a branch without a PR. Check the existing Actions run's repository, branch and exact head against current main and planned paths; a retry gap or failed run is not proof its owner stopped. Failed or incomplete reads leave ownership unknown. Neither a clean preflight nor Actions concurrency reserves work. Never discard another agent's edits, force-push over their branch or close an unfamiliar PR or Issue.
 
