@@ -437,7 +437,7 @@ namespace EunSung.TeamForge.Tests
 
         // The first attempt to come back fails before the shared Scene is here, and then Unity is closed.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasNotSentIsKeptWhenAConnectionFailsAtItsStart()
+        public IEnumerator RealServer_WhatWasNotSentIsKeptWhenAConnectionFailsAtItsStart()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
             {

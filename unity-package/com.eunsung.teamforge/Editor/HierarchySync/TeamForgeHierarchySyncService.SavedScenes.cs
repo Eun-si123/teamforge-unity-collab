@@ -107,21 +107,20 @@ namespace EunSung.TeamForge
         private static double _noteSavedAt;
         // In a large Scene that takes long enough to notice, so it waits until the user pauses.
         private const double PauseForNote = 3.0;
+        private static double _busyAt;
 
         // What was still on its way when a Scene was saved, or when it joined, is shared once there
         // is nothing more to send. Then its file is as everyone has it.
         private static void TickSavedScenes()
         {
-            if (SavedToNote.Count == 0 || EditorApplication.timeSinceStartup < _noteSavedAt) return;
-            _noteSavedAt = EditorApplication.timeSinceStartup + 0.5;
+            if (SavedToNote.Count == 0) return;
+            var now = EditorApplication.timeSinceStartup;
             var isLarge = Authoritative.Count > LargeSceneObjects;
+            if (isLarge && (GUIUtility.hotControl != 0 || HasUnsentComponents || TeamForgeTransformSyncService.HasMovesToSend)) _busyAt = now;
+            if (now < _noteSavedAt || (isLarge && now < _busyAt + PauseForNote)) return;
+            _noteSavedAt = now + 0.5;
             if (!_receivedSnapshot || _recoveryBlocked || IsPlayScene || _scanScheduled || _pendingOperation != null || PendingSeeds.Count != 0 ||
-                ReopenedSceneIds.Count != 0 || HasUnsentComponents ||
-                (isLarge && (GUIUtility.hotControl != 0 || TeamForgeTransformSyncService.HasMovesToSend)))
-            {
-                if (isLarge) _noteSavedAt = EditorApplication.timeSinceStartup + PauseForNote;
-                return;
-            }
+                ReopenedSceneIds.Count != 0 || HasUnsentComponents) return;
             foreach (var sceneId in new List<string>(SavedToNote))
             {
                 if (Held.HasUnsent(sceneId)) continue;
