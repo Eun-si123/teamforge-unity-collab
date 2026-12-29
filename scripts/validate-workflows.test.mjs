@@ -216,7 +216,7 @@ test("Unity jobs of all branches take turns, and none that waits is canceled", (
 test("Unity tests main again unless a pull request run passed with the same files", async () => {
   const [, tested, rest] = unityWorkflow.split(/^  (?:tested|editmode):\n/mu);
   // Only the same files and a run that succeeded count.
-  assert.match(tested, /if: github\.event_name == 'push'/u);
+  assert.match(tested, /if: github\.event_name != 'workflow_dispatch'/u);
   assert.match(tested, /event=pull_request&status=success/u);
   assert.match(tested, /bash scripts\/find-tested-unity-run\.sh "\$GITHUB_SHA" <<< "\$runs"/u);
   // Every script that a skipped job would run is compared.
@@ -228,7 +228,7 @@ test("Unity tests main again unless a pull request run passed with the same file
   assert.equal(rest.split("    if: ${{ !cancelled() && !needs.tested.outputs.run }}\n").length, 3);
 });
 
-test("a tested run counts for main only when it was merged and Unity reads the same files", async (t) => {
+test("a tested run counts only when this has its commit and Unity reads the same files", async (t) => {
   const finder = fileURLToPath(new URL("./find-tested-unity-run.sh", import.meta.url));
   const read = (await readFile(finder, "utf8")).match(/read_by_unity=\(([^)]*)\)/u)[1].trim().split(/\s+/u);
   const directory = await mkdtemp(join(tmpdir(), "teamforge-tested-run-"));
@@ -255,7 +255,16 @@ test("a tested run counts for main only when it was merged and Unity reads the s
   const unmerged = await commit("docs/note.md", "not merged");
   assert.equal(find(nodeTest, unmerged), "");
   git("checkout", "-q", "main");
+  // A pull request into which main was brought: what GitHub tests is that merged with main.
+  git("checkout", "-qb", "feature", tested);
+  const feature = await commit("server/src/feature.mjs", "a change of the pull request");
+  git("merge", "-q", "--no-edit", nodeTest);
+  assert.equal(find("HEAD", tested), "");
+  assert.equal(find("HEAD", feature), `run-${feature}`);
+  git("checkout", "-q", "main");
   assert.equal(find(await commit("server/src/file.mjs", "a change of the server"), tested), "");
+  git("checkout", "-q", "feature"); git("merge", "-q", "--no-edit", "main");
+  assert.equal(find("HEAD", feature), "");
 });
 
 test("Unity matrices cannot collide artifact names or change baseline check names", () => {
