@@ -866,7 +866,7 @@ namespace EunSung.TeamForge.Tests
 
         // Whoever changed the Prefab makes its instances anew, as their rows say.
         [UnityTest]
-        public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
+        [Category("Trial")] public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -910,7 +910,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
+        [Category("Trial")] public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
         {
             const int Count = 24;
             GameObject asset = null;

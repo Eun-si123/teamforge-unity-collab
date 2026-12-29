@@ -11,7 +11,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_BulkImportKeepsExistingEditAndSharesOnlySelectedNewFiles()
+        public IEnumerator RealServer_BulkImportKeepsExistingEditAndSharesOnlySelectedNewFiles()
         {
             string folder = null;
             try
@@ -87,7 +87,7 @@ namespace EunSung.TeamForge.Tests
             }
         }
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_BulkMediaKeepsExistingChangeAndSharesSelectedLatestBytes()
+        public IEnumerator RealServer_BulkMediaKeepsExistingChangeAndSharesSelectedLatestBytes()
         {
             string folder = null;
             try
