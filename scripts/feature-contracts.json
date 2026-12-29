@@ -50,6 +50,30 @@
       "fieldEvidence": ["docs/STATUS.md"]
     },
     {
+      "id": "large-scene-paste-convergence",
+      "source": ["server/src/hierarchy-model.mjs", "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchySyncService.cs", "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchySyncService.Messages.cs", "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchyIdentityRegistry.cs"],
+      "regressions": ["server/test/hierarchy-model.test.mjs", "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeRealServerE2ETests.LargeScenes.cs", "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeRealServerE2ETests.Pastes.cs"],
+      "fieldEvidence": ["docs/TEST_LAB.md"]
+    },
+    {
+      "id": "guest-loaded-scene-activation",
+      "source": ["unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeBaselineFingerprint.cs", "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeVerifiedGuestReconnect.cs"],
+      "regressions": ["unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeGuestHandoffRecoveryTests.cs"],
+      "fieldEvidence": ["docs/TEST_LAB.md"]
+    },
+    {
+      "id": "component-edit-convergence",
+      "source": ["unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchySyncService.ComponentEdits.cs", "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeComponentEditTracker.cs", "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeComponentStructure.cs"],
+      "regressions": ["unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeHierarchySceneLifecycleTests.ComponentEdits.cs", "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeRealServerE2ETests.ComponentEdits.cs", "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeRealServerE2ETests.RandomWork.cs"],
+      "fieldEvidence": ["docs/TEST_LAB.md"]
+    },
+    {
+      "id": "guest-saved-session-credential",
+      "source": ["unity-package/com.eunsung.teamforge/Editor/Connection/TeamForgeConnectionService.cs", "unity-package/com.eunsung.teamforge/Editor/Settings/TeamForgeConnectionSettings.cs", "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHomeWindow.cs", "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeQuickStartUtility.cs"],
+      "regressions": ["unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeGuestCredentialLifecycleTests.cs", "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeFriendlyConnectionErrorTests.cs", "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeTransportLifetimeTests.cs"],
+      "fieldEvidence": ["docs/TEST_LAB.md"]
+    },
+    {
       "id": "guest-active-activation",
       "source": ["project-peer/src/managed-project.mjs", "project-peer/src/orphan-active.mjs", "project-peer/src/guest-orchestrator.mjs"],
       "regressions": ["project-peer/test/managed-project.test.mjs", "project-peer/test/guest-refresh.test.mjs", "project-peer/test/orphan-active-activation.test.mjs"],

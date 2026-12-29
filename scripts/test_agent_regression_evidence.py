@@ -36,6 +36,33 @@ class AgentRegressionEvidenceTests(unittest.TestCase):
         self.assertEqual(receipt["fieldEvidence"], "not-run")
         self.assertEqual(receipt["tests"], [])
 
+    def test_editor_regression_is_advisory_not_an_attempted_node_test(self):
+        source = "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeBaselineFingerprint.cs"
+        regression = "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeGuestHandoffRecoveryTests.cs"
+        receipt = build_receipt(self.features, [source],
+                                runner=lambda _: self.fail("Node must not run an Editor test"),
+                                state=lambda: ("a"*40, True))
+        self.assertEqual(receipt["status"], "not-applicable")
+        self.assertEqual(receipt["advisoryRegressions"], [regression])
+        self.assertEqual(receipt["tests"], [])
+        self.assertEqual(receipt["fieldEvidence"], "not-run")
+
+    def test_mixed_regression_selection_runs_node_only_and_retains_unrun_editor_evidence(self):
+        node_source = "server/src/session-authority.mjs"
+        editor_source = "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeBaselineFingerprint.cs"
+        regression = "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeGuestHandoffRecoveryTests.cs"
+        invoked = []
+        def runner(path):
+            invoked.append(path)
+            return {"testFile": path, "status": "passed"}
+        receipt = build_receipt(self.features, [node_source, editor_source],
+                                runner=runner, state=lambda: ("a"*40, True))
+        self.assertIn("server/test/session-authority.test.mjs", invoked)
+        self.assertNotIn(regression, invoked)
+        self.assertEqual(receipt["status"], "passed")
+        self.assertEqual(receipt["advisoryRegressions"], [regression])
+        self.assertEqual(receipt["advisoryExecution"], "not-run")
+
     def test_real_exit_code_is_required(self):
         def fake_runner(argv, **kwargs):
             return CompletedProcess(argv, 19, stdout=b"FAIL test fixture", stderr=b"failed")

@@ -121,6 +121,8 @@ jobs:
               for item in report["affectedFeatures"]:
                   print("- " + item["feature"] + ": " + item["review"] +
                         " — test execution not asserted", file=summary)
+                  for path in item["existingRegressionTests"]:
+                      print("  - Existing regression: " + path, file=summary)
               print("Unmapped source paths:", len(report["unmappedSourceFiles"]), file=summary)
               print("CI and physical field evidence remain separate.", file=summary)
           PY

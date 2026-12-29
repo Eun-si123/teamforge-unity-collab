@@ -18,11 +18,18 @@ import time
 from agent_feature_map import MAP, ROOT, git_diff, validate
 
 
-def selected_tests(features, changed):
+def mapped_tests(features, changed):
     changed = set(changed)
     return sorted({path for feature in features
                    if changed.intersection(feature["source"])
                    for path in feature["regressions"]})
+
+
+def selected_tests(features, changed):
+    # The runner invokes node --test. Other existing regression paths remain
+    # visible as review leads, never passed to an incompatible runner.
+    return [path for path in mapped_tests(features, changed)
+            if Path(path).suffix in (".mjs", ".js", ".cjs")]
 
 
 def select_report(features, changed):
@@ -30,7 +37,8 @@ def select_report(features, changed):
     affected = sorted(f["id"] for f in features
                       if set(f["source"]).intersection(changed))
     return {"schemaVersion": 1, "features": affected, "regressions": files,
-            "execution": "not-run", "fieldEvidence": "not-run"}
+            "advisoryRegressions": sorted(set(mapped_tests(features, changed)) - set(files)),
+            "advisoryExecution": "not-run", "execution": "not-run", "fieldEvidence": "not-run"}
 
 
 # Observed process outcomes, not a diagnosis of the underlying product defect.
@@ -166,6 +174,7 @@ def build_receipt(features, changed, *, runner=run_one, state=source_state,
               "checkoutMatchesSelection": matches,
               "collectedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
               "features": selected["features"], "status": "incomplete",
+              "advisoryRegressions": selected["advisoryRegressions"], "advisoryExecution": "not-run",
               "haltReason": "checkout-mismatch" if not matches else "dirty-source" if not clean else None,
               "fieldEvidence": "not-run",
               "limitation": "Only mapped Node tests actually executed; source state checked before and after, not isolated against transient edits. No Unity/physical release claim."}
