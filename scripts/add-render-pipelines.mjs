@@ -1,5 +1,5 @@
 // Adds URP and HDRP to the disposable test project, for the tests in
-// unity-project/Assets/SurfacePipelines, and ProBuilder and the 2D importers for their own. See unity-project/README.md.
+// unity-project/Assets/SurfacePipelines, and ProBuilder and the 2D and glTF importers for their own. See unity-project/README.md.
 import { readFile, writeFile } from "node:fs/promises";
 
 const manifestPath = new URL("../unity-project/Packages/manifest.json", import.meta.url);
@@ -9,4 +9,5 @@ for (const pipeline of ["high-definition", "universal"])
 manifest.dependencies["com.unity.probuilder"] = "6.0.4";
 manifest.dependencies["com.unity.2d.aseprite"] = "1.1.9";
 manifest.dependencies["com.unity.2d.psdimporter"] = "9.0.3";
+manifest.dependencies["com.unity.cloud.gltfast"] = "6.15.1";
 await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);

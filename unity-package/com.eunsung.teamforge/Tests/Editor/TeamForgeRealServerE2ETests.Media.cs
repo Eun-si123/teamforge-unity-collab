@@ -137,6 +137,8 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/a.fbx", ExpectedResult = true)]
         [TestCase("Assets/a.otf", ExpectedResult = true)]
         [TestCase("Assets/a.psb", ExpectedResult = true)]
+        [TestCase("Assets/a.glb", ExpectedResult = true)]
+        [TestCase("Assets/a.gltf", ExpectedResult = false)]
         [TestCase("Assets/a.ase", ExpectedResult = true)]
         [TestCase("Assets/a.blend", ExpectedResult = false)]
         [TestCase("Assets/a.png.meta", ExpectedResult = false)]
@@ -531,10 +533,10 @@ namespace EunSung.TeamForge.Tests
             bool Fits(string path, string head) => TeamForgeMediaFiles.IsKind(path, Array.ConvertAll(head.ToCharArray(), letter => (byte)letter));
             foreach (var (path, head) in new[] { ("a.png", "\u0089PNG\r\n\u001a\n"), ("a.png", "\u00ff\u00d8\u00ff"), ("a.tif", "II*\0"), ("a.wav", "RIFF1234WAVE"),
                 ("a.aif", "FORM1234AIFF"), ("a.mp3", "ID3"), ("a.mp3", "\0\u00ff\u00fb"), ("a.fbx", "Kaydara FBX Binary"), ("a.obj", "v 0 0 0"), ("a.ttf", "\0\u0001\0\0"),
-                ("a.mp4", "\0\0\0\u0018ftypmp42"), ("a.webm", "\u001a\u0045\u00df\u00a3"), ("a.avi", "RIFF1234AVI "), ("a.dae", "<COLLADA"), ("a.psb", "8BPS\0\u0002"), ("a.aseprite", "1234\u00e0\u00a5") })
+                ("a.mp4", "\0\0\0\u0018ftypmp42"), ("a.webm", "\u001a\u0045\u00df\u00a3"), ("a.avi", "RIFF1234AVI "), ("a.dae", "<COLLADA"), ("a.psb", "8BPS\0\u0002"), ("a.glb", "glTF\u0002\0\0\0"), ("a.aseprite", "1234\u00e0\u00a5") })
                 Assert.That(Fits(path, head), Is.True, path);
             foreach (var (path, head) in new[] { ("a.png", "MZ"), ("a.wav", "RIFF1234AVI "), ("a.fbx", "BLENDER"), ("a.obj", "MZ\0"), ("a.ttf", "PK"), ("a.tga", "MZ"),
-                ("a.mp4", "MZ123456"), ("a.avi", "RIFF1234WAVE"), ("a.spriteatlasv2", "MZ"), ("a.spriteatlas", "MZ"), ("a.psb", "8BPS\0\u0001"), ("a.ase", "MZ") })
+                ("a.mp4", "MZ123456"), ("a.avi", "RIFF1234WAVE"), ("a.spriteatlasv2", "MZ"), ("a.spriteatlas", "MZ"), ("a.psb", "8BPS\0\u0001"), ("a.glb", "glTF\u0001\0\0\0"), ("a.ase", "MZ") })
                 Assert.That(Fits(path, head), Is.False, path);
         }
 
