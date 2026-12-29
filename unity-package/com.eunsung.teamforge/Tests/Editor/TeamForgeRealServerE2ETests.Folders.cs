@@ -75,16 +75,29 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.IsAnswered, "the teammate's answer");
                 Assert.That(SharedPlaceOf(sounds), Is.EqualTo(home + "/Noise"), "Nothing of the teammate's went back.");
 
+                // Made, renamed and deleted without a connection, with a script that compiles in between.
+                yield return live.Leave();
+                var plans = AssetDatabase.CreateFolder(home, "Plans");
+                Assert.That(AssetDatabase.MoveAsset(home + "/Pictures", home + "/Photos"), Is.Empty);
+                TeamForgeNewAssets.Restore(JsonUtility.FromJson<TeamForgeNewAssets.Kept>(JsonUtility.ToJson(TeamForgeNewAssets.Keep())));
+                AssetDatabase.DeleteAsset(home + "/Noise");
+                teammate.PlaceFolders((brushes, home + "/Colors/Pens"));
+                yield return live.Connect("ci-folders");
+                yield return Until(() => SharedPlaceOf(plans) == home + "/Plans" && SharedPlaceOf(images) == home + "/Photos" && SharedPlaceOf(sounds) == null &&
+                    PlaceOf(brushes) == home + "/Colors/Pens", "what both did meanwhile");
+                Assert.That(Directory.Exists(home + "/Noise"), Is.False);
+                Assert.That(Directory.Exists(home + "/Pictures"), Is.False);
+
                 // Who joins later gets what there is.
                 yield return live.LeaveAndReopen();
                 TeamForgeNewAssets.Clear();
                 Assert.That(AssetDatabase.DeleteAsset(home), Is.True);
                 yield return live.Connect("ci-folders-late");
-                yield return Until(() => PlaceOf(images) == home + "/Pictures" && PlaceOf(sounds) == home + "/Noise" && PlaceOf(paint) == home + "/Colors/Red.mat", "all folders");
+                yield return Until(() => PlaceOf(images) == home + "/Photos" && PlaceOf(plans) == home + "/Plans" && PlaceOf(paint) == home + "/Colors/Red.mat", "all folders");
                 Assert.That(PlaceOf(paints), Is.EqualTo(home + "/Colors"));
-                Assert.That(PlaceOf(brushes), Is.EqualTo(home + "/Colors/Brushes"));
+                Assert.That(PlaceOf(brushes), Is.EqualTo(home + "/Colors/Pens"));
                 Assert.That(Directory.GetDirectories(home), Has.Length.EqualTo(3));
-                Assert.That(Directory.GetDirectories(home + "/Noise"), Is.Empty);
+                Assert.That(Directory.GetDirectories(home + "/Photos"), Is.Empty);
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(home);
             }

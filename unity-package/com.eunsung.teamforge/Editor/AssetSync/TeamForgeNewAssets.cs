@@ -218,6 +218,7 @@ namespace EunSung.TeamForge
             public List<string> sceneTexts = new List<string>();
             public List<string> unanswered = new List<string>();
             public List<string> unansweredTexts = new List<string>();
+            public TeamForgeSharedFolders.Kept folders;
             public TeamForgeAssetMoves.Kept moves;
             public TeamForgeSharedDeletes.Kept deletes;
             public TeamForgeSharedPackages.Kept packages;
@@ -260,6 +261,7 @@ namespace EunSung.TeamForge
                 kept.unanswered.Add(pair.Key);
                 kept.unansweredTexts.Add(pair.Value.Contents);
             }
+            kept.folders = TeamForgeSharedFolders.Keep();
             kept.moves = TeamForgeAssetMoves.Keep();
             kept.deletes = TeamForgeSharedDeletes.Keep();
             kept.packages = TeamForgeSharedPackages.Keep();
@@ -287,6 +289,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < kept.renamed.Count; index++) Renamed[kept.renamed[index]] = (kept.renamedTexts[index], kept.renamedVersions[index]);
             for (var index = 0; index < kept.scenes.Count; index++) Scenes[kept.scenes[index]] = kept.sceneTexts[index];
             for (var index = 0; index < kept.unanswered.Count; index++) Unanswered[kept.unanswered[index]] = (HashOf(kept.unansweredTexts[index]), kept.unansweredTexts[index]);
+            TeamForgeSharedFolders.Restore(kept.folders);
             TeamForgeAssetMoves.Restore(kept.moves);
             TeamForgeSharedDeletes.Restore(kept.deletes);
             TeamForgeSharedPackages.Restore(kept.packages);
