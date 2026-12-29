@@ -26,6 +26,16 @@ namespace EunSung.TeamForge.Tests
             else StringAssert.Contains("explicit approval", text);
         }
 
+        [Test]
+        public void PublishReviewNamesWhatGuestsDoNotGet()
+        {
+            var review = new TeamForgeHostFlow.Review { firstPublish = true, omitted = 21, omittedPreview = new[] { "Assets/Secrets" } };
+            StringAssert.Contains("Not sent, because of their names (21)", TeamForgeHostFlow.PublishReviewText(review));
+            StringAssert.Contains("Assets/Secrets", TeamForgeHostFlow.PublishReviewText(review));
+            review.omitted = 0;
+            StringAssert.DoesNotContain("Not sent", TeamForgeHostFlow.PublishReviewText(review));
+        }
+
         [TestCase(false, false, true)]
         [TestCase(true, false, false)]
         [TestCase(false, true, false)]

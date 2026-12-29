@@ -81,6 +81,7 @@ export function publicPublishReview(review, options = {}) {
     totalBytes: review.totalBytes,
     totalChunks: review.totalChunks,
     embeddedPackages: Object.freeze(review.embeddedPackages.map((item) => Object.freeze({ ...item }))),
+    ...(review.omitted?.count > 0 ? { omitted: review.omitted.count, omittedPreview: Object.freeze([...review.omitted.paths]) } : {}),
     addedPreview,
     changedPreview,
     deletedPreview,

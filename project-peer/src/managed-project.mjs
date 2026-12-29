@@ -100,6 +100,19 @@ async function assertTeamForgePackageCompatible(projectPath, {
   }
 }
 
+// The Host is told before the Publish what each Guest would find out after the
+// whole download.
+export async function assertGuestsCanOpen(projectRoot, embeddedPackages) {
+  const isElsewhere = embeddedPackages.some(item => item.name === "com.eunsung.teamforge" && item.path !== "Packages/com.eunsung.teamforge");
+  const isRefused = isElsewhere || await assertTeamForgePackageCompatible(projectRoot, { requirePresent: false })
+    .then(() => false, error => {
+      if (String(error?.code).startsWith("active_teamforge_package")) return true;
+      throw error;
+    });
+  if (isRefused) fail("teamforge_package_not_transferable",
+    "TeamForge itself must be in Packages/com.eunsung.teamforge of this Project, in the version of this Host, or Guests cannot open what they receive.");
+}
+
 function assertNewerThanCurrent(descriptor, current) {
   if (current && descriptor.baselineRevision <= current.baselineRevision) {
     fail("project_update_stale", "The Project Baseline is not newer than the current active revision.");

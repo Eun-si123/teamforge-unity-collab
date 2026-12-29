@@ -82,6 +82,9 @@ namespace EunSung.TeamForge
             public string[] changedPreview;
             public string[] deletedPreview;
             public bool previewTruncated;
+            // What Unity has imported here and Guests do not get, by its name.
+            public int omitted;
+            public string[] omittedPreview;
 
             // Local-only checkpoint freshness pin, populated only by the
             // bounded checkpoint preview decoder. It is not publish approval.
@@ -346,6 +349,17 @@ namespace EunSung.TeamForge
                 if (!TeamForgeQuickStartUtility.TryEnsureProjectSetup(true, out var setupError))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction, setupError);
+                    return;
+                }
+
+                if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction, "Unity is still compiling or importing. Start again when it is done.");
+                    return;
+                }
+                if (EditorUtility.scriptCompilationFailed && !ConfirmsCompileErrors())
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction, "Fix the compile errors in the Console, then start again.");
                     return;
                 }
 
@@ -1744,6 +1758,16 @@ namespace EunSung.TeamForge
             "Start New Session: it starts from the saved files alone. Those edits stay in the last Session on this PC, " +
             "and everyone needs a new invitation." + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
 
+        // TeamForge does not run in Safe Mode, which is what Unity offers whoever opens such a Project
+        // for the first time, so a Guest would wait there without a word of ours.
+        private static bool ConfirmsCompileErrors() => TeamForgeEditorLanguage.UseKorean()
+            ? EditorUtility.DisplayDialog("스크립트에 컴파일 오류가 있습니다",
+                "이대로 공유하면 팀원의 Unity가 Project를 처음 열 때 Safe Mode로 들어가고, 거기서는 TeamForge가 실행되지 않아 참가할 수 없습니다. " +
+                "Console의 오류를 먼저 고치는 것이 좋습니다.", "그래도 시작", "취소")
+            : EditorUtility.DisplayDialog("Your scripts have compile errors",
+                "A teammate's Unity offers Safe Mode when it opens such a Project for the first time. TeamForge does not run there, so they cannot join. " +
+                "Fix the errors in the Console first.", "Start Anyway", "Cancel");
+
         internal static string PublishReviewText(Review review)
         {
             var guestNotice = review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty;
@@ -1765,6 +1789,9 @@ namespace EunSung.TeamForge
             text += $"\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
                     $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
             text += guestNotice;
+            if (review.omitted > 0)
+                text += $"\n\nNot sent, because of their names ({review.omitted}). Private keys and build output are left out this way. " +
+                        "If your Scenes or scripts need one of these, cancel and rename it:\n  " + string.Join("\n  ", review.omittedPreview ?? Array.Empty<string>());
             var preview = Preview("Added", review.addedPreview) + Preview("Changed", review.changedPreview) +
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;

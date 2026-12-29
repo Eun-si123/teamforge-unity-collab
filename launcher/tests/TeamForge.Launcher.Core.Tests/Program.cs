@@ -243,6 +243,13 @@ static Task TestMissingDocumentsDefaultsAsync()
         var retained = Path.Combine(documents, "TeamForge Projects");
         Directory.CreateDirectory(retained);
         Equal(retained, LauncherPaths.FromKnownFolders(documents, localAppData, profile).DefaultProjectsRoot);
+
+        // As OneDrive's folder looks. Windows only lets some accounts make such a link.
+        var linked = Path.Combine(profile, "OneDrive");
+        try { Directory.CreateSymbolicLink(linked, documents); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return Task.CompletedTask; }
+        Equal(Path.Combine(profile, "TF"), LauncherPaths.FromKnownFolders(linked, localAppData, profile).DefaultProjectsRoot);
+        Directory.Delete(linked);
     }
     finally
     {

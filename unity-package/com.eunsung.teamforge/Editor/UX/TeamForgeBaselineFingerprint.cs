@@ -194,7 +194,7 @@ namespace EunSung.TeamForge
             var active = SceneManager.GetActiveScene();
             ready = active.IsValid() && active.isLoaded &&
                 string.Equals(NormalizeAssetPath(active.path), expectedPath, StringComparison.Ordinal);
-            if (ready && active.isDirty)
+            if (ready && TeamForgeSceneEdits.CanBeIn(active))
             {
                 ready = false;
                 error = "The active Scene has unsaved local changes. Save or discard them before joining.";

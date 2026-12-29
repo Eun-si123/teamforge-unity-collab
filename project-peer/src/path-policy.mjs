@@ -19,8 +19,8 @@ const EXCLUDED_DIRECTORY_NAMES = new Set([
   "recordings", "artifacts", "node_modules", ".secrets", "secrets",
 ]);
 // An imported Unity Asset folder can legitimately be named Library, Build,
-// Temp, etc. Only exempt these ambiguous names under Assets when Unity's
-// regular sibling folder .meta exists. Security-sensitive directories such
+// Temp, etc. Only exempt these ambiguous names under Assets or in a package
+// when Unity's regular sibling folder .meta exists. Security-sensitive directories such
 // as .git, node_modules, and .secrets NEVER receive this exemption.
 const UNITY_META_ASSET_DIRECTORY_NAMES = new Set([
   "library", "temp", "logs", "obj", "usersettings", "build", "builds",
@@ -42,10 +42,16 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.pem$/i,
   /\.key$/i,
   /\.token$/i,
-  /^credentials(?:\..*)?$/i,
   /^(?:teamforge-)?owner-key(?:\..*)?\.json$/i,
+];
+const CREDENTIAL_FILE_PATTERNS = [
+  /^credentials(?:\..*)?$/i,
   /(?:^|[-_.])(?:bearer|auth|transfer|server)[-_]?(?:token|secret)(?:[-_.]|$)/i,
 ];
+// AuthToken.cs is a class of the Project, like every other script, and without
+// it nothing compiles for a Guest.
+const SOURCE_FILE = /\.cs(?:\.meta)?$/i;
+const MAXIMUM_OMITTED_PATHS = 20;
 const SCRIPT_EXTENSIONS = new Set([
   ".cs", ".js", ".mjs", ".cjs", ".ts", ".py", ".sh", ".bash", ".ps1",
   ".bat", ".cmd", ".exe", ".dll", ".so", ".dylib", ".asmdef", ".asmref", ".rsp",
@@ -206,7 +212,8 @@ function shouldExclude(relativePath, isDirectory, allowLockedRuntimeDependency =
   }
   const name = segments.at(-1);
   return EXCLUDED_FILE_NAMES.has(name.toLowerCase()) ||
-    EXCLUDED_FILE_PATTERNS.some((pattern) => pattern.test(name));
+    EXCLUDED_FILE_PATTERNS.some((pattern) => pattern.test(name)) ||
+    (!SOURCE_FILE.test(name) && CREDENTIAL_FILE_PATTERNS.some((pattern) => pattern.test(name)));
 }
 
 // Scan bounded chunks rather than parsing arbitrary-size Unity JSON assets.
@@ -697,6 +704,16 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
     }
   }
 
+  // What Unity has imported here and a Guest will not have, so that the Host
+  // can say so: only that has a .meta file.
+  const omitted = { count: 0, paths: [] };
+  async function noteOmitted(absolute, relative) {
+    if (!/^(?:Assets|Packages)\//u.test(relative) || relative.endsWith(".meta")) return;
+    if (!(await lstat(`${absolute}.meta`).catch(() => null))?.isFile()) return;
+    omitted.count++;
+    if (omitted.paths.length < MAXIMUM_OMITTED_PATHS) omitted.paths.push(relative);
+  }
+
   async function walk(absolute) {
     signal?.throwIfAborted();
     const info = await lstat(absolute, { bigint: true }).catch((error) => {
@@ -718,7 +735,7 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
     const relativeRaw = path.relative(absoluteRoot, absolute);
     if (relativeRaw) {
       const relative = normalizeFilesystemRelativePath(relativeRaw);
-      if (info.isDirectory() && relative.startsWith("Assets/") &&
+      if (info.isDirectory() && /^(?:Assets|Packages)\//u.test(relative) &&
           UNITY_META_ASSET_DIRECTORY_NAMES.has(path.basename(absolute).toLowerCase())) {
         const marker = await lstat(`${absolute}.meta`, { bigint: true }).catch(error => {
           if (error.code === "ENOENT") return null;
@@ -730,6 +747,7 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
       }
       if (shouldExclude(relative, info.isDirectory(), isLockedRuntimeDependencyPath(relative),
         importedAssetDirectories)) {
+        await noteOmitted(absolute, relative);
         return;
       }
     }
@@ -785,7 +803,7 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
     }
   }
   signal?.throwIfAborted();
-  return { files, embeddedPackages, canonicalRoot, rootIdentity: { dev: rootInfo.dev, ino: rootInfo.ino } };
+  return { files, embeddedPackages, omitted, canonicalRoot, rootIdentity: { dev: rootInfo.dev, ino: rootInfo.ino } };
 }
 
 export function discoverProjectContent(projectRoot, signal) {

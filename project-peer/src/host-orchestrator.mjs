@@ -9,6 +9,7 @@ import { TeamForgePeerError } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { assertPublicationManifestFits } from "./publication-metadata.mjs";
 import { uniqueManifestChunks } from "./manifest.mjs";
+import { assertGuestsCanOpen } from "./managed-project.mjs";
 import { normalizeOrchestratorFailure, ORCHESTRATOR_API_VERSION } from "./orchestrator-contract.mjs";
 import {
   createPublishReviewFingerprint,
@@ -392,6 +393,7 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     expectedOwnerKeyId: previousPublication?.descriptor.ownerKeyId ?? "",
     retainSourceCheck: previousPublication !== null,
   });
+  await assertGuestsCanOpen(launch.sourceProjectRoot, publication.embeddedPackages);
   const review = engine.summarizePublicationChanges(
     publication.manifest,
     previousPublication?.manifest ?? null,
@@ -403,6 +405,7 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     enforceNoOpPublishPolicy({ "force-new-revision": forceNewRevision || undefined }, review);
   }
   review.reuseExistingBaseline = Boolean(reuseExistingBaseline);
+  review.omitted = publication.omitted;
   const selectedPublication = reuseExistingBaseline ? previousPublication : publication;
   review.requiresCompactGuest = reuseExistingBaseline
     ? assertPublicationManifestFits(selectedPublication.manifest) : publication.requiresCompactGuest;
@@ -430,6 +433,10 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     forceNoOpPublish: forceNewRevision && !review.firstPublish && !hasChanges,
   };
 }
+
+// A Seed reads and checks a Project of many gigabytes again before it is ready.
+// The Editor waits ten minutes for the whole start.
+const SEED_START_MILLISECONDS = 9 * 60_000;
 
 function coordinatorOptions(settings, authToken, controlAddress = settings.serverAddress) {
   return {
@@ -815,6 +822,7 @@ export class TeamForgeHostOrchestrator {
             host: endpoint.host,
             port,
             timeoutMilliseconds: 120_000,
+            startMilliseconds: SEED_START_MILLISECONDS,
             environment: { TEAMFORGE_AUTH_TOKEN: authToken },
           }));
         selectedSeedPort = handle.endpoint.port;
@@ -837,6 +845,7 @@ export class TeamForgeHostOrchestrator {
             host: endpoint.host,
             port,
             timeoutMilliseconds: 120_000,
+            startMilliseconds: SEED_START_MILLISECONDS,
           }));
         selectedSeedPort = handle.endpoint.port;
         return handle;

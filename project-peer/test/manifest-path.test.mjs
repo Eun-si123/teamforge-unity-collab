@@ -200,6 +200,33 @@ test("scanner includes internal local UPM, excludes generated/secrets/self-refer
   }
 });
 
+test("scanner keeps scripts and imported package folders whatever their names, and says what Guests do not get", async () => {
+  const root = await temporaryRoot();
+  try {
+    const project = path.join(root, "project");
+    await createUnityProject(project);
+    const tool = path.join(project, "Packages", "com.example.tool");
+    await mkdir(path.join(tool, "Editor", "Build"), { recursive: true });
+    await mkdir(path.join(project, "Assets", "Secrets"), { recursive: true });
+    await mkdir(path.join(project, "Assets", "Temp"), { recursive: true });
+    const write = (name, text = "class X {}\n") => writeFile(path.join(project, name), text);
+    await write("Packages/com.example.tool/package.json", `${JSON.stringify({ name: "com.example.tool", version: "1.0.0" })}\n`);
+    for (const name of ["Packages/com.example.tool/Editor/Build", "Packages/com.example.tool/Editor/Build/Tool.cs", "Assets/AuthToken.cs",
+      "Assets/Credentials.cs", "Assets/Secrets", "Assets/Secrets/Door.cs", "Assets/signing.pfx"]) await write(`${name}.meta`, "guid\n");
+    for (const name of ["Packages/com.example.tool/Editor/Build/Tool.cs", "Assets/AuthToken.cs", "Assets/Credentials.cs", "Assets/Secrets/Door.cs",
+      "Assets/Temp/left.txt", "Assets/signing.pfx", "Assets/credentials.json"]) await write(name);
+    const { files, omitted } = await discoverProjectContent(project);
+    const paths = files.map(file => file.path);
+    for (const name of ["Packages/com.example.tool/Editor/Build/Tool.cs", "Assets/AuthToken.cs", "Assets/AuthToken.cs.meta", "Assets/Credentials.cs"])
+      assert(paths.includes(name), name);
+    for (const name of ["Assets/Secrets/Door.cs", "Assets/Temp/left.txt", "Assets/signing.pfx", "Assets/credentials.json"]) assert(!paths.includes(name), name);
+    // What Unity has not imported is nobody's loss.
+    assert.deepEqual(omitted, { count: 2, paths: ["Assets/Secrets", "Assets/signing.pfx"] });
+  } finally {
+    await cleanup(root);
+  }
+});
+
 test("scanner includes unlisted Embedded Packages, package metadata, and companion .meta without secrets", async () => {
   const root = await temporaryRoot();
   try {
