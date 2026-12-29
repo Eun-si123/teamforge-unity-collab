@@ -1511,12 +1511,15 @@ export function prepareHierarchyOperation(
   if (graphError) {
     return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: committedObject };
   }
+  // First those that are in no Scene file. Without the record of a saved one, whoever joins later has an object too many.
   const evictedTombstoneKeys = [];
-  while (nextTombstones.size > tombstoneLimit) {
-    const evictedKey = nextTombstones.keys().next().value;
-    nextTombstones.delete(evictedKey);
-    evictedTombstoneKeys.push(evictedKey);
-  }
+  for (const isAny of [false, true])
+    for (const [tombstoneKey, record] of nextTombstones) {
+      if (nextTombstones.size <= tombstoneLimit) break;
+      if (!isAny && !isLogicalHierarchyObjectId(record.objectId)) continue;
+      nextTombstones.delete(tombstoneKey);
+      evictedTombstoneKeys.push(tombstoneKey);
+    }
 
   // Re-serializing every object made each edit in a large Scene cost
   // milliseconds (#1143). Only the entries this edit touched can differ, and

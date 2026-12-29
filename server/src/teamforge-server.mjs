@@ -954,6 +954,9 @@ export function createTeamForgeServer(options = {}) {
         socket.terminate();
         continue;
       }
+      // A pong waits behind a large snapshot. As long as that goes out, someone takes it.
+      if (socket.bufferedAmount < state.bufferedBefore) state.lastPongAt = now;
+      state.bufferedBefore = socket.bufferedAmount;
       if (state.helloAccepted && now - state.lastPongAt >= config.heartbeatTimeoutMilliseconds) {
         socket.terminate();
         continue;
@@ -1903,6 +1906,7 @@ export function createTeamForgeServer(options = {}) {
       helloDeadlineAt: connectedAt + config.helloTimeoutMilliseconds,
       lastPongAt: connectedAt,
       nextHeartbeatAt: connectedAt + config.heartbeatIntervalMilliseconds,
+      bufferedBefore: 0,
     };
 
     socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes;

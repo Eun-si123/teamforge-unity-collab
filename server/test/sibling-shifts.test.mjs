@@ -16,7 +16,7 @@ function connection(name, supportsSiblingShifts) {
     connectionId: `connection-${name}`, userId: `editor-${name}`, userName: name, userColor: "#336699",
     projectId: "project-a", sessionId: "session-a", sessionKey: makeSessionKey("project-a", "session-a"),
     supportsPresence: true, supportsTransformSync: true, supportsHierarchySync: true, supportsHierarchyActiveState: true,
-    supportsHierarchyObjectSettings: true, supportsRectTransformLayout: true, supportsSiblingShifts,
+    supportsHierarchyObjectSettings: true, supportsRectTransformLayout: true, supportsMessageParts: true, supportsSiblingShifts,
   };
 }
 
@@ -37,16 +37,16 @@ class Rows {
   }
 }
 
-function setup(count) {
+function setup(count, hasOlder = true, nameLength = 0) {
   const authority = createSessionAuthority(Object.freeze({ ...DEFAULTS }));
   const [able, older] = [connection("able", true), connection("older", false)];
-  for (const one of [able, older]) authority.dispatch({ type: "register_presence", connection: one, requestId: "hello", nowUnixMs: 1_000 });
+  for (const one of hasOlder ? [able, older] : [able]) authority.dispatch({ type: "register_presence", connection: one, requestId: "hello", nowUnixMs: 1_000 });
   const session = authority.sessions.get(able.sessionKey);
   // Every third one is a child of the first.
   const places = { "": 0, "saved-0": 0 };
   const objects = Array.from({ length: count }, (_, index) => {
     const parentObjectId = index % 3 === 0 && index > 0 ? "saved-0" : "";
-    return { objectId: `saved-${index}`, name: `Rock ${index}`, parentObjectId, siblingIndex: places[parentObjectId]++, ...pose() };
+    return { objectId: `saved-${index}`, name: `Rock ${index}`.padEnd(nameLength, "."), parentObjectId, siblingIndex: places[parentObjectId]++, ...pose() };
   });
   const [seeded] = authority.dispatch({ type: "hierarchy_seed", connection: able, nowUnixMs: 2_000,
     message: { requestId: "seed", userId: able.userId, sceneId: "scene", baseRevision: 0, objects } }).effects;
@@ -56,12 +56,13 @@ function setup(count) {
     const requestId = `operation-${++operations}`;
     const { effects } = authority.dispatch({ type: "hierarchy_operation", connection: able, nowUnixMs: 3_000 + operations,
       message: { requestId, operationId: requestId, userId: able.userId, sceneId: "scene", baseRevision: session.revision, kind, objectId, ...fields } });
+    if (effects.some(effect => effect.message?.type === "hierarchy_conflict")) return effects.find(effect => effect.message.type === "hierarchy_conflict").message;
     const told = one => {
       const own = effects.filter(effect => effect.message?.type === "hierarchy_applied" && effect.connectionIds.includes(one.connectionId));
       assert.equal(own.length, 1, JSON.stringify(effects).slice(0, 500));
       return own[0].message;
     };
-    return { able: told(able), older: told(older) };
+    return { able: told(able), older: hasOlder ? told(older) : null };
   };
   return { session, operation, rows: () => structuredClone(hierarchySnapshotMessage(session).objects) };
 }
@@ -74,6 +75,16 @@ test("an object made in front of many siblings only says how far those moved (#1
   assert.equal(told.older.changedObjects.length, 402);
   assert.equal("siblingShifts" in told.older, false);
   assert.ok(JSON.stringify(told.able).length * 50 < JSON.stringify(told.older).length);
+});
+
+test("an edit in front of thousands of siblings is refused only where someone needs all their rows (#1143)", () => {
+  const refused = setup(6_000, true, 120).operation("delete_object", "saved-1");
+  assert.equal(refused.reason, "hierarchy_snapshot_size_limit", JSON.stringify(refused).slice(0, 300));
+  const { session, operation } = setup(6_000, false, 120);
+  const told = operation("delete_object", "saved-1");
+  assert.deepEqual(told.able.siblingShifts, [{ parentObjectId: "", first: 2, count: 3_999, by: -1 }]);
+  assert.ok(JSON.stringify(told.able).length < 1_000);
+  assert.ok(JSON.stringify([...session.operations.values()].at(-1).applied).length < 1_000, "an answer that is asked for again fits as well");
 });
 
 test("a few siblings are told as before (#1143)", () => {
