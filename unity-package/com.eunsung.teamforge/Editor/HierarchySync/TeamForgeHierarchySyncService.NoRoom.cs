@@ -79,7 +79,7 @@ namespace EunSung.TeamForge
         private static void NoteSceneNotShared(string sceneId, int objects, string reason)
         {
             var name = TryFindLoadedScene(sceneId, out var scene) ? scene.name : ShortId(sceneId);
-            var isFull = reason == "hierarchy_object_limit" || reason == "hierarchy_snapshot_size_limit" || 
+            var isFull = reason == "hierarchy_object_limit" || reason == "hierarchy_snapshot_size_limit" ||
                 (reason == "invalid_hierarchy_seed" && objects > 8192);
             TeamForgeDifferences.Warn(sceneId,
                 $"Scene '{name}' is NOT shared: " + (isFull ? "it has more objects than this Session has room for." : $"the Host refused it ({reason}). Connect again to try once more."),

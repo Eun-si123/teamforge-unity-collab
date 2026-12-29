@@ -1826,6 +1826,7 @@ namespace EunSung.TeamForge
 
         internal static bool SendHierarchy(object message, string operation)
         {
+            IsHierarchyTooLarge = false;
             var isBatched = _realtimeBatchDepth > 0 && HierarchyBatchesAvailable && message is HierarchyOperationMessage operationMessage &&
                 TeamForgeRealtimeBatch.IsBatchableEdit(operationMessage.kind);
             if (message == null || State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null)

@@ -788,7 +788,7 @@ namespace EunSung.TeamForge
             var limit = TeamForgeConnectionService.ServerRateLimitPerSecond;
             var perUnit = Math.Max(TeamForgeConnectionService.RealtimeBatchItemsPerRateUnit, 1);
             _sentTogether = isMore ? _sentTogether + 1 : 1;
-            _nextOperationAt = EditorApplication.timeSinceStartup + 2.0 / (limit > 0 ? limit : 60) * ((_sentTogether + perUnit - 1) / perUnit);
+            if (limit > 0) _nextOperationAt = EditorApplication.timeSinceStartup + 2.0 / limit * ((_sentTogether + perUnit - 1) / perUnit);
             if (_pendingOperation == null) _pendingOperation = pending;
             else PendingAfter.Enqueue(pending);
             SetOrdinaryStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
