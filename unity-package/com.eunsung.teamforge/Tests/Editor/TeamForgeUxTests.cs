@@ -27,6 +27,30 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void HostReviewsSayTheSameInKorean()
+        {
+            var language = UnityEditor.EditorPrefs.GetString(TeamForgeEditorLanguage.PreferenceKey, string.Empty);
+            try
+            {
+                UnityEditor.EditorPrefs.SetString(TeamForgeEditorLanguage.PreferenceKey, "Korean");
+                var review = new TeamForgeHostFlow.Review { added = 3, changed = 41, deleted = 5, totalFiles = 900, omitted = 21, omittedPreview = new[] { "Assets/Secrets" }, changedPreview = new[] { "Assets/Tree.mat" } };
+                var text = TeamForgeHostFlow.PublishReviewText(review);
+                foreach (var part in new[] { "추가: 3", "변경: 41", "삭제: 5", "파일: 900", "21개", "Assets/Secrets", "Assets/Tree.mat", "저장하지 않은 작업" }) StringAssert.Contains(part, text);
+                Assert.That(text, Does.Not.Contain("Session").And.Not.Contain("Baseline"));
+                text = TeamForgeHostFlow.ContinueSessionText(review, knowsLastSession: false);
+                foreach (var part in new[] { "41개", "이어서 하기", "새 세션 시작", "비정상으로", "Assets/Secrets" }) StringAssert.Contains(part, text);
+                StringAssert.DoesNotContain("비정상으로", TeamForgeHostFlow.ContinueSessionText(review, knowsLastSession: true));
+                review.reuseExistingBaseline = true;
+                StringAssert.Contains("같습니다", TeamForgeHostFlow.PublishReviewText(review));
+            }
+            finally
+            {
+                if (language.Length == 0) UnityEditor.EditorPrefs.DeleteKey(TeamForgeEditorLanguage.PreferenceKey);
+                else UnityEditor.EditorPrefs.SetString(TeamForgeEditorLanguage.PreferenceKey, language);
+            }
+        }
+
+        [Test]
         public void PublishReviewNamesWhatGuestsDoNotGet()
         {
             var review = new TeamForgeHostFlow.Review { firstPublish = true, omitted = 21, omittedPreview = new[] { "Assets/Secrets" } };
