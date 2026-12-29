@@ -17,7 +17,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnAssetThatIsMovedMovesInEveryProject()
+        public IEnumerator RealServer_AnAssetThatIsMovedMovesInEveryProject()
         {
             Material paint = null;
             string oldFolder = null, imagePath = null;
@@ -131,7 +131,7 @@ namespace EunSung.TeamForge.Tests
 
         // Open or not, and with changes that nobody saved.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AScenesNewNameAndFolderAreShared()
+        public IEnumerator RealServer_AScenesNewNameAndFolderAreShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {

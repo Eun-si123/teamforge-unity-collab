@@ -12,7 +12,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AFolderIsTheSameOneForEveryone()
+        public IEnumerator RealServer_AFolderIsTheSameOneForEveryone()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {

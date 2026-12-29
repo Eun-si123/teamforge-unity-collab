@@ -19,8 +19,8 @@ namespace EunSung.TeamForge.Tests
     // These are few to keep the tests short: after a change to this code, try more.
     public sealed partial class TeamForgeRealServerE2ETests
     {
-        [UnityTest, Category("Trial")]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(103)] int seed)
+        [UnityTest]
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107, 202, 210)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -116,7 +116,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found that way: nothing made since the Scene was opened could be deleted by a
         // teammate while this Editor was away, or it did not come back to the Session.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_WhatWasMadeInTheSessionIsGoneWhenATeammateDeletedItMeanwhile()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
@@ -147,7 +147,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // Its new place waits for the teammate. Its new name was refused, and took that place with it.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_RenamingWhatWasMovedOutOfADeletedGroupLeavesItThereWhileATeammateHasIt()
         {
             using (var live = new SavedSceneSession(() =>
@@ -186,7 +186,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // It cannot go back into what is in it by now.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_AnObjectAndItsParentCanChangePlacesWhileATeammateHasOneSelected()
         {
             using (var live = new SavedSceneSession(() =>
@@ -221,7 +221,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // And a change that is refused after its object was deleted here stopped the whole Hierarchy.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_DeletingWhatWasJustRenamedGoesOnWhenTheNameIsRefused()
         {
             using (var live = new SavedSceneSession(() =>
@@ -262,7 +262,7 @@ namespace EunSung.TeamForge.Tests
 
         // A Component that is taken off right after joining, while something else is still
         // being shared, was never known, and stayed there for everyone else.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_AComponentRemovedRightAfterJoiningIsRemovedForEveryone()
         {
             using (var live = new SavedSceneSession(() =>
@@ -297,7 +297,7 @@ namespace EunSung.TeamForge.Tests
 
         // Deleted, brought back by Undo and deleted again before that was shared: the file of
         // the Scene still has the first one, and opening it again ended the collaboration.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
         {
             using (var live = new SavedSceneSession(() =>
@@ -332,7 +332,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         // The Session deleted it and this Editor has not heard of that yet, so it comes back as another object.
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
         {
             using (var live = new SavedSceneSession(() =>

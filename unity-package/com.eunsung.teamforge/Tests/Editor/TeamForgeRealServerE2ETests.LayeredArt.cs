@@ -12,7 +12,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_ArtDrawnInLayersIsThereWithWhatUsesIt([Values("Hero.aseprite", "Hero.psb")] string name)
+        [Category("Trial")] public IEnumerator RealServer_ArtDrawnInLayersIsThereWithWhatUsesIt([Values("Hero.aseprite", "Hero.psb")] string name)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Badge", typeof(SpriteRenderer)), delayMilliseconds: 60))
             {

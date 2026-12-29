@@ -27,6 +27,8 @@ namespace EunSung.TeamForge
             internal static readonly Regex Model = new Regex(@"\.(?:fbx|obj|dae)\z", Options);
             // Drawn in layers, for the 2D packages.
             internal static readonly Regex Layered = new Regex(@"\.(?:ase|aseprite|psb)\z", Options);
+            // Read by Unity's glTFast package. A .gltf needs other files beside it.
+            internal static readonly Regex Gltf = new Regex(@"\.glb\z", Options);
             // Also of Materials and settings, which TeamForgeMediaAssets leaves to others.
             internal static readonly Regex Data = new Regex(@"\.asset\z", Options);
             internal static readonly Regex DataText = new Regex(@"\A%YAML 1\.1\r?\n%TAG !u! tag:unity3d\.com,2011:\r?\n--- !u!(?:21|28|43|89|114|117|156|187|238|363|1120) &", RegexOptions.CultureInvariant);
@@ -70,6 +72,7 @@ namespace EunSung.TeamForge
             { ".aseprite", new[] { Scripted, Aseprite } },
             { ".ase", new[] { Scripted, Aseprite } },
             { ".psb", new[] { Scripted, "  script: {fileID: 11500000, guid: b2a9591990af98743ba3ff7cf1000886, type: 3}" } },
+            { ".glb", new[] { Scripted, "  script: {fileID: 11500000, guid: 00000000000000000000000000000001, type: 3}" } },
             { ".vfx", new[] { "VisualEffectImporter" } },
             { ".cs", new[] { "MonoImporter" } },
             { ".asmdef", new[] { "AssemblyDefinitionImporter" } },
@@ -109,7 +112,7 @@ namespace EunSung.TeamForge
         internal static bool IsMedia(string path) => ImporterOf(path) != null;
 
         // One that a Scene can have instances of.
-        internal static bool IsModel(string path) => Patterns.Model.IsMatch(path) || Patterns.Layered.IsMatch(path);
+        internal static bool IsModel(string path) => Patterns.Model.IsMatch(path) || Patterns.Layered.IsMatch(path) || Patterns.Gltf.IsMatch(path);
 
         internal static bool IsData(string path) => Patterns.Data.IsMatch(path);
 
@@ -264,6 +267,8 @@ namespace EunSung.TeamForge
                     return Array.IndexOf(head, (byte)0) < 0;
                 case Scripted when extension == ".psb":
                     return Starts(head, "8BPS\0\u0002");
+                case Scripted when Patterns.Gltf.IsMatch(path):
+                    return Starts(head, "glTF\u0002\0\0\0");
                 case Scripted when Patterns.Layered.IsMatch(path):
                     return Starts(head, "\u00e0\u00a5", 4);
                 case null:

@@ -18,7 +18,7 @@ namespace EunSung.TeamForge.Tests
     // Scene, one seed always does the same, and only a few run here.
     public sealed partial class TeamForgeRealServerE2ETests
     {
-        [UnityTest, Category("Trial")]
+        [UnityTest]
         public IEnumerator RealServer_RandomWorkOnAssetsEndsWithTheSameProject([Values(1, 2, 3)] int seed)
         {
             string folder = null;
