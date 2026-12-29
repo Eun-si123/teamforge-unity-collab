@@ -34,6 +34,7 @@ internal static class CloudFolderTests
                 return;
             }
             // Windows hides the flag from some programs and shows it to others. Look the way those others do.
+            Require(CloudFolder.IsKept(synced), "a synced folder whose flag is hidden");
             var plainly = (File.GetAttributes(synced) & FileAttributes.ReparsePoint) != 0;
             var mode = RtlSetProcessPlaceholderCompatibilityMode(ExposePlaceholders);
             var flagged = (File.GetAttributes(synced) & FileAttributes.ReparsePoint) != 0;
@@ -45,11 +46,14 @@ internal static class CloudFolderTests
             // The runtime loader and the rest of the Node side ask lstat, since a listing alone calls it a link.
             Require((await NodeSaysAsync(root)) == "lstat-link:false", "a synced folder in Node");
 
-            // The Launcher runs from there, but a Project is received elsewhere.
+            // The Launcher runs from there, but a new Guest is offered a folder elsewhere.
             Require(CloudFolder.IsKept(project) && !CloudFolder.IsKept(root), "which folder is kept in sync");
-            Refused(() => DestinationPolicy.ValidateManagedRoot(project, root + "-launcher", _ => DriveType.Fixed));
-            Require(LauncherPaths.FromKnownFolders(Path.Combine(synced, "Documents"), Path.Combine(root, "AppData", "Local"), root)
-                .DefaultProjectsRoot == Path.Combine(root, "TF"), "the folder offered to a Guest");
+            var documents = Path.Combine(synced, "Documents");
+            string Offered() => LauncherPaths.FromKnownFolders(documents, Path.Combine(root, "AppData", "Local"), root).DefaultProjectsRoot;
+            Require(Offered() == Path.Combine(root, "TF"), "the folder offered to a new Guest");
+            var earlier = Path.Combine(documents, "TeamForge Projects");
+            Directory.CreateDirectory(earlier);
+            Require(Offered() == earlier, "the folder that already has Projects");
 
             var inside = Path.Combine(synced, "junction");
             WindowsJunction.Create(inside, project);

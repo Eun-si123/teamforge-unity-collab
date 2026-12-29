@@ -91,7 +91,7 @@ public static partial class RecoveryUx
             case "destination_invalid":
             case "unsafe_guest_destination":
             case "invalid_guest_destination":
-                return ("이 폴더에는 저장할 수 없습니다", "이 PC에 있는 일반 폴더를 고르세요. 드라이브 자체나 파일, 링크, OneDrive가 동기화하는 폴더(바탕 화면과 문서가 그런 경우가 많습니다)는 쓸 수 없습니다. 있던 파일은 그대로 두세요.");
+                return ("이 폴더에는 저장할 수 없습니다", "이 PC에 있는 일반 폴더를 고르세요. 드라이브 자체나 파일, 링크는 쓸 수 없습니다. 있던 파일은 그대로 두세요.");
             case "destination_overlaps_runtime":
                 return ("TeamForge가 설치된 폴더와 겹칩니다",
                     "TeamForge Launcher가 있는 폴더의 안도 바깥도 아닌 다른 폴더를 고르세요. 설치된 파일은 그대로 두세요.");
