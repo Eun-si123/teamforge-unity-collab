@@ -1213,7 +1213,7 @@ namespace EunSung.TeamForge
             if (transport == null || epoch != _connectionEpoch) return false;
             FlushRealtimeBatch();
             if (!TryPrepareAuthorityCommand(TeamForgeProtocol.Serialize(message), out var json)) return false;
-            MessagesSent += 1;
+            NoteSent();
             _ = ObserveSendAsync(transport, epoch, json, operation);
             RaiseChanged(); return true;
         }
@@ -1349,6 +1349,7 @@ namespace EunSung.TeamForge
             MaxLocksPerConnection = 0;
             RealtimeBatchItemsPerRateUnit = 0;
             ServerRateLimitPerSecond = 0;
+            SentLately.Clear();
             _maxRealtimeBatchItems = 0;
             PendingRealtimeBatch.Clear();
             _maxInboundMessageBytes = 0;
@@ -1815,10 +1816,12 @@ namespace EunSung.TeamForge
             }
             var frameLimit = _maxInboundMessageBytes > 0 ? _maxInboundMessageBytes : 1024 * 1024;
             var frames = TeamForgeRealtimeBatch.Frames(PendingRealtimeBatch, _maxRealtimeBatchItems, frameLimit);
+            var more = PendingRealtimeBatch.Count / Math.Max(1, RealtimeBatchItemsPerRateUnit);
             PendingRealtimeBatch.Clear();
             foreach (var frame in frames)
             {
-                MessagesSent += 1;
+                NoteSent(1 + more);
+                more = 0;
                 _ = ObserveSendAsync(transport, epoch, frame, "Realtime batch");
             }
             RaiseChanged();
@@ -1880,6 +1883,7 @@ namespace EunSung.TeamForge
                 return false;
             }
             TeamForgeSharedDeletes.NoteUse(json);
+            _editSentAt = EditorApplication.timeSinceStartup;
             if (isBatched)
             {
                 AddToRealtimeBatch(prepared);
@@ -1902,12 +1906,12 @@ namespace EunSung.TeamForge
                         WarnHierarchyTooLarge(operation, bytes, _maxInboundMessageBytes);
                         return false;
                     }
-                    MessagesSent += 1;
+                    NoteSent(parts.Count);
                     _ = ObservePartSendsAsync(_transport, _connectionEpoch, parts, operation);
                     return true;
                 }
             }
-            MessagesSent += 1;
+            NoteSent();
             _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
             return true;
         }
@@ -1979,7 +1983,7 @@ namespace EunSung.TeamForge
                 (envelope.type == "component_structure_set" && !ComponentStructureSyncAvailable)) return false;
             FlushRealtimeBatch();
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
-            MessagesSent += 1;
+            NoteSent();
             _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
             return true;
         }
@@ -1990,6 +1994,30 @@ namespace EunSung.TeamForge
             _connectionDesired = false;
             ClearOwnedHostControlAddress();
             Settings.ResumeAfterAssemblyReload = false;
+        }
+
+        // When each of the last second was sent, a batch as what it counts for.
+        private static readonly Queue<double> SentLately = new Queue<double>();
+        private static double _editSentAt;
+
+        private static void NoteSent(int units = 1)
+        {
+            MessagesSent += 1;
+            for (var now = EditorApplication.timeSinceStartup; units > 0; units--) SentLately.Enqueue(now);
+        }
+
+        // The Coordinator ends the connection of an Editor that sends more than its limit in
+        // a second. Edits that can wait leave half of it for moves, values and answers. While
+        // those take more than half, a few edits a second still go.
+        internal static bool HasRoomForEdits
+        {
+            get
+            {
+                var now = EditorApplication.timeSinceStartup;
+                while (SentLately.Count != 0 && now - SentLately.Peek() > 1.0) SentLately.Dequeue();
+                return ServerRateLimitPerSecond <= 0 || SentLately.Count < Math.Max(1, ServerRateLimitPerSecond / 2) ||
+                    (SentLately.Count < ServerRateLimitPerSecond * 3 / 4 && now - _editSentAt > 0.25);
+            }
         }
 
         private static async Task ObserveSendAsync(

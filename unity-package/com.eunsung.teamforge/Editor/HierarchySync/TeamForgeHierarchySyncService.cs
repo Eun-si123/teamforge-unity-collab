@@ -40,8 +40,6 @@ namespace EunSung.TeamForge
         private static bool _retrySeedScanInEditMode;
         // One made in this Session is shared once what it uses is.
         private static bool _newSceneSaved;
-        private static double _nextOperationAt;
-        private static int _sentTogether;
         private static bool _newSceneWaits;
         private static bool _seedReplyDelayed;
         // Those with an edit in the Inspector since the last comparison, and whether to compare all others too.
@@ -446,7 +444,8 @@ namespace EunSung.TeamForge
             var looksAhead = _wasConnected && _receivedSnapshot && TracksComponentEdits && !TeamForgeAnimationPreview.IsOn;
             if (looksAhead) RecordQueuedComponents(MinimumRecordsPerTick, 0);
             if (looksAhead || !_wasConnected) ObserveQueuedComponents(EditorApplication.timeSinceStartup + TickBudgetSeconds);
-            if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0)
+            if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0 ||
+                !TeamForgeConnectionService.HasRoomForEdits)
             {
                 return;
             }
@@ -484,7 +483,6 @@ namespace EunSung.TeamForge
                 if (PendingSeeds.Count != 0) return;
             }
 
-            if (EditorApplication.timeSinceStartup < _nextOperationAt) return;
             var goesOn = !_scanScheduled && LastLook.IsRecent;
             _scanScheduled = false;
             LastLook.GoesOn = false;
@@ -784,11 +782,6 @@ namespace EunSung.TeamForge
                 return false;
             }
             PendingByRequestId[pending.RequestId] = pending;
-            // Moves and values go to the Coordinator meanwhile too.
-            var limit = TeamForgeConnectionService.ServerRateLimitPerSecond;
-            var perUnit = Math.Max(TeamForgeConnectionService.RealtimeBatchItemsPerRateUnit, 1);
-            _sentTogether = isMore ? _sentTogether + 1 : 1;
-            if (limit > 0) _nextOperationAt = EditorApplication.timeSinceStartup + 2.0 / limit * ((_sentTogether + perUnit - 1) / perUnit);
             if (_pendingOperation == null) _pendingOperation = pending;
             else PendingAfter.Enqueue(pending);
             SetOrdinaryStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
