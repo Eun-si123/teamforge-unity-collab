@@ -280,6 +280,47 @@ export async function scanMatchingManifestFiles({
   return { files, unscannedPaths };
 }
 
+// Files of one chunk or less, by far the most in a Project, are read and checked together: one at a
+// time, tens of thousands took minutes. Their bytes are stored only after each of them was found
+// unchanged, and the earliest file that wasn't is the one reported.
+const FILES_HASHED_TOGETHER = 16;
+
+async function hashFiles(discovered, chunkSize, store, projectRoot, canonicalRoot, signal) {
+  const files = [];
+  for (let at = 0; at < discovered.length;) {
+    let end = at;
+    while (end < discovered.length && end - at < FILES_HASHED_TOGETHER &&
+        discovered[end].sourceIdentity.size <= BigInt(chunkSize)) end += 1;
+    if (end - at < 2) {
+      files.push(await hashFile(discovered[at], chunkSize, store, projectRoot, canonicalRoot, signal));
+      at += 1;
+      continue;
+    }
+    const read = await Promise.allSettled(discovered.slice(at, end).map(async (file) => {
+      const bytes = [];
+      const hashed = await hashFile(file, chunkSize, {
+        put: async (chunk) => { bytes.push(chunk); return sha256(chunk); },
+      }, projectRoot, canonicalRoot, signal);
+      return { hashed, bytes };
+    }));
+    const failed = read.find(({ status }) => status === "rejected");
+    if (failed) throw failed.reason;
+    // The first by itself, so that a full disk is not asked for all the others.
+    const [first, ...others] = read.flatMap(({ value }) => value.bytes);
+    signal?.throwIfAborted();
+    if (first) await storeManifestChunk(store, first);
+    const stored = await Promise.allSettled(others.map(async (chunk) => {
+      signal?.throwIfAborted();
+      await storeManifestChunk(store, chunk);
+    }));
+    const unstored = stored.find(({ status }) => status === "rejected");
+    if (unstored) throw unstored.reason;
+    files.push(...read.map(({ value }) => value.hashed));
+    at = end;
+  }
+  return files;
+}
+
 export async function buildManifest({
   projectRoot,
   projectUuid,
@@ -305,10 +346,7 @@ export async function buildManifest({
   const canonicalRoot = discovery.canonicalRoot;
   assertPortableSourceTree(discovery.files);
   if (checkPublicationBudget) checkPublicationManifestFloor(discovery.files, chunkSize);
-  const files = [];
-  for (const file of discovery.files) {
-    files.push(await hashFile(file, chunkSize, store, path.resolve(projectRoot), canonicalRoot, signal));
-  }
+  const files = await hashFiles(discovery.files, chunkSize, store, path.resolve(projectRoot), canonicalRoot, signal);
   files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   await assertEmbeddedPackageCoverage(projectRoot, files, signal);
   await assertProjectContentUnchanged(projectRoot, discovery, signal);

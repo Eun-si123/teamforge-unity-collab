@@ -4,9 +4,9 @@ import path from "node:path";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { fail } from "./errors.mjs";
-import { SIGNED_PUBLICATION_METADATA_LIMIT_BYTES } from "./constants.mjs";
+import { MAXIMUM_PRIVATE_RECORD_BYTES } from "./constants.mjs";
 
-const maximumRecordBytes = 2 * SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
+const maximumRecordBytes = MAXIMUM_PRIVATE_RECORD_BYTES;
 
 const sameFile = (left, right) => left.isFile() && right.isFile() &&
   left.ino === right.ino && left.dev === right.dev;

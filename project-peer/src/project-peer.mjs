@@ -906,6 +906,7 @@ export class ProjectPeerEngine {
     const transferServer = new DirectTransferServer({
       host, port, sessionId: effectiveSessionId,
       projectUuid: project.projectUuid, manifest, descriptor, store, transferToken, maxBytesPerSecond,
+      authorizedRateLimitPerSecond: LEGACY_TRANSFER_DEFAULTS.authorizedRateLimitPerSecond,
     });
     const endpoint = await startAdvertisedTransferServer(transferServer, { advertisedEndpoint, advertisedHost });
     let coordinator = null;
@@ -1367,6 +1368,7 @@ export class ProjectPeerEngine {
     const partialServer = new DirectTransferServer({
       host, port, sessionId: effectiveSessionId,
       projectUuid: project.projectUuid, manifest, descriptor, store, transferToken, maxBytesPerSecond,
+      authorizedRateLimitPerSecond: LEGACY_TRANSFER_DEFAULTS.authorizedRateLimitPerSecond,
     });
     const endpoint = await startAdvertisedTransferServer(partialServer, { advertisedEndpoint, advertisedHost });
     const chunks = uniqueManifestChunks(manifest);

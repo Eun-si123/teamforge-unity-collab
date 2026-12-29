@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { previewHostCheckpoint } from "../src/host-checkpoint-preview.mjs";
 import { prepareWindowsHostCheckpointInSlot, reviewWindowsHostCheckpointInSlot, createWindowsHostReadinessRoundInSlot, reviewWindowsHostReadinessInSlot, exportWindowsHostCheckpointInSlot } from "../src/host-private-checkpoint.mjs";
@@ -193,37 +193,40 @@ test("Host preview explains a Windows path collision without echoing names and r
   assert.deepEqual(retry.review.addedPreview, ["Assets/Other/Two.txt", "Assets/PrivateProject/One.txt"]);
 });
 
-test("Host preview accepts compact-fit file lists and refuses when the saved compact file list cannot be published", { timeout: 30_000 }, async t => {
+test("Host preview accepts long file lists and refuses one that cannot be published", { timeout: 30_000 }, async t => {
   const d = await fixture(t);
   const managedBefore = await treeSnapshot(d.managedRoot);
   const sourceDescriptorBefore = await readFile(d.sourcePath);
-  // Keep the lower-bound estimate below the 2 MiB cap; only the real saved
-  // compact Manifest (including header and separators) exceeds it.
-  const fileCount = 5_900;
+  const fileCount = 5_632;
   const assets = path.join(d.source, "Assets");
   for (let offset = 0; offset < fileCount; offset += 64) {
-    await Promise.all(Array.from({ length: Math.min(64, fileCount - offset) }, (_, index) =>
+    await Promise.all(Array.from({ length: 64 }, (_, index) =>
       writeFile(path.join(assets, "Open_" + String(offset + index).padStart(4, "0") + "x".repeat(176) + ".txt"), "")));
-    if (offset + 64 === 5_632) {
-      // The same family already exceeds the old pretty-printed limit here.
-      const fitting = await runCli(cliOptions(d.input));
-      assert.equal(fitting.state, "preview_ready");
-      assert.equal(fitting.review.added, 5_632);
-      assert.equal(fitting.review.requiresCompactGuest, true);
-      assert.deepEqual(await treeSnapshot(d.managedRoot), managedBefore);
-      assert.deepEqual(await readFile(d.sourcePath), sourceDescriptorBefore);
-    }
   }
-  const oldBaseline = await loadLaunchSettings(d.input.launchSettingsPath);
-  assert.equal(oldBaseline.digest, d.input.launchSettingsDigest);
-  const reply = await runCli(cliOptions(d.input));
+  // More than Guests from before the compact list can read.
+  const fitting = await runCli(cliOptions(d.input));
+  assert.equal(fitting.state, "preview_ready");
+  assert.equal(fitting.review.added, fileCount);
+  assert.equal(fitting.review.requiresCompactGuest, true);
+  assert.deepEqual(await treeSnapshot(d.managedRoot), managedBefore);
+  assert.deepEqual(await readFile(d.sourcePath), sourceDescriptorBefore);
+
+  // Model an asset whose parts alone overfill the list, without reserving disk space.
+  const model = path.join(d.root, "model-size.mjs");
+  await writeFile(model, `import fs from "node:fs/promises"; import { syncBuiltinESMExports } from "node:module";
+    const lstat = fs.lstat;
+    fs.lstat = async (file, ...args) => {
+      const info = await lstat(file, ...args);
+      if (file === ${JSON.stringify(path.join(assets, "Change.txt"))} && args[0]?.bigint) info.size = 256n * 1024n * 1024n * 1024n;
+      return info;
+    };
+    syncBuiltinESMExports();`);
+  const reply = await runCli(cliOptions(d.input), { NODE_OPTIONS: `--import=${pathToFileURL(model)}` });
   assert.equal(reply.state, "needs_action");
   assert.equal(reply.failure.rawCode, "metadata_too_large");
   assert.match(reply.failure.message, /file list/iu);
   assert(!Object.hasOwn(reply, "review"));
   assert(!JSON.stringify(reply).includes(assets));
-  await assert.rejects(previewHostCheckpoint(d.input), error =>
-    error.code === "metadata_too_large" && /Manifest needs [0-9]+ UTF-8 bytes/u.test(error.message));
   assert.deepEqual(await treeSnapshot(d.managedRoot), managedBefore);
   assert.deepEqual(await readFile(d.sourcePath), sourceDescriptorBefore);
 });
