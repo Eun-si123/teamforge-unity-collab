@@ -141,9 +141,9 @@ namespace EunSung.TeamForge
         private const string HostProtocolError = "host_runtime_protocol_error";
         private const string HostStopUnconfirmed = "host_stop_unconfirmed";
         private const string HostCommitReplyTimeout = "host_commit_reply_timeout";
-        private const string PreviousSessionArchiveNotice =
-            "The previous collaboration Session was archived, not deleted. " +
-            "Starting again will not automatically reopen that archived Session.";
+        private static string PreviousSessionArchiveNotice => T("The previous collaboration Session was archived, not deleted. " +
+            "Starting again will not automatically reopen that archived Session.",
+            "지난 세션은 지우지 않고 따로 보관했습니다. 다시 시작해도 그 세션이 저절로 열리지는 않습니다.");
         private const string HostAuthenticationVariable = "TEAMFORGE_AUTH_TOKEN";
         // Editor shutdown asks once for a cooperative Stop, then releases the
         // owned handles only when that child is proven exited. The bound keeps
@@ -1406,7 +1406,7 @@ namespace EunSung.TeamForge
             var recovery = TeamForgeRecoveryUx.FromStableCode(code);
             SetState(
                 TeamForgeHostFlowState.NeedsAction,
-                $"{recovery.Title}\n{recovery.Message}\n\nCode: {code}",
+                $"{recovery.Title}\n{recovery.Message}\n\n{T("Code", "코드")}: {code}",
                 code,
                 diagnosticDetail);
         }
@@ -1641,7 +1641,7 @@ namespace EunSung.TeamForge
             if (hadHostRun) TeamForgeConnectionService.Disconnect();
             var recovery = TeamForgeRecoveryUx.FromStableCode(failure.Code);
             SetState(TeamForgeHostFlowState.NeedsAction,
-                $"{recovery.Title}\n{recovery.Message}\n\nCode: {failure.Code}", failure.Code, failure.Message);
+                $"{recovery.Title}\n{recovery.Message}\n\n{T("Code", "코드")}: {failure.Code}", failure.Code, failure.Message);
         }
 
         private static void FailBridgeRequests(Exception error = null)
@@ -1939,10 +1939,10 @@ namespace EunSung.TeamForge
             var recovery = TeamForgeRecoveryUx.FromStableCode(code);
             var message = failure == null
                 ? recovery.Message
-                : $"{recovery.Title}\n{recovery.Message}\n\nCode: {code}";
+                : $"{recovery.Title}\n{recovery.Message}\n\n{T("Code", "코드")}: {code}";
             if (failure != null && string.Equals(failure.kind, "source_changed", StringComparison.Ordinal))
             {
-                message += " Start Collaboration again to create and approve a fresh review.";
+                message += T(" Start Collaboration again to create and approve a fresh review.", " '협업 시작'을 다시 눌러 바뀐 내용을 확인하세요.");
             }
             if (string.Equals(code, "port_conflict", StringComparison.Ordinal) ||
                 string.Equals(code, "lifecycle_identity_mismatch", StringComparison.Ordinal))
@@ -1960,7 +1960,7 @@ namespace EunSung.TeamForge
                 message,
                 code,
                 backendDetail);
-            EditorUtility.DisplayDialog("TeamForge Host", message, "OK");
+            EditorUtility.DisplayDialog("TeamForge Host", message, T("OK", "확인"));
         }
 
         private static string FormatHostFailureDetail(Failure failure)
