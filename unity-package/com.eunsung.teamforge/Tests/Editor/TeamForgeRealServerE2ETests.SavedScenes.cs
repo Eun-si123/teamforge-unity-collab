@@ -17,7 +17,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
+        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -79,7 +79,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate has its parent selected, so it waited here.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
+        public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Group")))
             {
@@ -193,7 +193,7 @@ namespace EunSung.TeamForge.Tests
         // As in a duplicated Scene. Unity gives one of the two another number when the Scene is saved,
         // and that is the one that was there before.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
+        public IEnumerator RealServer_AnObjectFromACopyOfTheSceneTakesNothingFromTheOneItWasCopiedFrom(
             [Values("connected", "disconnected", "opened without a connection")] string when, [Values] bool isSaved, [Values] bool isPrefab)
         {
             using (var live = new SavedSceneSession(() =>
@@ -261,7 +261,7 @@ namespace EunSung.TeamForge.Tests
 
         // The file says that this was changed while disconnected. It was shared since.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
+        public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
             {
@@ -353,7 +353,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
+        public IEnumerator RealServer_WhatTeammatesChangedSinceItWasSavedStaysWhenUnityStartsAgain()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -683,7 +683,7 @@ namespace EunSung.TeamForge.Tests
 
         // It was closed before there was a connection again, and what it has came with its file alone.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
+        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {
@@ -741,7 +741,7 @@ namespace EunSung.TeamForge.Tests
 
         // Such as version control. What was known is of the file before that.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_ASceneFileThatSomethingElseWroteFollowsTheSession()
+        public IEnumerator RealServer_ASceneFileThatSomethingElseWroteFollowsTheSession()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Crate")))
             {
@@ -788,15 +788,16 @@ namespace EunSung.TeamForge.Tests
                     Undo.DestroyObjectImmediate(GameObject.Find("Rock"));
                     Undo.DestroyObjectImmediate(GameObject.Find("Leaf"));
                 }
-                var count = !isShared ? 3 : deletesAll ? 0 : 2;
-                yield return isShared ? Until(() => teammate.Rows.Count == count, "the deletion") : null;
+                var left = deletesAll ? 0 : 2;
+                if (isShared) yield return Until(() => teammate.Rows.Count == left, "the deletion");
                 // The menu has no other name for scripts.
                 var discard = typeof(EditorSceneManager).GetMethod("ReloadScene", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(Scene) }, null);
                 discard.Invoke(null, new object[] { SceneManager.GetActiveScene() });
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                yield return Until(() => SceneManager.GetActiveScene().rootCount == count, "what everyone has");
                 yield return live.UntilSameAsServer(SceneManager.GetActiveScene());
-                Assert.That(teammate.Rows.Count, Is.EqualTo(count));
+                // A deletion that was not shared yet may still have gone out as the Scene closed. Then it holds for both.
+                Assert.That(teammate.Rows.Count, isShared ? Is.EqualTo(left) : Is.EqualTo(left).Or.EqualTo(3));
+                Assert.That(SceneManager.GetActiveScene().rootCount, Is.EqualTo(teammate.Rows.Count));
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }

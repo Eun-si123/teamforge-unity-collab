@@ -165,6 +165,7 @@ namespace EunSung.TeamForge
             if (!TeamForgeConnectionService.HierarchyReparentRecoveryAvailable || !TryRenameScope(out var scope)) return;
             foreach (var state in states)
             {
+                if (!ReparentRecovery.HasFor(state.ObjectId)) continue;
                 var key = RenameKey(scope, state);
                 if (!ReparentRecovery.TryGet(key, out var row) || row.createdRevision != state.CreatedRevision ||
                     !TryReadSharedPlacement(state, out var shared) || !row.desired.IsSharedAs(shared)) continue;
