@@ -63,21 +63,26 @@ namespace EunSung.TeamForge
             }
         }
 
-        // One that was deleted here gets what everyone has, and not what its file had.
+        // One that was deleted here gets what everyone has, which was not in its file yet. Unity gives a new asset
+        // at the place of a deleted one the same GUID, and that one stays as its user made it.
         internal static void NoteRestored(string path)
         {
             foreach (var (reference, asset) in ShareableAt(path))
             {
                 if (!Entries.TryGetValue(reference, out var entry)) continue;
                 entry.Asset = asset;
+                var onDisk = entry.OnDisk;
                 entry.OnDisk = null;
-                if (entry.Shared != null) PutBack(entry, entry.Shared, null);
+                if (onDisk != null && entry.Shared != null && TeamForgeAssetEdits.Read(asset) is { } now && now.Count == onDisk.Count &&
+                    now.All(pair => onDisk.TryGetValue(pair.Key, out var had) && had.Equals(pair.Value))) PutBack(entry, entry.Shared, onDisk);
             }
         }
 
         // Its file went to someone who had deleted it, without what was changed in it during the Session.
-        internal static void ShareAll(string guid)
+        // The Session can also have kept another one with that GUID, and `other` is the asset then.
+        internal static void ShareAll(string guid, string other)
         {
+            if (other != null && !Entries.ContainsKey(other)) Entries[other] = new Entry { Shared = new Values(StringComparer.Ordinal) };
             foreach (var pair in EntriesOf(guid))
             {
                 if (pair.Value.Shared == null || pair.Value.Gone != null) continue;
@@ -92,12 +97,11 @@ namespace EunSung.TeamForge
             foreach (var pair in EntriesOf(guid)) Entries.Remove(pair.Key);
         }
 
-        // Where the file still has what it had `onDisk`, or everywhere without that.
+        // Where the file still has what it had `onDisk`.
         private static void PutBack(Entry entry, Values everyones, Values onDisk)
         {
             if (everyones.Count == 0 || !(TeamForgeAssetEdits.Read(entry.Asset) is { } now)) return;
-            bool IsAsBefore(string path) => onDisk == null ||
-                (now.TryGetValue(path, out var value) ? onDisk.TryGetValue(path, out var had) && had.Equals(value) : !onDisk.ContainsKey(path));
+            bool IsAsBefore(string path) => now.TryGetValue(path, out var value) ? onDisk.TryGetValue(path, out var had) && had.Equals(value) : !onDisk.ContainsKey(path);
             var values = new List<TeamForgeComponentValueDto>();
             foreach (var pair in everyones)
                 if (!pair.Value.IsLocal && IsAsBefore(pair.Key) && !(now.TryGetValue(pair.Key, out var here) && here.Equals(pair.Value))) values.Add(DtoOf(pair.Key, pair.Value));

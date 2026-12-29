@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
         private const string Text = TeamForgeComponentEdits.Text;
 
         [UnityTest]
-        public IEnumerator RealServer_WhatAnotherProgramWritesIntoAMaterialIsShared()
+        [Category("Trial")] public IEnumerator RealServer_WhatAnotherProgramWritesIntoAMaterialIsShared()
         {
             Material paint = null;
             using (var live = new SavedSceneSession(() =>
@@ -68,7 +68,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
+        [Category("Trial")] public IEnumerator RealServer_ValuesOfAMaterialAndASettingsAssetAreShared()
         {
             Material paint = null;
             TeamForgeAssetEditProbe tuning = null;
@@ -359,7 +359,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
+        [Category("Trial")] public IEnumerator RealServer_ATerrainGoesToEveryoneEachTimeItIsSaved()
         {
             // By name: a Project can be without Unity's Terrain module.
             var type = Type.GetType("UnityEngine.TerrainData, UnityEngine.TerrainModule");
@@ -436,7 +436,7 @@ namespace EunSung.TeamForge.Tests
 
 #if TEAMFORGE_TERRAIN
         [UnityTest]
-        public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
+        [Category("Trial")] public IEnumerator RealServer_ATerrainThatTwoPeoplePaintedHasTheWorkOfBoth([Values] bool wasTheSameBefore)
         {
             string path = null, layer = null;
             byte[] theirs = null;
@@ -657,7 +657,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnAssetMadeInTheSessionIsMadeForEveryone()
+        [Category("Trial")] public IEnumerator RealServer_AnAssetMadeInTheSessionIsMadeForEveryone()
         {
             TeamForgeAssetEditProbe template = null;
             using (var live = new SavedSceneSession(() =>
@@ -707,7 +707,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
+        [Category("Trial")] public IEnumerator RealServer_LateEditorGetsMaterialReferencedByATeammateAfterLocalWithdrawal()
         {
             TeamForgeAssetEditProbe tuning = null;
             var cleanup = new List<string>();
@@ -822,7 +822,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
+        [Category("Trial")] public IEnumerator RealServer_AnimationFilesChangeInEveryProject()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
@@ -878,7 +878,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ANewPrefabIsThereBeforeItsInstances()
+        [Category("Trial")] public IEnumerator RealServer_ANewPrefabIsThereBeforeItsInstances()
         {
             GameObject hut = null;
             using (var live = new SavedSceneSession(() =>
@@ -960,7 +960,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnAssetPackIsSharedWhole()
+        [Category("Trial")] public IEnumerator RealServer_AnAssetPackIsSharedWhole()
         {
             const int materials = 60;
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))

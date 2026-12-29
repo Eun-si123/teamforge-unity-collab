@@ -13,7 +13,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_AFileATeammateDeletedStaysUntilTheUserDecides()
+        [Category("Trial")] public IEnumerator RealServer_AFileATeammateDeletedStaysUntilTheUserDecides()
         {
             string folder = null;
             using (var live = new SavedSceneSession(() =>
@@ -141,7 +141,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
+        [Category("Trial")] public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
         {
             string prefab = null, paint = null, clip = null, notes = null;
             using (var live = new SavedSceneSession(() =>
@@ -200,6 +200,18 @@ namespace EunSung.TeamForge.Tests
                     AssetDatabase.ImportAsset(path);
                     yield return Until(() => Has(guid) && !TeamForgeNewAssets.HasUnsent, "the restored file");
                 }
+
+                // A new one at the place of a deleted one stays as it was made, also when Unity gives it the same GUID.
+                Assert.That(AssetDatabase.DeleteAsset(paint), Is.True);
+                yield return Until(() => teammate.Deletes.ContainsKey(ids[1]), "the teammate to hear of it");
+                var other = new Material(Shader.Find("Standard"));
+                other.SetFloat("_Metallic", 0.25f);
+                AssetDatabase.CreateAsset(other, paint);
+                var otherId = TeamForgeAssetReference.Of(other);
+                yield return Until(() => Has(AssetDatabase.AssetPathToGUID(paint)) && !TeamForgeNewAssets.HasUnsent && !TeamForgeAssetEditService.HasUnsent, "the new Material");
+                Assert.That(other.GetFloat("_Metallic"), Is.EqualTo(0.25f));
+                Assert.That(teammate.AssetValue(otherId, "float:_Metallic"), Is.Null.Or.EqualTo("0.25"));
+
                 yield return live.UntilSameAsServer(tower.scene);
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var path in new[] { prefab, paint, clip, notes }) AssetDatabase.DeleteAsset(path);
@@ -207,7 +219,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ManyFilesDeletedAtOnceDoNotEndTheConnection()
+        [Category("Trial")] public IEnumerator RealServer_ManyFilesDeletedAtOnceDoNotEndTheConnection()
         {
             const int Count = 90;
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 20))

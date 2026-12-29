@@ -15,7 +15,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_WhatIsAddedInsideAnAssetIsAddedForEveryone()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsAddedInsideAnAssetIsAddedForEveryone()
         {
             TeamForgeAssetEditProbe profile = null, bloom = null;
             using (var live = new SavedSceneSession(() =>
@@ -118,7 +118,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ALongListInAnAssetIsSharedWhenOneIsPutInFront()
+        [Category("Trial")] public IEnumerator RealServer_ALongListInAnAssetIsSharedWhenOneIsPutInFront()
         {
             const int count = 900;
             TeamForgeAssetEditProbe items = null;
@@ -213,7 +213,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatTwoPeopleAddToAListOfAnAssetIsInBoth()
+        [Category("Trial")] public IEnumerator RealServer_WhatTwoPeopleAddToAListOfAnAssetIsInBoth()
         {
             TeamForgeAssetEditProbe items = null;
             using (var live = new SavedSceneSession(() =>

@@ -375,4 +375,7 @@ test("the oldest records of what a Session made and deleted make room for the ne
   assert.equal(hierarchySnapshotAdmissionByteLength(state), measuredFresh(state));
   assert.equal(apply(operation(state, "rename_object", "live", { name: "x".repeat(120) }),
     config({ maxHierarchySnapshotBytes: 300 })).conflict, "hierarchy_snapshot_size_limit");
+  // Also when there are too many of them.
+  apply(operation(state, "rename_object", "live", { name: "short" }), config({ maxHierarchyTombstones: 5 }));
+  assert.deepEqual([...state.hierarchyTombstones.keys()], [key("gone"), ...[16, 17, 18, 19].map(n => key(made(n)))]);
 });

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -310,9 +309,10 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.ChangeRootOrder:
                     case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
                     case ObjectChangeKind.UpdatePrefabInstances:
+                        // Edits can be told of together with these.
                         _scanScheduled = true;
                         LastLook.NextAt = 0.0;
-                        return;
+                        break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         // Someone added or removed a Component.
                         if (!AnyComponentCanBeAdded) break;
@@ -428,7 +428,6 @@ namespace EunSung.TeamForge
             ConfirmPrimitiveDeletes();
         }
 
-        private static double _diagAt;
         private static void Update()
         {
             TeamForgeAnimationPreview.Follow();
@@ -471,12 +470,6 @@ namespace EunSung.TeamForge
             if (ComponentEdits.InFlight.Count != 0 || TeamForgeNewAssets.HasUnsent) return;
             if (LeavesPrefabToTeammate())
             {
-                if (EditorApplication.timeSinceStartup >= _diagAt)
-                {
-                    _diagAt = EditorApplication.timeSinceStartup + 0.2;
-                    Debug.Log($"DIAG {EditorApplication.timeSinceStartup:0.00} since {EditorApplication.timeSinceStartup - PrefabLinks.LeftToTeammateSince:0.00} pending {_pendingOperation?.Kind} tracker {ComponentEdits.Tracker.Changed.Count} edited " +
-                        string.Join("; ", PrefabLinks.EditedSince.Select(one => one == null ? "gone" : one.name + " " + (TryFindSharedRow(one, out var diagRow) ? diagRow.Name + " " + diagRow.ActiveState + " ready " + TeamForgeColliderSyncService.IsSceneEditReady(diagRow.SceneId) : "no row"))));
-                }
                 if (!SendEditOfInstance()) TickComponentEdits();
                 return;
             }
@@ -767,7 +760,6 @@ namespace EunSung.TeamForge
         // With `isMore`, together with those that were sent just before.
         private static bool TrySendOperation(object message, TeamForgePendingHierarchyOperation pending, bool isMore = false)
         {
-            Debug.Log($"DIAG {EditorApplication.timeSinceStartup:0.00} send {pending.Kind}");
             if (_pendingOperation != null && !isMore) return false;
             if (!TeamForgeColliderSyncService.IsSceneEditReady(pending.SceneId))
             {

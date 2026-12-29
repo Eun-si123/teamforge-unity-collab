@@ -1326,7 +1326,11 @@ export class SessionAuthority {
     };
     // Moving an object past thousands of siblings renumbers them all. A result
     // that no Editor can receive in one message would close every connection.
-    const appliedBytes = Buffer.byteLength(JSON.stringify(applied)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+    // Most are only told by how much, and then it is small (#1143).
+    const bytesOfMessage = sent => Buffer.byteLength(JSON.stringify(sent)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+    const fullBytes = bytesOfMessage(applied);
+    const isLarge = fullBytes > this.config.maxMessageBytes;
+    const appliedBytes = isLarge ? Math.max(...broadcastApplied(session, applied).map(effect => bytesOfMessage(effect.message))) : 0;
     if (appliedBytes > this.config.maxMessageBytes)
       return conflict("hierarchy_snapshot_size_limit",
         `This edit changes ${prepared.changedObjects.length} objects at once and would need a ${appliedBytes}-byte message, ` +
@@ -1359,7 +1363,9 @@ export class SessionAuthority {
       }
       published.unshift(...released);
       if (nextRetainedTransform) session.transforms.set(objectKey, nextRetainedTransform);
-      registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations, appliedBytes);
+      // Whoever asks again has joined again, with all rows as they are now.
+      const receipt = !isLarge ? applied : { ...applied, changedObjects: applied.changedObjects.filter(row => row.objectId === objectId) };
+      registerRecentOperation(session, operationId, fingerprint, receipt, this.config.maxRecentOperations, isLarge ? bytesOfMessage(receipt) : fullBytes);
       if (prepared.deletedObjectIds.length > 0)
         this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, published);
     };
