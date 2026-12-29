@@ -43,6 +43,10 @@ namespace EunSung.TeamForge
             // Shared objects whose Components nobody looked at yet, so that one
             // a tool removes from an object that is not selected is known.
             internal static readonly Queue<string> ToRecord = new Queue<string>();
+            // Objects of which one of several alike has another place now, and what was removed from
+            // them: what refers to those is looked for once after many of them.
+            internal static readonly HashSet<GameObject> MovedOn = new HashSet<GameObject>();
+            internal static readonly HashSet<Component> Gone = new HashSet<Component>();
             internal static readonly HashSet<string> Notices = new HashSet<string>(StringComparer.Ordinal);
             internal static double NextSend;
             // Objects of which a message with several Components was refused:
@@ -76,6 +80,8 @@ namespace EunSung.TeamForge
                 Waiting.Clear();
                 ToObserve.Clear();
                 ToRecord.Clear();
+                MovedOn.Clear();
+                Gone.Clear();
                 Notices.Clear();
                 OneByOne.Clear();
                 Refused.Clear();
@@ -278,8 +284,18 @@ namespace EunSung.TeamForge
                     if (EditorApplication.timeSinceStartup >= end) return;
                 }
             if (!ObserveQueuedComponents(end)) return;
+            if (ComponentEdits.MovedOn.Count != 0) NoteReferencesToMoved();
             SendComponentEdits(now);
             RecordQueuedComponents(0, end);
+        }
+
+        private static void NoteReferencesToMoved()
+        {
+            // More of them are on their way.
+            foreach (var sent in ComponentEdits.InFlight.Values) if (sent.Before != null) return;
+            NoteReferencesTo(ComponentEdits.MovedOn, ComponentEdits.Gone);
+            ComponentEdits.MovedOn.Clear();
+            ComponentEdits.Gone.Clear();
         }
 
         private static void RecordQueuedComponents(int minimum, double end)

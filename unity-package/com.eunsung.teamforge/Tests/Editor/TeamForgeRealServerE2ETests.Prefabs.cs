@@ -893,14 +893,17 @@ namespace EunSung.TeamForge.Tests
                 probe.title = "mine";
                 Undo.RecordObject(saved, "Rename");
                 saved.name = "My tower";
+                Undo.RecordObject(probe.gameObject, "Hide");
+                probe.gameObject.SetActive(false);
                 Undo.FlushUndoRecordObjects();
-                yield return Until(() => HasTitle(teammate, middle, "mine") && teammate.Rows.TryGetValue(first, out var row) && row.name == "My tower",
-                    "both changes, before the instance is made anew");
+                yield return Until(() => HasTitle(teammate, middle, "mine") && teammate.Rows.TryGetValue(first, out var row) && row.name == "My tower" &&
+                    teammate.Rows.TryGetValue(middle, out var part) && part.activeState == "inactive", "all changes, before the instance is made anew");
                 yield return Until(() => SharedRow(saved) is { } renewed && renewed.ObjectId != first &&
                     SharedRow(saved.transform.Find("Antenna").gameObject) != null, "the renewed instance");
                 yield return live.UntilSameAsServer(scene);
                 Assert.That(teammate.Rows.Values.Count(one => one.name == "My tower"), Is.EqualTo(1));
                 Assert.That(probe.title, Is.EqualTo("mine"));
+                Assert.That(probe.gameObject.activeSelf, Is.False);
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(path);
             }

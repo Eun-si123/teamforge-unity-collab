@@ -597,6 +597,7 @@ namespace EunSung.TeamForge.Tests
                     foreach (var title in new[] { "first", "second" }) pair.AddComponent<TeamForgeComponentEditProbe>().title = title;
                     new GameObject(name + " gate").AddComponent<TeamForgeComponentEditOther>().friend = pair.GetComponents<TeamForgeComponentEditProbe>()[1];
                 }
+                new GameObject("Old gate").AddComponent<TeamForgeComponentEditOther>().friend = GameObject.Find("Mine").GetComponents<TeamForgeComponentEditProbe>()[0];
                 new GameObject("Later");
                 new GameObject("Later gate", typeof(TeamForgeComponentEditOther));
             }))
@@ -616,10 +617,19 @@ namespace EunSung.TeamForge.Tests
                     return message;
                 }
 
-                // Removed here: the one that stays is the first of its type now.
+                bool Says(string name, string reference) => SharedRow(Gate(name).gameObject) is { } gate && HasShared(gate.SceneId, gate.ObjectId, "friend", reference);
+
+                // Removed here: the one that stays is the first of its type now, and what referred to
+                // the other must not come to refer to this one for teammates. Also when it is undone.
+                Undo.IncrementCurrentGroup();
                 Undo.DestroyObjectImmediate(GameObject.Find("Mine").GetComponents<TeamForgeComponentEditProbe>()[0]);
-                yield return Until(() => SharedRow(Gate("Mine").gameObject) is { } gate && HasShared(gate.SceneId, gate.ObjectId, "friend", First("Mine")), "what the gate refers to now");
+                yield return Until(() => Says("Mine", First("Mine")) && Says("Old", string.Empty), "what the gates refer to now");
                 Assert.That(Gate("Mine").friend.title, Is.EqualTo("second"));
+                Undo.PerformUndo();
+                yield return Until(() => Says("Mine", First("Mine").Replace("|0|", "|1|")) && Says("Old", First("Mine")), "the gates to refer to both again");
+                Assert.That(Gate("Old").friend.title, Is.EqualTo("first"));
+                Undo.PerformRedo();
+                yield return Until(() => Says("Mine", First("Mine")) && Says("Old", string.Empty), "the gates after it was removed again");
 
                 // Removed by a teammate. This Editor knew what its gate referred to.
                 Selection.activeGameObject = Gate("Theirs").gameObject;
@@ -631,6 +641,12 @@ namespace EunSung.TeamForge.Tests
                 live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, First("Theirs")));
                 yield return Until(() => Gate("Theirs").friend != null, "the gate to refer to the one that stayed");
                 Assert.That(Gate("Theirs").friend.title, Is.EqualTo("second"));
+                // What it was before is not this Editor's change, so the next choice is theirs as well.
+                foreach (var next in new[] { "Mine", "Theirs" })
+                {
+                    live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, First(next)));
+                    yield return Until(() => Gate("Theirs").friend != null && Gate("Theirs").friend.gameObject.name == next, "the teammate's next choice, " + next);
+                }
 
                 // As a Toggle and its Checkmark: what refers to it comes first.
                 live.SendAsTeammate(TeammateEdit(Gate("Later").gameObject, Gate("Later"), "friend", TeamForgeComponentEdits.Reference, First("Later")));
@@ -645,7 +661,7 @@ namespace EunSung.TeamForge.Tests
                 foreach (var name in new[] { "Mine", "Theirs", "Later" })
                 {
                     Assert.That(Gate(name).friend, Is.EqualTo(GameObject.Find(name).GetComponent<TeamForgeComponentEditProbe>()), name);
-                    Assert.That(HasShared(SharedRow(Gate(name).gameObject).SceneId, SharedRow(Gate(name).gameObject).ObjectId, "friend", First(name)), Is.True, name);
+                    Assert.That(Says(name, First(name)), Is.True, name);
                 }
                 Assert.That(live.Teammate.Refusals, Is.Empty);
             }

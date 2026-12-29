@@ -55,7 +55,10 @@ namespace EunSung.TeamForge
             var isOurs = ComponentEdits.InFlight.Remove(message.requestId ?? string.Empty, out var sent);
             // Of several alike, those behind a removed one have another number now, and what refers to them says that number.
             if (isOurs && sent.Target != null && TeamForgeComponentStructure.HasMoved(sent.Before))
-                NoteReferencesTo(new HashSet<GameObject> { sent.Target }, alsoTheirOwn: true);
+            {
+                ComponentEdits.MovedOn.Add(sent.Target);
+                ComponentEdits.Gone.UnionWith(Array.FindAll(sent.Before, component => component == null));
+            }
             if (message.changedObjects.Length != 1 ||
                 !TeamForgeHierarchyState.TryFromRecord(message.changedObjects[0], out var row, out var error))
             {
@@ -197,11 +200,13 @@ namespace EunSung.TeamForge
                 if (shared.whole && !pending.Contains(shared.type)) counts[shared.type] = shared.count;
             if (counts.Count == 0 || TeamForgeComponentStructure.Matches(target, counts)) return new Dictionary<string, string>();
             var hadLayout = target.transform is RectTransform;
-            // What waits for one of these can be written once it is here.
-            RetryWaitingComponentEdits();
             return ApplyRemotely(() =>
             {
+                var had = target.GetComponents<Component>();
                 var failed = TeamForgeComponentStructure.Build(target, counts);
+                // What waits for one of these can be written now. Not when none came: those that wait
+                // for a script would have each other tried again without end.
+                if (Array.Exists(target.GetComponents<Component>(), component => component != null && Array.IndexOf(had, component) < 0)) RetryWaitingComponentEdits();
                 // Its shared place in the UI had nothing to go into before.
                 if (!hadLayout && target.transform is RectTransform && state.Transform?.HasRectLayout == true)
                     TeamForgeTransformState.ApplyRemote(target, state.Transform);

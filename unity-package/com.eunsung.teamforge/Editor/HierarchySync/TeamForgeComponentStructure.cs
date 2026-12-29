@@ -76,7 +76,8 @@ namespace EunSung.TeamForge
         internal Component Recorded(string key, GameObject target, string type, int index, int count) =>
             IsRecorded(key, target) && !(_differing.TryGetValue(key, out var differing) && differing.ContainsKey(type)) &&
             ByType(_shared[key].Components).TryGetValue(type, out var all) && all.Count == count
-                ? TeamForgeComponentEditTracker.Living(all[index]) : null;
+                // One that an instance lacks is recorded as the Prefab has it.
+                ? TeamForgeComponentEditTracker.Living(all[index]) is { } living && living.gameObject == target ? living : null : null;
 
         // Whether one of these is no longer in its place among those of its type.
         internal static bool HasMoved(Component[] before)

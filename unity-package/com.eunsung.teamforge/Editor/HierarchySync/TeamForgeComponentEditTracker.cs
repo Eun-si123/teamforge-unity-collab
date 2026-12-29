@@ -196,6 +196,13 @@ namespace EunSung.TeamForge
                 if (wasKnown && before.Equals(pair.Value)) continue;
                 if (pair.Value.IsLocal)
                 {
+                    // For teammates, who have as many as there are now, it would be another of several alike.
+                    if (pair.Value.Text == TeamForgeComponentProperties.Missing && renamed?.Contains(pair.Key) == true)
+                    {
+                        edit.Before[pair.Key] = null;
+                        values.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = TeamForgeComponentEdits.Reference, value = string.Empty });
+                        continue;
+                    }
                     // Not when what it referred to was deleted, which everyone has.
                     if ((known || whole) && !(wasKnown && before.Kind == TeamForgeComponentEdits.Reference && pair.Value.Text == TeamForgeComponentProperties.Missing))
                     {
@@ -373,9 +380,15 @@ namespace EunSung.TeamForge
                     if (baseline != null) baseline[value.path] = wanted;
                     continue;
                 }
-                // Also an element that someone here added to a list. That something it referred to is gone
-                // is nobody's choice, and a teammate has said what it refers to now.
-                if (exists && baseline != null && !(now.IsLocal && now.Text == TeamForgeComponentProperties.Missing) && (!baseline.TryGetValue(value.path, out known) || !known.Equals(now)))
+                // That what it referred to is gone is nobody's choice, so a teammate says what it refers to
+                // now. Nothing is what it shows already, and Undo can bring back what it was.
+                if (exists && now.IsLocal && now.Text == TeamForgeComponentProperties.Missing)
+                {
+                    if (value.value.Length == 0) continue;
+                    if (baseline != null) baseline[value.path] = now;
+                }
+                // Also an element that someone here added to a list.
+                if (exists && baseline != null && (!baseline.TryGetValue(value.path, out known) || !known.Equals(now)))
                 {
                     if (value.path.EndsWith(ArraySize, StringComparison.Ordinal)) ForgetElements(baseline, value);
                     // Two people painted in one square of a Tilemap.
