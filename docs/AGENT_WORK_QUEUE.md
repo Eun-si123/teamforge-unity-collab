@@ -73,6 +73,16 @@ Markers must be one line and public-safe. Never include auth tokens, private mac
 
 **Important race limitation:** GitHub comments and labels are not an atomic compare-and-swap distributed mutex; two agents can race, post claims simultaneously, or write before observing another. This helper **does not enforce exclusive ownership**. It fails closed on known claims and known open PRs, but an unobserved claim is `NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM`, never `LOCK_ACQUIRED`. For truly autonomous concurrent writes, use an independently verified atomic lease/queue service or a GitHub ref-based compare-and-swap protocol with crash/recovery tests before enabling unattended mutation. Branch separation protects commits but not semantic conflicts.
 
+## Exchange useful evidence at coordination points
+
+Use the existing Issue or PR thread when authorized; no separate chat service, polling bot or required meeting. Independent work does not need a second agent. For a shared interface, invariant, conflicting scope, or a finding that changes another agent's plan:
+
+- **Before overlapping edits:** identify the affected contract and current base/head, intended change, other work to preserve, and one specific decision or question. If ownership or meaning is unresolved, pause only the overlapping edit; do independent work. Ask the owner only for decisions that need them.
+- **When evidence changes:** leave one short handoff in the existing PR/Issue (observed commit/diff, test or concrete counterexample, relevant constraint, next action or open question). Re-read relevant changes and comments immediately before dependent edits and integration. Acknowledge or disagree with evidence when it changes your work; silence or agreement is not validation. When reviewing randomized regressions, preserve the failing operation sequence or a fixed reproducer; reusing a seed after changing its generator or eligible operations does not establish the same failure was repaired. Do not repeat status, dump logs, or make unsupported claims.
+- **At integration:** run the relevant tests for each patch and their combination at the observed head. Give higher-risk changes an independent review that seeks counterexamples before proposing a remedy; resolve competing requirements together rather than silently undoing another agent's work. Keep required CI and merge authority unchanged.
+
+This is an advisory, risk-scaled practice: use it only when it prevents duplicate or conflicting work, resolves a real decision, or improves evidence. Prefer a small scoped handoff over continuous debate; a solo contributor can use the same lightweight checkpoint without extra messages.
+
 ## Safe execution / release boundary
 
 - Only user-authorized, independently launchable agents may proceed; documentation does not schedule them or override a user's choice.
