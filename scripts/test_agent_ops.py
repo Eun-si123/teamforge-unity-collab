@@ -43,6 +43,10 @@ class AgentOpsTests(unittest.TestCase):
     def test_receipt_becomes_stale_after_code_change(self):
         result = ops.receipt('main-code', 'Inspected src/main.py; unit checks run')
         self.assertEqual(result['receipt']['area'], 'main-code')
+        self.assertEqual(ops.scan()['areas'][0]['status'], 'WORKTREE_REVIEW_REQUIRED')
+        self.assertTrue(ops.scan()['areas'][0]['receipt_worktree_changed'])
+        ops.git('add', '.github/agent-inspections')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid', 'commit', '-m', 'receipt')
         self.assertEqual(ops.scan()['areas'][0]['status'], 'REVIEWED_UNCHANGED')
         (self.root / 'src' / 'main.py').write_text('x = 2\n')
         subprocess.run(['git', '-C', str(self.root), 'add', '.'], check=True)
@@ -50,6 +54,42 @@ class AgentOpsTests(unittest.TestCase):
         row = ops.scan()['areas'][0]
         self.assertEqual(row['status'], 'NEEDS_REINSPECTION')
         self.assertEqual(row['changes_since_review'], 1)
+
+    def commit_review_receipt(self):
+        ops.receipt('main-code', 'Inspected committed source')
+        ops.git('add', '.github/agent-inspections')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid',
+                'commit', '-m', 'review evidence')
+
+    def test_dirty_source_is_not_reviewed_unchanged(self):
+        self.commit_review_receipt()
+        # Same committed HEAD: unstaged, staged, and worktree cancellation
+        # of an index change must all remain visible.
+        source = self.root / 'src' / 'main.py'
+        for stage in (False, True):
+            source.write_text('x = 2\n')
+            if stage:
+                ops.git('add', 'src/main.py')
+            row = ops.scan()['areas'][0]
+            self.assertEqual(row['status'], 'WORKTREE_REVIEW_REQUIRED')
+            self.assertEqual(row['changes_since_review'], 0)
+            self.assertEqual(row['worktree_changes'], 1)
+        source.write_text('x = 1  # TODO investigate\n')
+        row = ops.scan()['areas'][0]
+        self.assertEqual(row['status'], 'WORKTREE_REVIEW_REQUIRED')
+
+    def test_untracked_source_and_rename_are_visible_without_global_block(self):
+        self.commit_review_receipt()
+        (self.root / 'unrelated.txt').write_text('outside area')
+        self.assertEqual(ops.scan()['areas'][0]['status'], 'REVIEWED_UNCHANGED')
+        new = self.root / 'src' / ' new name.py'
+        new.write_text('x = 3\n')
+        self.assertEqual(ops.scan()['areas'][0]['status'], 'WORKTREE_REVIEW_REQUIRED')
+        new.unlink()
+        ops.git('mv', 'src/main.py', 'outside.py')
+        row = ops.scan()['areas'][0]
+        self.assertEqual(row['status'], 'WORKTREE_REVIEW_REQUIRED')
+        self.assertEqual(row['worktree_changes'], 1)
 
     def test_no_receipt_on_dirty_worktree(self):
         (self.root / 'src' / 'main.py').write_text('changed\n')
@@ -79,6 +119,8 @@ class AgentOpsTests(unittest.TestCase):
                         '-c', 'user.email=t@example.invalid', 'commit', '-m', 'areas'],
                        check=True, capture_output=True)
         ops.receipt('reviewed-code', 'Reviewed unchanged source')
+        ops.git('add', '.github/agent-inspections')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid', 'commit', '-m', 'receipt')
         self.assertEqual(ops.scan()['areas'][0]['area'], 'main-code')
         with patch.object(ops, 'open_prs', return_value=[]), \
              patch.object(ops, 'pr_areas', return_value={
