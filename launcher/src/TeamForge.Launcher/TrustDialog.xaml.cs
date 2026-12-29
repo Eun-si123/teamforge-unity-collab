@@ -8,9 +8,10 @@ public partial class TrustDialog : Window
     public TrustDialog(TrustPresentation presentation, string? verifiedHost)
     {
         InitializeComponent();
+        LauncherTexts.Apply(this);
         var host = string.IsNullOrWhiteSpace(verifiedHost)
             ? Array.Empty<TrustDisplayField>()
-            : new[] { new TrustDisplayField("Host", verifiedHost) };
+            : new[] { new TrustDisplayField(LauncherLanguage.Of("Host"), verifiedHost) };
         FriendlyFields.ItemsSource = presentation.FriendlyFields.Concat(host).ToArray();
         AdvancedFields.ItemsSource = presentation.AdvancedFields.Concat(host).ToArray();
         WarningText.Text = presentation.WarningText;

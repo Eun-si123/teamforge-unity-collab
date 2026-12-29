@@ -9,8 +9,8 @@ public partial class MainWindow
     private void SaveDiagnosticsBundle_Click(object sender, RoutedEventArgs e)
     {
         var dialog = DiagnosticsBundleSaveDialog.Create(DateTime.Now,
-            () => MessageBox.Show(this, DiagnosticsBundleSavePolicy.CollisionMessage,
-                DiagnosticsBundleSavePolicy.Title, MessageBoxButton.OK, MessageBoxImage.Information));
+            () => MessageBox.Show(this, LauncherLanguage.Of(DiagnosticsBundleSavePolicy.CollisionMessage),
+                LauncherLanguage.Of(DiagnosticsBundleSavePolicy.Title), MessageBoxButton.OK, MessageBoxImage.Information));
 
         if (dialog.ShowDialog(this) == true)
         {
@@ -32,13 +32,14 @@ public partial class MainWindow
                 AccessCodeBox.Password);
 
             var kib = Math.Max(1, (result.LengthBytes + 1023) / 1024);
-            StatusText.Text = $"Support bundle saved locally ({kib} KiB). Raw local paths, endpoint addresses, and access credentials were excluded.";
+            StatusText.Text = LauncherLanguage.T($"Support bundle saved locally ({kib} KiB). Raw local paths, endpoint addresses, and access credentials were excluded.",
+                $"진단 파일을 이 PC에 저장했습니다 ({kib} KiB). 폴더 경로, 접속 주소, 액세스 코드는 넣지 않았습니다.");
             AppendDiagnostic("diagnostics_bundle_saved_locally");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
             var failure = DiagnosticSupportBundle.PresentSaveFailure(exception);
-            StatusText.Text = failure.StatusText;
+            StatusText.Text = LauncherLanguage.Of(failure.StatusText);
             AppendDiagnostic($"{failure.DiagnosticCode}: {failure.StatusText}");
         }
     }

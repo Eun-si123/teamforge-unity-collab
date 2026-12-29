@@ -1,3 +1,4 @@
+using TeamForge.Launcher.Core;
 using Microsoft.Win32;
 
 namespace TeamForge.Launcher;
@@ -14,8 +15,8 @@ internal static class DiagnosticsBundleSaveDialog
     {
         var dialog = new SaveFileDialog
         {
-            Title = DiagnosticsBundleSavePolicy.Title,
-            Filter = DiagnosticsBundleSavePolicy.Filter,
+            Title = LauncherLanguage.Of(DiagnosticsBundleSavePolicy.Title),
+            Filter = LauncherLanguage.Of(DiagnosticsBundleSavePolicy.Filter),
             DefaultExt = DiagnosticsBundleSavePolicy.DefaultExtension,
             AddExtension = true,
             // Do not put the support bundle in the Windows recent documents list.

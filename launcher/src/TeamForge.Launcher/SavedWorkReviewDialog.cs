@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using TeamForge.Launcher.Core;
+using static TeamForge.Launcher.Core.LauncherLanguage;
 
 namespace TeamForge.Launcher;
 
@@ -10,7 +11,7 @@ internal sealed class SavedWorkReviewDialog : Window
 
     internal SavedWorkReviewDialog(SavedWorkRecoveryResult result, string summary)
     {
-        Title = "Review recovered work";
+        Title = Of("Review recovered work");
         Width = 680;
         Height = 530;
         MinWidth = 430;
@@ -21,8 +22,8 @@ internal sealed class SavedWorkReviewDialog : Window
         var introduction = new TextBlock
         {
             Text = result.ReviewGuideAvailable
-                ? "Start with recovery-review.txt in the review folder. It lists related conflict paths and where to find the preserved work. Neither project was overwritten."
-                : "Start with recovery-review.json in the review folder. Neither project was overwritten.",
+                ? Of("Start with recovery-review.txt in the review folder. It lists related conflict paths and where to find the preserved work. Neither project was overwritten.")
+                : Of("Start with recovery-review.json in the review folder. Neither project was overwritten."),
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12),
         };
         DockPanel.SetDock(introduction, Dock.Top);
@@ -38,10 +39,10 @@ internal sealed class SavedWorkReviewDialog : Window
             button.Click += (_, _) => { SelectedTarget = target; DialogResult = true; };
             buttons.Children.Add(button);
         }
-        AddFolderButton("Open review folder", SavedWorkReviewTarget.Review);
-        AddFolderButton("Open candidate folder", SavedWorkReviewTarget.Candidate);
-        AddFolderButton("Open preserved files", SavedWorkReviewTarget.Preserved, result.HasPreservedFiles);
-        buttons.Children.Add(new Button { Content = "Close", IsCancel = true, IsDefault = true,
+        AddFolderButton(Of("Open review folder"), SavedWorkReviewTarget.Review);
+        AddFolderButton(Of("Open candidate folder"), SavedWorkReviewTarget.Candidate);
+        AddFolderButton(Of("Open preserved files"), SavedWorkReviewTarget.Preserved, result.HasPreservedFiles);
+        buttons.Children.Add(new Button { Content = Of("Close"), IsCancel = true, IsDefault = true,
             Padding = new Thickness(9, 5, 9, 5), Margin = new Thickness(4) });
 
         var details = new TextBlock

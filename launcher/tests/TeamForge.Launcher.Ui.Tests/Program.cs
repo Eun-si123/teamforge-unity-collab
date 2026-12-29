@@ -53,6 +53,7 @@ internal static class Program
             ("real App promotion survives splash retirement and Unity activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
             ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
+            ("the window is in Korean on a Korean Windows, and in English else", MainWindowInKorean),
             ("saved-work revision picker requires an explicit selection", SavedWorkRevisionChoiceDialog),
             ("saved-work review offers only explicit folder actions", SavedWorkReviewFolderDialog),
             ("saved-work cancellation reports refusal without assuming the outcome", () => ShutdownTests.SavedWorkCancellationFeedback(Pump)),
@@ -685,6 +686,40 @@ internal static class Program
             finally { withFiles.Close(); }
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static void MainWindowInKorean()
+    {
+        string English() { var found = string.Empty; WithMainWindow(window => found = string.Join("\n", Texts(window))); return found; }
+        var before = English();
+        Require(before.Contains("Join a TeamForge project") && !before.Any(letter => letter is >= '가' and <= '힣'), "English stays as it was.");
+        LauncherLanguage.KoreanForTests = true;
+        try
+        {
+            WithMainWindow(window =>
+            {
+                var left = Texts(window).Where(text => text.Any(char.IsAsciiLetter) && !text.Any(letter => letter is >= '가' and <= '힣') && text != "TeamForge").ToArray();
+                Require(left.Length == 0, "Still in English: " + string.Join(" | ", left));
+                Invoke(window, "ShowFailure", LauncherLanguage.OfRuntime("A message of tomorrow.", string.Empty), "host_unreachable", "detail");
+                Require(((TextBlock)window.FindName("StatusText")).Text == "호스트에 접속할 수 없습니다", "A message without Korean gives way to the title.");
+                Require(((TextBlock)window.FindName("FailureCodeText")).Text == "코드: host_unreachable", "The code is as it was.");
+                Require(((TextBox)window.FindName("DiagnosticsTextBox")).Text.Contains("host_unreachable: detail"), "Diagnostics are as they were.");
+            });
+        }
+        finally { LauncherLanguage.KoreanForTests = null; }
+        Require(English() == before, "And English again.");
+    }
+
+    // What the layout itself shows. Folders and what was typed are not of it.
+    private static IEnumerable<string> Texts(DependencyObject root)
+    {
+        if (root is Window window) yield return window.Title;
+        if (root is TextBlock { Text.Length: > 0 } text) yield return text.Text;
+        if (root is HeaderedContentControl { Header: string header }) yield return header;
+        if (root is ContentControl { Content: string content }) yield return content;
+        if (root is FrameworkElement { ToolTip: string tip }) yield return tip;
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach (var found in Texts(child)) yield return found;
     }
 
     private static void MainWindowStartupProgress()
