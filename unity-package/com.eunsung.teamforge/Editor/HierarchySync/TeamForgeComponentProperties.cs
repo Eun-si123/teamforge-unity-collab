@@ -287,6 +287,13 @@ namespace EunSung.TeamForge
                 foreach (var value in ordered)
                 {
                     if (TeamForgeTilemapValues.IsCells(value.path) && TeamForgeTilemapValues.Is(component)) continue;
+                    // Capture treats oversized lists as local. An older, smaller
+                    // peer snapshot must not resize them or change their elements.
+                    if (IsInLocalArray(serialized, value.path))
+                    {
+                        refused[value.path] = "belongs to a list too large to share; your local values were kept";
+                        continue;
+                    }
                     var reason = "belongs to an object that is not here";
                     if (!missing.Exists(type => TeamForgeManagedReferences.IsPartOf(type, value.path) || TeamForgeManagedReferences.IsSameAs(value, type)) && TryWrite(serialized, value, objectOf, out reason)) continue;
                     refused[value.path] = reason;
@@ -304,6 +311,75 @@ namespace EunSung.TeamForge
                     changed |= tileChanged;
                 }
             return refused;
+        }
+
+        internal static bool IsInLocalArray(SerializedObject serialized, string path)
+        {
+            const string segment = ".Array.";
+            for (var at = path.IndexOf(segment, StringComparison.Ordinal); at >= 0;
+                at = path.IndexOf(segment, at + segment.Length, StringComparison.Ordinal))
+            {
+                using var array = serialized.FindProperty(path.Substring(0, at));
+                if (array != null && array.isArray && array.propertyType != SerializedPropertyType.String && array.arraySize > MaximumArraySize)
+                    return true;
+            }
+            return false;
+        }
+
+        // Only inspect the suffix a shrink would discard. Ordinary numeric arrays
+        // need no traversal, and an oversized nested array need not be enumerated.
+        private static bool CanDiscardTail(SerializedProperty array, int keep, out string reason)
+        {
+            reason = null;
+            if (keep >= array.arraySize) return true;
+            using var cursor = array.GetArrayElementAtIndex(keep);
+            if (cursor.propertyType != SerializedPropertyType.Generic && cursor.propertyType != SerializedPropertyType.ManagedReference)
+                return true;
+            return CanDiscardRange(cursor, cursor.depth, null, out reason);
+        }
+
+        internal static bool CanReplaceManaged(SerializedProperty property, out string reason)
+        {
+            reason = null;
+            using var cursor = property.Copy();
+            var firstChildDepth = cursor.depth + 1;
+            var rootId = cursor.managedReferenceId;
+            if (!cursor.Next(true) || cursor.depth < firstChildDepth) return true;
+            return CanDiscardRange(cursor, firstChildDepth, new HashSet<long> {rootId}, out reason);
+        }
+
+        private static bool CanDiscardRange(SerializedProperty cursor, int depth, HashSet<long> visited, out string reason)
+        {
+            reason = null;
+            var remaining = MaximumValues;
+            do
+            {
+                if (--remaining < 0)
+                {
+                    reason = "would remove more nested values than can be verified; the list was kept";
+                    return false;
+                }
+                var kind = cursor.propertyType;
+                var enter = kind == SerializedPropertyType.Generic;
+                if (kind == SerializedPropertyType.ManagedReference)
+                    enter = (visited ??= new HashSet<long>()).Add(cursor.managedReferenceId);
+                if (kind != SerializedPropertyType.String && cursor.isArray)
+                {
+                    if (cursor.arraySize > MaximumArraySize)
+                    {
+                        reason = "would remove a nested local-only list; your local values were kept";
+                        return false;
+                    }
+                    enter = false;
+                    if (cursor.arraySize != 0)
+                    {
+                        using var first = cursor.GetArrayElementAtIndex(0);
+                        enter = first.propertyType == SerializedPropertyType.Generic || first.propertyType == SerializedPropertyType.ManagedReference;
+                    }
+                }
+                if (!cursor.Next(enter)) break;
+            } while (cursor.depth >= depth);
+            return true;
         }
 
         private static int SizeRank(TeamForgeComponentValueDto value) =>
@@ -341,7 +417,13 @@ namespace EunSung.TeamForge
                     if (property.propertyType == SerializedPropertyType.ArraySize)
                     {
                         if (number < 0 || number > MaximumArraySize) return false;
-                        property.serializedObject.FindProperty(property.propertyPath.Substring(0, property.propertyPath.Length - ArraySize.Length)).arraySize = (int)number;
+                        var array = property.serializedObject.FindProperty(property.propertyPath.Substring(0, property.propertyPath.Length - ArraySize.Length));
+                        if (!CanDiscardTail(array, (int)number, out var keepReason))
+                        {
+                            reason = keepReason;
+                            return false;
+                        }
+                        array.arraySize = (int)number;
                     }
                     else if (property.propertyType == SerializedPropertyType.Integer) property.longValue = number;
                     else if (number < int.MinValue || number > uint.MaxValue) return false;
