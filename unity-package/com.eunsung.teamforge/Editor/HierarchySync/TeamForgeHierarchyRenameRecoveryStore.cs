@@ -74,6 +74,14 @@ namespace EunSung.TeamForge
             return result;
         }
 
+        // The key takes long to make for every object of a large answer.
+        internal bool HasFor(string objectId)
+        {
+            foreach (var row in rows.Values)
+                if (row.objectId == objectId) return true;
+            return false;
+        }
+
         internal bool TryGet(string key, out TeamForgeHierarchyRenameRecoveryRow row)
         {
             row = rows.TryGetValue(key, out var stored) ? stored.Copy() : null;

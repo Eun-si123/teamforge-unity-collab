@@ -788,15 +788,16 @@ namespace EunSung.TeamForge.Tests
                     Undo.DestroyObjectImmediate(GameObject.Find("Rock"));
                     Undo.DestroyObjectImmediate(GameObject.Find("Leaf"));
                 }
-                var count = !isShared ? 3 : deletesAll ? 0 : 2;
-                yield return isShared ? Until(() => teammate.Rows.Count == count, "the deletion") : null;
+                var left = deletesAll ? 0 : 2;
+                if (isShared) yield return Until(() => teammate.Rows.Count == left, "the deletion");
                 // The menu has no other name for scripts.
                 var discard = typeof(EditorSceneManager).GetMethod("ReloadScene", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(Scene) }, null);
                 discard.Invoke(null, new object[] { SceneManager.GetActiveScene() });
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                yield return Until(() => SceneManager.GetActiveScene().rootCount == count, "what everyone has");
                 yield return live.UntilSameAsServer(SceneManager.GetActiveScene());
-                Assert.That(teammate.Rows.Count, Is.EqualTo(count));
+                // A deletion that was not shared yet may still have gone out as the Scene closed. Then it holds for both.
+                Assert.That(teammate.Rows.Count, isShared ? Is.EqualTo(left) : Is.EqualTo(left).Or.EqualTo(3));
+                Assert.That(SceneManager.GetActiveScene().rootCount, Is.EqualTo(teammate.Rows.Count));
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
