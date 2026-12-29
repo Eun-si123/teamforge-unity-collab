@@ -14,7 +14,7 @@ namespace EunSung.TeamForge.Tests
         private static bool IsListed(string key) => TeamForgeDifferences.Items.Any(item => item.key.StartsWith(key));
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatAFullSessionHasNoRoomForStaysAndAllElseIsShared()
+        public IEnumerator RealServer_WhatAFullSessionHasNoRoomForStaysAndAllElseIsShared()
         {
             const int Limit = 16384;
             using (var live = new SavedSceneSession(() => { foreach (var name in new[] { "Rock", "Tree" }) new GameObject(name); }))
@@ -79,7 +79,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_ManyObjectsDeletedAtOnceGoTogether()
+        [Category("Trial")] public IEnumerator RealServer_ManyObjectsDeletedAtOnceGoTogether()
         {
             const int Count = 300;
             using (var live = new SavedSceneSession(() => { for (var index = 0; index < Count + 1; index++) new GameObject("Rock " + index); }))

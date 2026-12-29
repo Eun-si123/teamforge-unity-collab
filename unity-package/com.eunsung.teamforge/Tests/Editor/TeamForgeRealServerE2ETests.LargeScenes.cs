@@ -14,7 +14,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_ALargePasteInALargeSceneIsSharedSoon()
+        [Category("Trial")] public IEnumerator RealServer_ALargePasteInALargeSceneIsSharedSoon()
         {
             const int existing = 2000;
             const int plain = 100;
@@ -57,7 +57,8 @@ namespace EunSung.TeamForge.Tests
                 Debug.Log($"[Measured] {teammate.Rows.Count - existing} of {pasted} pasted objects arrived after {watch.Elapsed.TotalSeconds:F1} s and {(int)looks.GetValue(null) - before} looks.");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(existing + pasted));
                 Assert.That((int)looks.GetValue(null) - before, Is.LessThan(pasted / 2));
-                Assert.That(teammate.Rows[SharedRow(last.gameObject).ObjectId].localPosition.x, Is.EqualTo(7f));
+                // The teammate can have it before the answer is handled here.
+                yield return Until(() => SharedRow(last.gameObject) is { } moved && teammate.Rows[moved.ObjectId].localPosition.x == 7f, "where the last of them is now");
 
                 // And the other way. Not timed: this teammate hears an answer only once in an Editor frame.
                 watch.Restart();

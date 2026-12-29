@@ -524,8 +524,24 @@ function wireRecord(record) {
 }
 
 export function differOnlyInPlace(left, right) {
+  if (areSameApartFrom(left, right, PLACE_FIELDS)) return true;
   const inOnePlace = record => JSON.stringify({ ...wireRecord(record), siblingIndex: 0, hierarchyRevision: 0 });
   return inOnePlace(left) === inOnePlace(right);
+}
+
+const PLACE_FIELDS = new Set(["siblingIndex", "hierarchyRevision"]);
+
+// Thousands of siblings are compared for one deletion in front of them.
+function areSameApartFrom(left, right, exempt) {
+  const names = Object.keys(left);
+  if (names.length !== Object.keys(right).length) return false;
+  for (const name of names) {
+    const [one, other] = [left[name], right[name]];
+    if (one === other || exempt?.has(name)) continue;
+    if (typeof one !== "object" || typeof other !== "object" || one === null || other === null ||
+        Array.isArray(one) !== Array.isArray(other) || !areSameApartFrom(one, other)) return false;
+  }
+  return true;
 }
 
 function projectHierarchySnapshot(session, requestId, timestamp, ordered,
@@ -631,6 +647,10 @@ function projectedArrayByteDelta(before, after, keys, project) {
   for (const key of keys) {
     const previous = before.get(key);
     const next = after.get(key);
+    if (project === wireRecord && previous && next && areSameApartFrom(previous, next, PLACE_FIELDS)) {
+      for (const name of PLACE_FIELDS) delta += String(next[name]).length - String(previous[name]).length;
+      continue;
+    }
     if (previous) delta -= jsonByteLength(project(previous));
     if (next) delta += jsonByteLength(project(next));
   }

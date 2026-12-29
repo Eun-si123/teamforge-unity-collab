@@ -502,6 +502,8 @@ function countLocksForConnection(session, connectionId) {
 
 // `bytes` is the size of a result that can be large: one deletion among 2,000
 // siblings renumbers them all, and thousands of those took over 1 GiB (#1143).
+// Of an edit that gave more siblings another place, only its own row is kept for whoever asks again.
+const MAXIMUM_ROWS_OF_RECEIPT = 64;
 const MAX_RECENT_RESULT_BYTES = 64 * 1024 * 1024;
 function registerRecentOperation(session, operationId, fingerprint, applied, maximumOperations, bytes = 0) {
   session.operations.set(operationId, { fingerprint, applied, bytes });
@@ -1328,9 +1330,8 @@ export class SessionAuthority {
     // that no Editor can receive in one message would close every connection.
     // Most are only told by how much, and then it is small (#1143).
     const bytesOfMessage = sent => Buffer.byteLength(JSON.stringify(sent)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
-    const fullBytes = bytesOfMessage(applied);
-    const isLarge = fullBytes > this.config.maxMessageBytes;
-    const appliedBytes = isLarge ? Math.max(...broadcastApplied(session, applied).map(effect => bytesOfMessage(effect.message))) : 0;
+    const told = broadcastApplied(session, applied);
+    const appliedBytes = Math.max(0, ...told.map(effect => bytesOfMessage(effect.message)));
     if (appliedBytes > this.config.maxMessageBytes)
       return conflict("hierarchy_snapshot_size_limit",
         `This edit changes ${prepared.changedObjects.length} objects at once and would need a ${appliedBytes}-byte message, ` +
@@ -1345,7 +1346,7 @@ export class SessionAuthority {
     const isInstanceChange = changesPrefabInstance(session, connection, message, existing);
     const published = [];
     const publish = () => {
-      published.push(...broadcastApplied(session, applied));
+      published.push(...(primitivePlan ? broadcastApplied(session, applied) : told));
       session.hierarchyObjects = prepared.nextObjects;
       if (message.prefabChildScaleIds !== undefined || message.prefabChildActiveIds !== undefined) session.prefabChildScaleUsed = true;
       if (message.prefabChildActiveIds !== undefined) session.prefabChildActiveUsed = true;
@@ -1364,8 +1365,10 @@ export class SessionAuthority {
       published.unshift(...released);
       if (nextRetainedTransform) session.transforms.set(objectKey, nextRetainedTransform);
       // Whoever asks again has joined again, with all rows as they are now.
-      const receipt = !isLarge ? applied : { ...applied, changedObjects: applied.changedObjects.filter(row => row.objectId === objectId) };
-      registerRecentOperation(session, operationId, fingerprint, receipt, this.config.maxRecentOperations, isLarge ? bytesOfMessage(receipt) : fullBytes);
+      const receipt = applied.changedObjects.length <= MAXIMUM_ROWS_OF_RECEIPT || told.some(effect => effect.message === applied) ? applied
+        : { ...applied, changedObjects: applied.changedObjects.filter(row => row.objectId === objectId) };
+      registerRecentOperation(session, operationId, fingerprint, receipt, this.config.maxRecentOperations, receipt === applied && told.length === 1 && told[0].message === applied
+        ? appliedBytes : bytesOfMessage(receipt));
       if (prepared.deletedObjectIds.length > 0)
         this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, published);
     };

@@ -287,7 +287,12 @@ namespace EunSung.TeamForge
             }
             var applied = TeamForgeProtocol.Deserialize<AssetMovesAppliedMessage>(json);
             if (applied?.moves == null) return;
-            if (applied.connectionId != connection) foreach (var move in applied.moves) Receive(move, false);
+            if (applied.connectionId != connection)
+            {
+                foreach (var move in applied.moves) Receive(move, false);
+                // More of the same folder can follow.
+                if (applied.moves.Length == MaximumInMessage) _nextTry = EditorApplication.timeSinceStartup + RetrySeconds;
+            }
             else if (applied.requestId == _requestId)
             {
                 foreach (var move in InFlight) Put(move);
@@ -492,25 +497,35 @@ namespace EunSung.TeamForge
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var place in places)
             {
-                var (from, to) = (FolderOf(place.Key), FolderOf(place.Value));
-                // The renamed folder can be further up.
-                while (from != "Assets" && to != "Assets" && Path.GetFileName(from) == Path.GetFileName(to) && FolderOf(from) != "Assets" && FolderOf(to) != "Assets" &&
-                    FolderOf(from) != FolderOf(to) && !Directory.Exists(FolderOf(to))) (from, to) = (FolderOf(from), FolderOf(to));
-                if (from == "Assets" || to == "Assets" || !seen.Add(from) || Directory.Exists(to) || !AssetDatabase.IsValidFolder(from) ||
-                    to.StartsWith(from + "/", StringComparison.Ordinal)) continue;
-                var isWhole = true;
-                foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+                // The one that was moved can be further up.
+                var folders = new Stack<(string From, string To)>();
+                for (var (from, to) = (FolderOf(place.Key), FolderOf(place.Value)); from != "Assets" && to != "Assets" && from != to; (from, to) = (FolderOf(from), FolderOf(to)))
                 {
-                    var path = file.Replace('\\', '/');
-                    if (path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) || Path.GetFileName(path).StartsWith(".", StringComparison.Ordinal)) continue;
-                    isWhole = places.TryGetValue(path, out var target) && target == to + path.Substring(from.Length);
-                    if (!isWhole) break;
+                    folders.Push((from, to));
+                    if (Path.GetFileName(from) != Path.GetFileName(to)) break;
                 }
-                if (!isWhole) continue;
-                TeamForgeNewAssets.EnsureFolder(FolderOf(to));
-                // When it cannot, its files still go one by one.
-                AssetDatabase.MoveAsset(from, to);
+                while (folders.Count != 0)
+                {
+                    var (from, to) = folders.Pop();
+                    if (!seen.Add(from) || Directory.Exists(to) || !AssetDatabase.IsValidFolder(from) || to.StartsWith(from + "/", StringComparison.Ordinal) ||
+                        !GoesAsAWhole(from, to, places)) continue;
+                    TeamForgeNewAssets.EnsureFolder(FolderOf(to));
+                    // When it cannot, its files still go one by one.
+                    AssetDatabase.MoveAsset(from, to);
+                    break;
+                }
             }
+        }
+
+        private static bool GoesAsAWhole(string from, string to, Dictionary<string, string> places)
+        {
+            foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+            {
+                var path = file.Replace('\\', '/');
+                if (path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) || Path.GetFileName(path).StartsWith(".", StringComparison.Ordinal)) continue;
+                if (!places.TryGetValue(path, out var target) || target != to + path.Substring(from.Length)) return false;
+            }
+            return true;
         }
 
         // The folder that was moved is gone for the teammate too.
