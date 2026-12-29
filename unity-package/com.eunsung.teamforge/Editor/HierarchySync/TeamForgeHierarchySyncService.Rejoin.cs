@@ -134,6 +134,14 @@ namespace EunSung.TeamForge
             TeamForgeConnectionService.Reconnect("Something did not fit together. The shared Scene is brought up to date.");
         }
 
+        // The user asks for it after the last one. Leaving would forget the access code of an invitation.
+        internal static void RejoinNow()
+        {
+            if (!IsStopped) return;
+            RejoinsAfterPause.Clear();
+            TeamForgeConnectionService.Reconnect("Joining again as asked.");
+        }
+
         internal static int PausedLately => RejoinsAfterPause.Count;
 
         // No more of the Hierarchy is shared, until the user does something about it.
@@ -149,10 +157,10 @@ namespace EunSung.TeamForge
         }
 
         internal static string WhyStopped(bool isKorean) => isKorean
-            ? "오브젝트 공유가 멈췄습니다. 지금 Scene에서 바꾸는 것은 팀원에게 가지 않습니다. 연결을 끊었다가 다시 연결하세요. " +
-              "그래도 멈추면 저장하지 않은 작업을 따로 남겨 둔 뒤 Scene을 다시 열고 연결하세요. 자세한 이유는 Console에 있습니다."
-            : "Sharing of objects has stopped. What you change in the Scene now does not go to teammates. Leave and connect again. " +
-              "If it stops again, keep a copy of what you have not saved, open the Scene again and connect. The Console says more.";
+            ? "오브젝트 공유가 멈췄습니다. 지금 Scene에서 바꾸는 것은 팀원에게 가지 않습니다. TeamForge 창에서 '다시 연결'을 누르세요. " +
+              "그래도 멈추면 저장하지 않은 작업을 따로 남겨 둔 뒤 Scene을 다시 열고 한 번 더 누르세요. 자세한 이유는 Console에 있습니다."
+            : "Sharing of objects has stopped. What you change in the Scene now does not go to teammates. Press 'Connect again' in the TeamForge window. " +
+              "If it stops again, keep a copy of what you have not saved, open the Scene again and press it once more. The Console says more.";
 
         private static void CarryLastShared(bool connected)
         {

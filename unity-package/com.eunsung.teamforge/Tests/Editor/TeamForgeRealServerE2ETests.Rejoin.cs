@@ -134,6 +134,15 @@ namespace EunSung.TeamForge.Tests
                     teammate.Rows.TryGetValue(crateId, out var row) && row.name == "Crate of mine", "what both did");
                 Assert.That(teammate.Rows.Count, Is.EqualTo(3));
                 Assert.That(teammate.Refusals, Is.Empty);
+
+                // The user asks for it when it no longer goes on by itself.
+                for (var count = 0; count < 3; count++) Rejoins.Enqueue(EditorApplication.timeSinceStartup);
+                Pause.Invoke(null, new object[] { "This is a test.", true });
+                Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.True);
+                crate.name = "Crate again";
+                TeamForgeHierarchySyncService.RejoinNow();
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && teammate.Rows[crateId].name == "Crate again", "the Editor to go on when asked");
+                Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.False);
             }
         }
 
@@ -198,13 +207,16 @@ namespace EunSung.TeamForge.Tests
         private static readonly System.Reflection.MethodInfo Pause = typeof(TeamForgeHierarchySyncService).GetMethod("PauseHierarchyRecovery",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
 
+        private static Queue<double> Rejoins => (Queue<double>)typeof(TeamForgeHierarchySyncService).GetField("RejoinsAfterPause",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+
         // Not over and over, and not when the Scene is another one now.
         [Test]
         public void AStopThatComesBackIsToldToTheUser([Values(true, false)] bool canRejoin)
         {
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             var type = typeof(TeamForgeHierarchySyncService);
-            var rejoins = (Queue<double>)type.GetField("RejoinsAfterPause", flags).GetValue(null);
+            var rejoins = Rejoins;
             var (blocked, at, final) = (type.GetField("_recoveryBlocked", flags), type.GetField("_rejoinAfterPauseAt", flags), type.GetField("_isPauseFinal", flags));
             void Reset()
             {
