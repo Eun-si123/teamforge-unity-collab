@@ -24,8 +24,8 @@ namespace EunSung.TeamForge
         // The same with what was sent and not answered yet. Empty for a deleted one.
         private static readonly Dictionary<string, string> Sent = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly HashSet<string> ToSend = new HashSet<string>(StringComparer.Ordinal);
-        // Of those: sent when the connection went, so that they can have arrived.
-        private static readonly HashSet<string> SentBefore = new HashSet<string>(StringComparer.Ordinal);
+        // Of those: what was sent when the connection went, and can have arrived.
+        private static readonly Dictionary<string, string> SentBefore = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly HashSet<string> ToPlace = new HashSet<string>(StringComparer.Ordinal);
         // Where teammates deleted one.
         private static readonly HashSet<string> ToRemove = new HashSet<string>(StringComparer.Ordinal);
@@ -46,7 +46,7 @@ namespace EunSung.TeamForge
         internal static void Lost()
         {
             ToSend.UnionWith(Sent.Keys);
-            SentBefore.UnionWith(Sent.Keys);
+            foreach (var sent in Sent) SentBefore[sent.Key] = sent.Value;
             Sent.Clear();
         }
 
@@ -57,6 +57,7 @@ namespace EunSung.TeamForge
             public List<string> places = new List<string>();
             public List<string> toSend = new List<string>();
             public List<string> sentBefore = new List<string>();
+            public List<string> sentPlaces = new List<string>();
         }
 
         internal static Kept Keep()
@@ -66,8 +67,11 @@ namespace EunSung.TeamForge
             kept.places.AddRange(Places.Values);
             kept.toSend.AddRange(ToSend);
             kept.toSend.AddRange(Sent.Keys);
-            kept.sentBefore.AddRange(SentBefore);
-            kept.sentBefore.AddRange(Sent.Keys);
+            foreach (var places in new[] { SentBefore, Sent })
+            {
+                kept.sentBefore.AddRange(places.Keys);
+                kept.sentPlaces.AddRange(places.Values);
+            }
             return kept;
         }
 
@@ -76,7 +80,7 @@ namespace EunSung.TeamForge
             if (kept == null) return;
             for (var index = 0; index < kept.folders.Count; index++) Places[kept.folders[index]] = kept.places[index];
             ToSend.UnionWith(kept.toSend);
-            SentBefore.UnionWith(kept.sentBefore);
+            for (var index = 0; index < kept.sentBefore.Count; index++) SentBefore[kept.sentBefore[index]] = kept.sentPlaces[index];
         }
 
         // Folders that Unity has just imported, renamed or moved, and paths that are gone.
@@ -84,10 +88,12 @@ namespace EunSung.TeamForge
         {
             foreach (var path in imported)
                 if (AssetDatabase.IsValidFolder(path) && AssetDatabase.AssetPathToGUID(path) is { Length: > 0 } guid) ToSend.Add(guid);
-            if (deleted.Length == 0 || Places.Count == 0) return;
+            if (deleted.Length == 0) return;
             var gone = new HashSet<string>(deleted, StringComparer.Ordinal);
-            foreach (var place in Places)
-                if (gone.Contains(place.Value) && PlaceHere(place.Key) == null) ToSend.Add(place.Key);
+            // One can be deleted before the answer to its last name has come.
+            foreach (var places in new[] { Places, Sent })
+                foreach (var place in places)
+                    if (gone.Contains(place.Value) && PlaceHere(place.Key) == null) ToSend.Add(place.Key);
         }
 
         internal static void Update()
@@ -183,8 +189,9 @@ namespace EunSung.TeamForge
                 if (isOwn && Sent.TryGetValue(guid, out var sent) && sent == value.value) Sent.Remove(guid);
                 ToPlace.Remove(guid);
                 ToRemove.Remove(guid);
-                // It arrived, or a teammate did something with that one since.
-                if (!isOwn && SentBefore.Remove(guid) && (Places.TryGetValue(guid, out var before) ? before : string.Empty) != value.value) ToSend.Remove(guid);
+                // Whether that arrived or not, what this user did last goes out. Not when a teammate did something with it since.
+                if (!isOwn && SentBefore.Remove(guid, out var arrived) && value.value != arrived &&
+                    value.value != (Places.TryGetValue(guid, out var before) ? before : string.Empty)) ToSend.Remove(guid);
                 if (value.kind == TeamForgeAssetEdits.Gone) Places.Remove(guid);
                 else Places[guid] = value.value;
                 // What this user did with it since goes out next, and is what counts then.
