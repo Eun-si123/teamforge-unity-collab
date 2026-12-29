@@ -32,6 +32,8 @@ namespace EunSung.TeamForge
         private static IAuthorityView Authority => TeamForgeAuthorityView.Current;
 
         private static TeamForgePendingHierarchyOperation _pendingOperation;
+        // Sent together with it. They are answered in this order.
+        private static readonly Queue<TeamForgePendingHierarchyOperation> PendingAfter = new Queue<TeamForgePendingHierarchyOperation>();
         private static bool _wasConnected;
         private static bool _receivedSnapshot;
         private static bool _scanScheduled;
@@ -40,11 +42,18 @@ namespace EunSung.TeamForge
         private static bool _newSceneSaved;
         private static bool _newSceneWaits;
         private static bool _seedReplyDelayed;
-        private static bool _activeStateCheckScheduled;
+        // Those with an edit in the Inspector since the last comparison, and whether to compare all others too.
+        private static readonly HashSet<GameObject> EditedObjects = new HashSet<GameObject>();
+        private static bool _comparesAllObjects;
+        // Only the edited objects were compared since the last time.
+        private static bool _owesFullComparison;
+        private const double SecondsBetweenFullComparisons = 5.0;
+        private static double _nextFullComparisonAt;
         private static bool _colliderSceneReady = true;
         private static bool _suppressLocalChanges;
         private static bool _recoveryBlocked;
         private static string _status = "Offline";
+        private static string _ordinaryStatus;
         private static int _conflictCount;
         private static bool _hierarchyOnlyCreationNoticeIssued;
         private static bool _componentOnlyCreationWarningIssued;
@@ -55,6 +64,7 @@ namespace EunSung.TeamForge
             // told first. Otherwise this goes on as if connected, and gives new
             // objects another identity that the next snapshot does not know.
             RuntimeHelpers.RunClassConstructor(typeof(TeamForgeAuthorityView).TypeHandle);
+            TeamForgeSavedIdentityOwners.Initialize();
             TeamForgeConnectionService.Changed += OnConnectionChanged;
             TeamForgeConnectionService.HierarchyMessageReceived += OnHierarchyMessageReceived;
             TeamForgeConnectionService.ProtocolErrorReceived += OnProtocolErrorReceived;
@@ -64,6 +74,7 @@ namespace EunSung.TeamForge
             EditorApplication.playModeStateChanged += ResumeSeedScanInEditMode;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneClosing += RememberCleanInspectorFlags;
+            EditorSceneManager.sceneClosing += (scene, _) => NoteSentWork(scene);
             EditorSceneManager.sceneClosed += OnSceneClosed;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             Undo.undoRedoPerformed += OnUndoRedo;
@@ -80,11 +91,18 @@ namespace EunSung.TeamForge
         internal static event Action SeedReplyDelayChanged;
         internal static bool IsSeedReplyDelayed => _seedReplyDelayed;
         internal static string StatusSummary => _status;
+        // Edits go out and come in, and there is nothing else to tell the user.
+        internal static bool IsStatusOrdinary => _status == _ordinaryStatus;
         public static string Status => _seedReplyDelayed
             ? _status + " A Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes."
             : _status;
         public static bool SnapshotReady => _receivedSnapshot && !_recoveryBlocked;
         public static int ConflictCount => _conflictCount;
+        // Why nothing more is sent, for a test that waited in vain.
+        internal static string Waiting => $"operation {_pendingOperation?.Kind}, seeds {PendingSeeds.Count}, blocked {_recoveryBlocked}, scan {_scanScheduled}, " +
+            $"reopened {ReopenedSceneIds.Count}, held {Held.Gone.Count}/{Held.Moves.Count}/{Held.New.Count}/{Held.Blockers.Count}/{Held.InOtherScene.Count}, " +
+            $"components {ComponentEdits.InFlight.Count}, files {TeamForgeNewAssets.HasUnsent}, collider {_colliderSceneReady}, " +
+            $"next look in {LastLook.NextAt - EditorApplication.timeSinceStartup:0.0}, locks {Authority.Locks.Count}";
         public static int TrackedObjectCount => Authoritative.Count;
         public static int TombstoneCount => Authoritative.TombstoneCount;
 
@@ -102,11 +120,35 @@ namespace EunSung.TeamForge
             IsGoneHere(sceneId, objectId) && TryFindLoadedScene(sceneId, out _);
         public static bool HasPendingOperation => _pendingOperation != null;
 
-        internal static bool IsOperationPendingFor(string sceneId, string objectId)
+        internal static bool IsOperationPendingFor(string sceneId, string objectId) => PendingFor(sceneId, objectId) != null;
+
+        private static TeamForgePendingHierarchyOperation PendingFor(string sceneId, string objectId)
         {
-            return _pendingOperation != null &&
-                   _pendingOperation.SceneId == sceneId &&
-                   _pendingOperation.ObjectId == objectId;
+            foreach (var pending in AllPending())
+                if (pending.SceneId == sceneId && pending.ObjectId == objectId) return pending;
+            return null;
+        }
+
+        private static IEnumerable<TeamForgePendingHierarchyOperation> AllPending()
+        {
+            if (_pendingOperation == null) yield break;
+            yield return _pendingOperation;
+            foreach (var pending in PendingAfter) yield return pending;
+        }
+
+        // The oldest one was answered, or is given up.
+        private static void FinishPending()
+        {
+            if (_pendingOperation == null) return;
+            PendingByRequestId.Remove(_pendingOperation.RequestId);
+            _pendingOperation = PendingAfter.Count != 0 ? PendingAfter.Dequeue() : null;
+        }
+
+        // Answers of another kind do not wait for a teammate's asset, so this one was not the oldest.
+        private static void ForgetPending(TeamForgePendingHierarchyOperation answered)
+        {
+            for (var count = PendingAfter.Count; count > 0; count--)
+                if (PendingAfter.Dequeue() is var pending && pending != answered) PendingAfter.Enqueue(pending);
         }
 
         internal static bool IsReconciliationPendingFor(
@@ -164,8 +206,7 @@ namespace EunSung.TeamForge
             string sceneId, string objectId, GameObject target, TeamForgeTransformState confirmed)
         {
             if (!_wasConnected || !Authority.HierarchySyncAvailable || !SnapshotReady || IsAwaitingReopenTransform(sceneId) ||
-                (IsOperationPendingFor(sceneId, objectId) &&
-                    (_pendingOperation.Kind != "rename_object" || _renamePending != null)) ||
+                (PendingFor(sceneId, objectId) is { } pending && (pending.Kind != "rename_object" || _renamePending != null)) ||
                 !Authoritative.TryGet(sceneId, objectId, out var shared) ||
                 confirmed == null || !confirmed.ApproximatelyEquals(shared.Transform) ||
                 !TryRenameTarget(shared, out var exact) || exact != target || NameOf(target) == shared.Name ||
@@ -192,6 +233,9 @@ namespace EunSung.TeamForge
             }
 
             PrepareRenameConnection(connected);
+            if (!connected)
+                for (var index = 0; index < SceneManager.sceneCount; index++) NoteSentWork(SceneManager.GetSceneAt(index));
+            SavedToNote.Clear();
             ClosedInspectorFlags.Clear();
             _wasConnected = connected;
             if (connected) Held.StartConnection();
@@ -204,6 +248,7 @@ namespace EunSung.TeamForge
             ResetPrimitiveOperations();
             RetriedSeedSceneIds.Clear();
             RejectedSeedSceneIds.Clear();
+            NoRoom.Clear();
             if (connected)
             {
                 _hierarchyOnlyCreationNoticeIssued = false;
@@ -218,6 +263,7 @@ namespace EunSung.TeamForge
                 AuthoritativeSceneIds.Clear();
                 if (LastShared.SceneIds.Count == 0) ForgetExpectedValues();
                 _pendingOperation = null;
+                PendingAfter.Clear();
                 _receivedSnapshot = false;
                 _scanScheduled = false;
                 _recoveryBlocked = false;
@@ -228,11 +274,16 @@ namespace EunSung.TeamForge
             {
                 PendingByRequestId.Clear();
                 PendingSeeds.Clear();
+                var reopened = new List<string>(ReopenedSceneIds);
                 ReopenedSceneIds.Clear();
                 _pendingOperation = null;
+                PendingAfter.Clear();
+                var failed = !_receivedSnapshot;
                 _receivedSnapshot = false;
                 _scanScheduled = false;
                 _recoveryBlocked = false;
+                TakeReopenedScenes(reopened);
+                if (failed) GoOnAfterFailedConnection();
                 SetStatus(
                     Authority.IsConnected
                         ? "Server does not support Hierarchy Sync."
@@ -256,12 +307,18 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.DestroyGameObjectHierarchy:
                     case ObjectChangeKind.ChangeGameObjectParent:
                     case ObjectChangeKind.ChangeChildrenOrder:
+                    case ObjectChangeKind.ChangeRootOrder:
+                    case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
+                    case ObjectChangeKind.UpdatePrefabInstances:
+                        // Edits can be told of together with these.
                         _scanScheduled = true;
                         LastLook.NextAt = 0.0;
-                        return;
+                        break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         // Someone added or removed a Component.
-                        if (AnyComponentCanBeAdded) _activeStateCheckScheduled = true;
+                        if (!AnyComponentCanBeAdded) break;
+                        stream.GetChangeGameObjectStructureEvent(index, out var structure);
+                        NoteEdited(ObjectOf(structure));
                         break;
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         // The active checkbox, Tag, Layer and Static flags and a
@@ -269,15 +326,12 @@ namespace EunSung.TeamForge
                         // Property edits are frequent, so Update first compares only those values,
                         // and a move, the most frequent of all, changes none of them.
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-#if UNITY_6000_6_OR_NEWER
-                        if (Resources.EntityIdToObject(change.entityId) is Transform) break;
-#else
-                        if (EditorUtility.InstanceIDToObject(change.instanceId) is Transform) break;
-#endif
+                        var edited = ObjectOf(change);
+                        if (edited is Transform) break;
                         if (TeamForgeConnectionService.HierarchyActiveStateAvailable ||
                             TeamForgeConnectionService.HierarchyObjectSettingsAvailable ||
                             AnyComponentValueEditAvailable)
-                            _activeStateCheckScheduled = true;
+                            NoteEdited(edited);
                         break;
                 }
             }
@@ -285,7 +339,7 @@ namespace EunSung.TeamForge
 
         private static void OnHierarchyChanged()
         {
-            if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges)
+            if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges && !LastLook.IsToldOfTeammate())
             {
                 _scanScheduled = true;
             }
@@ -316,7 +370,8 @@ namespace EunSung.TeamForge
             if (_wasConnected)
             {
                 _scanScheduled = true;
-                if (_receivedSnapshot && !_recoveryBlocked)
+                // Also after a stop: its file is no edit of what was shared since.
+                if (_receivedSnapshot)
                 {
                     // Reopening a Scene replaces its native instances. Track the new instances
                     // before the next user edit, including while Collider admission is pending.
@@ -331,8 +386,9 @@ namespace EunSung.TeamForge
                                 LocalObjectByKey[Key(sceneId, state.ObjectId)] = target;
                         }
                     }
-                    TrySeedMissingCleanScenes();
+                    if (!_recoveryBlocked) TrySeedMissingCleanScenes();
                 }
+                TeamForgeNewAssets.SceneOpened();
             }
         }
 
@@ -344,9 +400,10 @@ namespace EunSung.TeamForge
         private static void OnSceneSaved(Scene scene)
         {
             LeaveSceneSavedAsAnother(scene);
+            NoteReusedIdentities(scene);
             TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
             PreserveSavedRenames(scene);
-            KeepSavedScene(scene);
+            if (!KeepSavedScene(scene) && _receivedSnapshot && TryGetSceneId(scene, out var savedId)) SavedToNote.Add(savedId);
             // Unity can publish final saved file IDs after the save callback.
             EditorApplication.delayCall += () =>
             {
@@ -378,6 +435,7 @@ namespace EunSung.TeamForge
             // Play Mode was called off before it began.
             if (!IsPlayScene) RejoinAfterPlay();
             RejoinForMissedChange();
+            RejoinAfterPause();
             if (_looksForSavedScenes && !IsPlayScene) TakeSavedScenes();
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
@@ -386,28 +444,38 @@ namespace EunSung.TeamForge
             var looksAhead = _wasConnected && _receivedSnapshot && TracksComponentEdits && !TeamForgeAnimationPreview.IsOn;
             if (looksAhead) RecordQueuedComponents(MinimumRecordsPerTick, 0);
             if (looksAhead || !_wasConnected) ObserveQueuedComponents(EditorApplication.timeSinceStartup + TickBudgetSeconds);
-            if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0)
+            if (!_wasConnected || !_receivedSnapshot || _recoveryBlocked || _pendingOperation != null || PendingSeeds.Count > 0 ||
+                !TeamForgeConnectionService.HasRoomForEdits)
             {
+                _busyAt = EditorApplication.timeSinceStartup;
                 return;
             }
             if (PlayEdits.Count != 0 || !ReconcileReopenedScenes()) return;
             TickExpectedValues();
-            if (_activeStateCheckScheduled)
+            if (_comparesAllObjects || EditedObjects.Count != 0 || (_owesFullComparison && EditorApplication.timeSinceStartup >= _nextFullComparisonAt))
             {
-                _activeStateCheckScheduled = false;
                 if (!_scanScheduled && LocalObjectFlagsDiffer()) _scanScheduled = true;
+                if (!double.IsInfinity(PrefabLinks.LeftToTeammateSince)) PrefabLinks.EditedSince.UnionWith(EditedObjects);
+                _comparesAllObjects = false;
+                EditedObjects.Clear();
             }
-            if (WaitsForConversion() || HeldChangeCanGo()) _scanScheduled = true;
+            if (WaitsForConversion() || HeldChangeCanGo() || LastLook.IsDue) _scanScheduled = true;
             if ((!_scanScheduled && !LastLook.GoesOn) || EditorApplication.timeSinceStartup < LastLook.NextAt)
             {
                 TickComponentEdits();
+                TickSavedScenes();
                 return;
             }
 
             // Their answers give rows a newer revision, which an edit sent
             // before them would not have seen. An asset made just now has to
             // be there before what uses it.
-            if (ComponentEdits.InFlight.Count != 0 || TeamForgeNewAssets.HasUnsent || LeavesPrefabToTeammate()) return;
+            if (ComponentEdits.InFlight.Count != 0 || TeamForgeNewAssets.HasUnsent) return;
+            if (LeavesPrefabToTeammate())
+            {
+                if (!SendEditOfInstance()) TickComponentEdits();
+                return;
+            }
 
             if (_newSceneSaved)
             {
@@ -416,6 +484,7 @@ namespace EunSung.TeamForge
                 if (PendingSeeds.Count != 0) return;
             }
 
+            _busyAt = EditorApplication.timeSinceStartup;
             var goesOn = !_scanScheduled && LastLook.IsRecent;
             _scanScheduled = false;
             LastLook.GoesOn = false;
@@ -430,16 +499,34 @@ namespace EunSung.TeamForge
             var activeAvailable = TeamForgeConnectionService.HierarchyActiveStateAvailable;
             var definedTags = TeamForgeConnectionService.HierarchyObjectSettingsAvailable
                 ? TeamForgeHierarchyState.DefinedTags() : null;
-            foreach (var pair in LocalObjectByKey)
+            bool Differs(TeamForgeHierarchyState state, GameObject target) => state.Name != NameOf(target) ||
+                (activeAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf) &&
+                    target.activeSelf != activeSelf && !TeamForgeAnimationPreview.DrivesActive(target)) ||
+                (definedTags != null && state.ObjectSettingsDiffer(target, definedTags)) ||
+                (!TeamForgeAnimationPreview.IsOn && ComponentValueEditKind(state, target) != null);
+            // Dragging a value in the Inspector comes here again and again. A tool
+            // can change others without telling, which is noticed now and then.
+            var now = EditorApplication.timeSinceStartup;
+            if (now >= _nextFullComparisonAt) _comparesAllObjects = true;
+            _owesFullComparison = !_comparesAllObjects;
+            if (_comparesAllObjects) _nextFullComparisonAt = now + SecondsBetweenFullComparisons;
+            else
             {
-                if (pair.Value == null || !Authoritative.TryPeekByKey(pair.Key, out var state)) continue;
-                if (activeAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var activeSelf) &&
-                    pair.Value.activeSelf != activeSelf && !TeamForgeAnimationPreview.DrivesActive(pair.Value))
-                    return true;
-                if (definedTags != null && state.ObjectSettingsDiffer(pair.Value, definedTags)) return true;
-                if (!TeamForgeAnimationPreview.IsOn && ComponentValueEditKind(state, pair.Value) != null) return true;
+                foreach (var target in EditedObjects)
+                    if (TryFindSharedRow(target, out var row) && Differs(row, target)) return true;
+                return false;
             }
+            foreach (var pair in LocalObjectByKey)
+                if (pair.Value != null && Authoritative.TryPeekByKey(pair.Key, out var state) && Differs(state, pair.Value)) return true;
             return false;
+        }
+
+        // One that is not in an open Scene can be a Prefab, whose instances change with it.
+        private static void NoteEdited(UnityEngine.Object edited)
+        {
+            var target = edited as GameObject ?? (edited as Component)?.gameObject;
+            if (target != null && target.scene.IsValid() && !IsPrefabModeObject(target)) EditedObjects.Add(target);
+            else _comparesAllObjects = true;
         }
 
         // With `goesOn`, by what the last look at the Scenes found.
@@ -451,12 +538,13 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            TakeEditsOfOutgoing();
             if (!goesOn && !LastLook.Take()) return;
             var (currentByScene, currentObjects) = (LastLook.ByScene, LastLook.Objects);
 
             // A single Unity Undo group can delete objects in several additive Scenes.
             // Look at all of them before publishing the first delete.
-            TeamForgeHierarchyState pendingDelete = null;
+            List<TeamForgeHierarchyState> pendingDeletes = null;
             var waitingForDeletionPreflight = false;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
@@ -490,18 +578,24 @@ namespace EunSung.TeamForge
                 // Check every missing root in this Scene before sending the first ordinary delete.
                 var difference = new SceneDifference(sceneId, previous, previousById, current, currentById, currentObjects, goesOn);
                 if (difference.FindMissing() || difference.RefusesDeletion()) return;
-                pendingDelete ??= difference.MissingRoot;
+                pendingDeletes ??= difference.MissingRoots;
                 // Keep the original one-operation order while checking later Scenes.
-                if (pendingDelete == null && difference.SendOne()) return;
+                if (pendingDeletes == null && difference.SendOne()) return;
             }
-            if (pendingDelete != null && !waitingForDeletionPreflight)
-            {
-                var deletion = CreateOperation("delete_object", pendingDelete, null);
-                deletion.prefabOverrides = UnsafePrefabKeys.Contains(Key(pendingDelete.SceneId, pendingDelete.ObjectId));
-                if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
-                    deletion.componentEpoch = ColliderEpochOf(pendingDelete.SceneId);
-                SendOperation(deletion);
-            }
+            if (pendingDeletes == null || waitingForDeletionPreflight) return;
+            // One that is made anew goes alone: what a teammate changed in it just now has to be seen before.
+            var isTogether = TeamForgeConnectionService.HierarchyBatchesAvailable && !pendingDeletes.Exists(row => IsRetired(row.SceneId, row.ObjectId));
+            using (isTogether ? TeamForgeConnectionService.BatchRealtime() : null)
+                for (var index = 0; index < pendingDeletes.Count && index < SceneDifference.MaximumAtOnce; index++)
+                {
+                    var row = pendingDeletes[index];
+                    var deletion = CreateOperation("delete_object", row, null);
+                    deletion.prefabOverrides = UnsafePrefabKeys.Contains(Key(row.SceneId, row.ObjectId));
+                    if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
+                        deletion.componentEpoch = ColliderEpochOf(row.SceneId);
+                    // With a Collider, each changes what the next one has to name.
+                    if (!SendOperation(deletion, isMore: index != 0) || !isTogether || !string.IsNullOrEmpty(deletion.componentEpoch)) return;
+                }
         }
 
         // Dragging an object down the list moves everything it passes up by one.
@@ -582,7 +676,7 @@ namespace EunSung.TeamForge
             {
                 if (previousById.ContainsKey(added.ObjectId) || placements?.ContainsKey(added.ObjectId) == true ||
                     !currentObjects.TryGetValue(Key(sceneId, added.ObjectId), out var instance) ||
-                    instance == null || !PrefabUtility.IsOutermostPrefabInstanceRoot(instance) || IsPrefabModeObject(instance)) continue;
+                    instance == null || HasNoRoom(instance) || !PrefabUtility.IsOutermostPrefabInstanceRoot(instance) || IsPrefabModeObject(instance)) continue;
                 if (!TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(instance, out var id) ||
                     id != added.ObjectId || Authoritative.IsTombstoned(sceneId, id) ||
                     !TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) || exact != instance ||
@@ -658,9 +752,9 @@ namespace EunSung.TeamForge
             return message;
         }
 
-        private static void SendOperation(HierarchyOperationMessage message)
+        private static bool SendOperation(HierarchyOperationMessage message, bool isMore = false)
         {
-            if (message == null) return;
+            if (message == null) return false;
             var pending = new TeamForgePendingHierarchyOperation(
                 message.operationId,
                 message.requestId,
@@ -669,28 +763,30 @@ namespace EunSung.TeamForge
                 message.kind,
                 baseRevision: message.baseRevision);
             if (message.prefabParts != null) pending.PartIds = Array.ConvertAll(message.prefabParts, part => part.objectId);
-            TrySendOperation(message, pending);
+            if (message.kind is "rename_object" or "set_active_state" or "set_object_settings" or "reparent_object") pending.Edit = message;
+            return TrySendOperation(message, pending, isMore);
         }
 
-        private static bool TrySendOperation(object message, TeamForgePendingHierarchyOperation pending)
+        // With `isMore`, together with those that were sent just before.
+        private static bool TrySendOperation(object message, TeamForgePendingHierarchyOperation pending, bool isMore = false)
         {
-            if (_pendingOperation != null) return false;
+            if (_pendingOperation != null && !isMore) return false;
             if (!TeamForgeColliderSyncService.IsSceneEditReady(pending.SceneId))
             {
                 _colliderSceneReady = false;
                 SetStatus("Waiting for Collider Scene admission; the local Hierarchy delta is preserved.");
                 return false;
             }
-            _pendingOperation = pending;
-            PendingByRequestId[pending.RequestId] = pending;
             if (!TeamForgeConnectionService.SendHierarchy(message, "Hierarchy operation"))
             {
-                PendingByRequestId.Remove(pending.RequestId);
-                _pendingOperation = null;
+                if (TeamForgeConnectionService.IsHierarchyTooLarge && pending.Kind == "create_object") NoteTooLarge(pending.ObjectId);
                 SetStatus("Hierarchy operation could not be sent; local change remains pending review.");
                 return false;
             }
-            SetStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
+            PendingByRequestId[pending.RequestId] = pending;
+            if (_pendingOperation == null) _pendingOperation = pending;
+            else PendingAfter.Enqueue(pending);
+            SetOrdinaryStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
             RaiseChanged();
             return true;
         }
@@ -803,9 +899,10 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void PauseHierarchyRecovery(string detail)
+        private static void PauseHierarchyRecovery(string detail, bool canRejoin = true)
         {
             if (!_recoveryBlocked) TeamForgeDiagnostics.Warning($"Hierarchy is paused: {detail}");
+            NotePause(canRejoin);
             _recoveryBlocked = true;
             _scanScheduled = false;
             SetStatus(detail + " Hierarchy is paused. Preserve/review local changes, use manual Undo if appropriate, then disconnect/reconnect.");
@@ -971,6 +1068,7 @@ namespace EunSung.TeamForge
                 LastShared.BroughtBack.ExceptWith(renewed);
             }
             var idsByEntity = new Dictionary<EntityId, string>();
+            var added = new List<(GameObject Target, string FileId)>();
             foreach (var gameObject in gameObjects)
             {
                 string objectId;
@@ -982,10 +1080,10 @@ namespace EunSung.TeamForge
                         return false;
                     }
                 }
-                else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(gameObject, out var globalObjectId) &&
-                         Authoritative.Contains(sceneId, globalObjectId) && !PrefabLinks.Retired.Contains(Key(sceneId, globalObjectId)))
+                else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(gameObject, out var fileId) &&
+                         Authoritative.Contains(sceneId, fileId) && !PrefabLinks.Retired.Contains(Key(sceneId, fileId)))
                 {
-                    objectId = globalObjectId;
+                    objectId = fileId;
                 }
                 else if (TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(gameObject, out var logicalId))
                 {
@@ -993,7 +1091,8 @@ namespace EunSung.TeamForge
                 }
                 else
                 {
-                    objectId = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(gameObject);
+                    added.Add((gameObject, fileId));
+                    continue;
                 }
                 // The Session never uses a deleted identity again. Deleting
                 // something and undoing that makes a new object for everyone.
@@ -1005,6 +1104,8 @@ namespace EunSung.TeamForge
                 }
                 idsByEntity[gameObject.GetEntityId()] = objectId;
             }
+            using (TeamForgeObjectIdentity.LookForAll(added.ConvertAll(one => one.FileId), true))
+                foreach (var one in added) idsByEntity[one.Target.GetEntityId()] = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(one.Target);
 
             PrefabLinks.Renewed.UnionWith(renewed);
             foreach (var gameObject in gameObjects)
@@ -1017,7 +1118,8 @@ namespace EunSung.TeamForge
                     error = $"Parent identity for '{gameObject.name}' could not be resolved.";
                     return false;
                 }
-                Authoritative.TryPeekByKey(Key(sceneId, objectId), out var shared);
+                var key = Key(sceneId, objectId);
+                Authoritative.TryPeekByKey(key, out var shared);
                 var state = new TeamForgeHierarchyState
                 {
                     SceneId = sceneId,
@@ -1036,7 +1138,6 @@ namespace EunSung.TeamForge
                 if (TeamForgeConnectionService.HierarchyObjectSettingsAvailable) state.CaptureObjectSettings(gameObject);
                 CaptureComponentValues(state, gameObject, shared);
                 states.Add(state);
-                var key = Key(sceneId, objectId);
                 localObjects[key] = gameObject;
                 if (HasPrefabDefinedPlacement(gameObject))
                 {
@@ -1083,10 +1184,15 @@ namespace EunSung.TeamForge
             for (var index = 0; index < SceneManager.sceneCount && PendingSeeds.Count < MaximumPendingSeedRequests; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
-                if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrWhiteSpace(scene.path) || scene.isDirty ||
+                if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrWhiteSpace(scene.path) ||
                     !TryGetSceneId(scene, out var sceneId) || AuthoritativeSceneIds.Contains(sceneId) ||
                     RejectedSeedSceneIds.Contains(sceneId) || SeedRequestExists(sceneId))
                 {
+                    continue;
+                }
+                if (scene.isDirty)
+                {
+                    NoteUnsavedScene(scene, sceneId);
                     continue;
                 }
                 if (SeedWaitsForPreview(scene.name)) return;
@@ -1114,12 +1220,14 @@ namespace EunSung.TeamForge
                 };
                 if (!TeamForgeConnectionService.SendHierarchy(message, "Hierarchy baseline seed"))
                 {
+                    if (TeamForgeConnectionService.IsHierarchyTooLarge && RejectedSeedSceneIds.Add(sceneId))
+                        NoteSceneNotShared(sceneId, states.Count, "hierarchy_object_limit");
                     return;
                 }
                 PendingSeeds[requestId] = new SeedRequest(
                     sceneId, message.baseRevision, states, objects, EditorApplication.timeSinceStartup);
                 if (newSceneText != null) TeamForgeNewAssets.KeepScene(sceneId, newSceneText);
-                SetStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
+                SetOrdinaryStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
             }
         }
 
@@ -1157,6 +1265,7 @@ namespace EunSung.TeamForge
             LocalObjectByKey.Clear();
             UnsafePrefabKeys.Clear();
             PrefabLinks.Retired.Clear();
+            PrefabLinks.Outgoing.Clear();
             foreach (var state in states)
             {
                 if (TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target))
@@ -1296,6 +1405,7 @@ namespace EunSung.TeamForge
             _conflictCount += 1;
             SetStatus($"Hierarchy snapshot rejected: {error}");
             TeamForgeDiagnostics.Warning($"Hierarchy snapshot rejected: {error}");
+            if (!_receivedSnapshot) SetStopped(true);
         }
 
         private static bool ValidText(string value, int maximumLength)
@@ -1338,6 +1448,12 @@ namespace EunSung.TeamForge
                 return value ?? string.Empty;
             }
             return value.Substring(0, 8) + "…" + value.Substring(value.Length - 8);
+        }
+
+        private static void SetOrdinaryStatus(string status)
+        {
+            _ordinaryStatus = status;
+            SetStatus(status);
         }
 
         private static void SetStatus(string status)

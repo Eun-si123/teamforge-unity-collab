@@ -95,6 +95,14 @@ public partial class MainWindow
     private async void OpenUnity_Click(object sender, RoutedEventArgs e) => await TryOpenUnityAsync();
     private async void OpenExistingProjectRecovery_Click(object sender, RoutedEventArgs e) => await TryOpenExistingProjectAsync();
 
+    // Unity itself would refuse, after the access code and the received project were given away.
+    private bool IsAlreadyOpen(string activePath)
+    {
+        if (!UnityLaunchPolicy.IsOpenInUnity(activePath)) return false;
+        ShowFailure("Close the Unity that has this project open first.", "project_already_open", "Temp/UnityLockfile is in use.");
+        return true;
+    }
+
     private async Task TryOpenExistingProjectAsync()
     {
         if (_closing || _receiving || _unityOperation is not null) return;
@@ -113,6 +121,7 @@ public partial class MainWindow
             StatusText.Text = "Checking the existing local project before opening Unity…";
             var existing = await _unityLaunchOperations.ValidateExisting(source, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
+            if (IsAlreadyOpen(existing.ActivePath)) return;
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(existing.UnityVersion, operation, existingProject: true);
             if (!IsCurrentUnityOperation(operation) || editor is null) return;
             StatusText.Text = "Preparing the existing project without joining the session…";
@@ -155,6 +164,7 @@ public partial class MainWindow
             sourceProject = await _unityLaunchOperations.ValidateActive(
                 source.ProjectsRoot, _userPaths.StateDirectory, result.Value, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
+            if (IsAlreadyOpen(sourceProject.ActivePath)) return;
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(sourceProject.UnityVersion, operation, existingProject: false);
             if (!IsCurrentUnityOperation(operation) || editor is null) return;
             StatusText.Text = "Preparing the received project for Unity…";

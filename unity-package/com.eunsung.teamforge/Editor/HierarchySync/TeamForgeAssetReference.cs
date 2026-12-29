@@ -96,6 +96,19 @@ namespace EunSung.TeamForge
 #endif
         }
 
+        // One of these that is gone by now. Undo can bring it back, so the value still says which it was.
+        internal static bool IsTo(SerializedProperty property, ICollection<Component> gone)
+        {
+            if (gone.Count == 0 || !IsMissing(property)) return false;
+            foreach (var component in gone)
+#if UNITY_6000_4_OR_NEWER
+                if (property.objectReferenceEntityIdValue == component.GetEntityId()) return true;
+#else
+                if (property.objectReferenceInstanceIDValue == component.GetInstanceID()) return true;
+#endif
+            return false;
+        }
+
         private static bool TrySplit(string reference, out string guid)
         {
             guid = null;

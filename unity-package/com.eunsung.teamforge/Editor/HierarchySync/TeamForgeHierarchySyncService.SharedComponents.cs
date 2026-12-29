@@ -52,7 +52,13 @@ namespace EunSung.TeamForge
         // Nothing else of the row can have changed.
         private static void HandleComponentEditsApplied(HierarchyAppliedMessage message)
         {
-            var isOurs = ComponentEdits.InFlight.Remove(message.requestId ?? string.Empty);
+            var isOurs = ComponentEdits.InFlight.Remove(message.requestId ?? string.Empty, out var sent);
+            // Of several alike, those behind a removed one have another number now, and what refers to them says that number.
+            if (isOurs && sent.Target != null && TeamForgeComponentStructure.HasMoved(sent.Before))
+            {
+                ComponentEdits.MovedOn.Add(sent.Target);
+                ComponentEdits.Gone.UnionWith(Array.FindAll(sent.Before, component => component == null));
+            }
             if (message.changedObjects.Length != 1 ||
                 !TeamForgeHierarchyState.TryFromRecord(message.changedObjects[0], out var row, out var error))
             {
@@ -114,7 +120,8 @@ namespace EunSung.TeamForge
                 foreach (var edit in sent.Edits)
                     ComponentEdits.Tracker.Refuse(edit, Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(),
                         shared => shared.type == edit.Values.type && shared.index == edit.Values.index));
-            NoticeComponentEdit("refused:" + reason + sent.Key, true, $"Your change to '{state.Name}' stays in this Scene and is not shared: {detail}");
+            NoticeComponentEdit("refused:" + reason + sent.Key, $"Your change to '{state.Name}' stays in this Scene and is not shared: {detail}",
+                $"'{state.Name}'에서 바꾼 것은 내 Scene에만 있고 공유되지 않습니다. Session이 받지 않았습니다({reason}).", DifferenceOf(sent.Key, sent.Edits.Count == 0 ? string.Empty : sent.Edits[0].Values.type, sent.Edits.Count == 0 ? 0 : sent.Edits[0].Values.index));
         }
 
         private static void ApplySharedComponentEdits(string key)
@@ -126,13 +133,22 @@ namespace EunSung.TeamForge
                 return;
             }
             // A closed Scene reads its rows again when it is opened.
-            if (!Authoritative.TryPeekByKey(key, out var state) || state.ComponentEdits == null ||
-                !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out var target) || target == null) return;
+            if (!Authoritative.TryPeekByKey(key, out var state) || state.ComponentEdits == null) return;
+            if (!PrefabLinks.Outgoing.TryGetValue(key, out var target)) TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target);
+            if (target == null) return;
             var failed = BuildSharedComponents(key, state, target, out var unsent);
             foreach (var shared in state.ComponentEdits)
             {
-                // This Editor added or removed one meanwhile, which is sent next.
-                if (unsent.Contains(shared.type)) continue;
+                // This Editor added or removed one meanwhile, which is sent next with the values of all
+                // of its type. What a teammate changed in one that is still here has to be among them.
+                if (unsent.Contains(shared.type))
+                {
+                    if (!TeamForgeComponentEdits.IsRemoval(shared) &&
+                        ComponentEdits.Structure.Recorded(key, target, shared.type, shared.index, shared.count) is { } still &&
+                        TeamForgeComponentProperties.IsShareable(still) && (!ComponentEdits.Tracker.IsChanged(still) || ComponentEdits.Tracker.IsKnown(still)))
+                        WriteSharedComponentEdits(still, state.Materials != null && still is Renderer ? WithoutMaterials(shared) : shared);
+                    continue;
+                }
                 Dictionary<string, string> missing = null;
                 if (failed.TryGetValue(shared.type, out var reason))
                     missing = new Dictionary<string, string> { [string.Empty] = reason };
@@ -146,14 +162,19 @@ namespace EunSung.TeamForge
                         ComponentEdits.Waiting.Add(key);
                     else missing = WriteSharedComponentEdits(component, state.Materials != null && component is Renderer ? WithoutMaterials(shared) : shared);
                 }
-                if (missing == null) continue;
+                if (missing == null)
+                {
+                    if (TeamForgeDifferences.Items.Count != 0) TeamForgeDifferences.Remove("theirs " + DifferenceOf(key, shared.type, shared.index));
+                    continue;
+                }
                 ComponentEdits.Waiting.Add(key);
                 foreach (var pair in missing)
                 {
                     var name = shared.type.Substring(0, shared.type.IndexOf(','));
-                    NoticeComponentEdit("waiting:" + shared.type + pair.Key + pair.Value, true,
+                    NoticeComponentEdit("waiting:" + shared.type + pair.Key + pair.Value,
                         $"A teammate changed {name} on '{state.Name}', but {(pair.Key.Length == 0 ? "it" : "'" + pair.Key + "'")} {pair.Value}. " +
-                        "It stays as it is here until that is resolved.");
+                        "It stays as it is here until that is resolved.",
+                        $"팀원이 '{state.Name}'의 {name.Substring(name.LastIndexOf('.') + 1)}에서 바꾼 값을 아직 넣지 못했습니다. 넣을 수 있게 되면 저절로 들어갑니다.", "theirs " + DifferenceOf(key, shared.type, shared.index));
                     break;
                 }
             }
@@ -181,7 +202,11 @@ namespace EunSung.TeamForge
             var hadLayout = target.transform is RectTransform;
             return ApplyRemotely(() =>
             {
+                var had = target.GetComponents<Component>();
                 var failed = TeamForgeComponentStructure.Build(target, counts);
+                // What waits for one of these can be written now. Not when none came: those that wait
+                // for a script would have each other tried again without end.
+                if (Array.Exists(target.GetComponents<Component>(), component => component != null && Array.IndexOf(had, component) < 0)) RetryWaitingComponentEdits();
                 // Its shared place in the UI had nothing to go into before.
                 if (!hadLayout && target.transform is RectTransform && state.Transform?.HasRectLayout == true)
                     TeamForgeTransformState.ApplyRemote(target, state.Transform);

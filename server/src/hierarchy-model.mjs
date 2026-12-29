@@ -524,8 +524,24 @@ function wireRecord(record) {
 }
 
 export function differOnlyInPlace(left, right) {
+  if (areSameApartFrom(left, right, PLACE_FIELDS)) return true;
   const inOnePlace = record => JSON.stringify({ ...wireRecord(record), siblingIndex: 0, hierarchyRevision: 0 });
   return inOnePlace(left) === inOnePlace(right);
+}
+
+const PLACE_FIELDS = new Set(["siblingIndex", "hierarchyRevision"]);
+
+// Thousands of siblings are compared for one deletion in front of them.
+function areSameApartFrom(left, right, exempt) {
+  const names = Object.keys(left);
+  if (names.length !== Object.keys(right).length) return false;
+  for (const name of names) {
+    const [one, other] = [left[name], right[name]];
+    if (one === other || exempt?.has(name)) continue;
+    if (typeof one !== "object" || typeof other !== "object" || one === null || other === null ||
+        Array.isArray(one) !== Array.isArray(other) || !areSameApartFrom(one, other)) return false;
+  }
+  return true;
 }
 
 function projectHierarchySnapshot(session, requestId, timestamp, ordered,
@@ -631,6 +647,10 @@ function projectedArrayByteDelta(before, after, keys, project) {
   for (const key of keys) {
     const previous = before.get(key);
     const next = after.get(key);
+    if (project === wireRecord && previous && next && areSameApartFrom(previous, next, PLACE_FIELDS)) {
+      for (const name of PLACE_FIELDS) delta += String(next[name]).length - String(previous[name]).length;
+      continue;
+    }
     if (previous) delta -= jsonByteLength(project(previous));
     if (next) delta += jsonByteLength(project(next));
   }
@@ -1104,6 +1124,9 @@ const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delet
 
 const changesLength = edits => Array.isArray(edits) &&
   edits.some(edit => !edit.whole && edit.values.some(value => value.path.endsWith(".Array.size")));
+// Adding or removing a Component says anew what all of its type have.
+const replacesValues = (edits, current) => Array.isArray(edits) &&
+  edits.some(edit => edit.whole && current?.some(known => known.type === edit.type));
 
 // The Session revision also advances for every confirmed Transform, so while
 // someone drags an object an Editor is always a few revisions behind. An edit
@@ -1113,27 +1136,46 @@ const changesLength = edits => Array.isArray(edits) &&
 // Transform. Otherwise a long paste kept a teammate from creating or moving
 // anything until it ended. A shared primitive's Collider is checked where that
 // transaction is prepared.
-function hasSeenWhatItEdits(session, message, key) {
+function hasSeenWhatItEdits(session, message, key, ownRevisions) {
   const seen = message.baseRevision;
   if (seen === session.revision) return true;
   const target = session.hierarchyObjects.get(key);
   // Each value it carries stands for itself, and the last writer has it. The elements of a
   // list that someone made longer or shorter stand for that list as it was.
   if (componentValueOfKind(message.kind)?.combine)
-    return seen < session.revision && !(target?.hierarchyRevision > seen && changesLength(message.componentEdits));
-  if (seen > session.revision || (target && target.hierarchyRevision > seen)) return false;
+    return seen < session.revision && !(target?.hierarchyRevision > seen &&
+      (changesLength(message.componentEdits) || replacesValues(message.componentEdits, target.componentEdits)));
+  if (seen > session.revision) return false;
+  // Moving or deleting one of several gives those behind it another place. What a teammate did to that
+  // list before was news to the first of them already, and its name is not what a move or a deletion depends on.
+  if (target?.hierarchyRevision > seen &&
+      !((message.kind === "reparent_object" || message.kind === "delete_object") && ownRevisions?.has(target.hierarchyRevision))) return false;
   if (!HIERARCHY_STRUCTURE_KINDS.has(message.kind)) return true;
-  if (!hasSeenChildrenItEdits(session, message, seen, target)) return false;
+  // An instance whose Prefab changed is deleted and made again, as its Editor has it. A value that a
+  // teammate changed in it just before has to be there first.
+  if (message.kind === "delete_object" && target) {
+    const objects = session.hierarchyObjects;
+    const sceneId = message.sceneId.trim();
+    for (const id of descendantsIncluding(objects, sceneId, message.objectId.trim())) {
+      const revision = objects.get(objectKey(sceneId, id))?.hierarchyRevision;
+      if (revision > seen && !ownRevisions?.has(revision)) return false;
+    }
+  }
+  if (!hasSeenChildrenItEdits(session, message, seen, target, ownRevisions)) return false;
   return message.kind !== "reparent_object" || (session.transforms?.get(key)?.serverRevision ?? 0) <= seen;
 }
 
-function hasSeenChildrenItEdits(session, message, seen, target) {
+// What the sender itself changed just before, in the same frame, is no news to it.
+function hasSeenChildrenItEdits(session, message, seen, target, own) {
   // Unknown after a restore or for a Session built elsewhere: assume just now.
   if ((session.hierarchyStructureRevision ?? session.revision) <= seen) return true;
   const objects = session.hierarchyObjects;
   const sceneId = message.sceneId.trim();
-  const unchanged = parentId => (session.hierarchyChildrenRevisions?.get(objectKey(sceneId, parentId)) ??
-    session.hierarchyChildrenKnownSince ?? session.revision) <= seen;
+  const unchanged = parentId => {
+    const changed = session.hierarchyChildrenRevisions?.get(objectKey(sceneId, parentId)) ??
+      session.hierarchyChildrenKnownSince ?? session.revision;
+    return changed <= seen || own?.has(changed) === true;
+  };
   if (message.kind === "create_object" || message.kind === "reparent_object") {
     // A parent deleted since, or moved under this object, is news to the
     // sender: it applies that first and then looks at its own edit again.
@@ -1168,6 +1210,7 @@ export function prepareHierarchyOperation(
   config,
   targetLockedByOther,
   timestamp = Date.now(),
+  ownRevisions = undefined,
 ) {
   const sceneId = message.sceneId.trim();
   const objectId = message.objectId.trim();
@@ -1207,7 +1250,7 @@ export function prepareHierarchyOperation(
   let transformState = null;
   let reparentedFromDepth = 0;
 
-  if (!hasSeenWhatItEdits(session, message, key)) {
+  if (!hasSeenWhatItEdits(session, message, key, ownRevisions)) {
     return {
       conflict: "stale_revision",
       reason: `baseRevision ${message.baseRevision} does not match server revision ${session.revision}.`,
@@ -1489,12 +1532,15 @@ export function prepareHierarchyOperation(
   if (graphError) {
     return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: committedObject };
   }
+  // First those that are in no Scene file. Without the record of a saved one, whoever joins later has an object too many.
   const evictedTombstoneKeys = [];
-  while (nextTombstones.size > tombstoneLimit) {
-    const evictedKey = nextTombstones.keys().next().value;
-    nextTombstones.delete(evictedKey);
-    evictedTombstoneKeys.push(evictedKey);
-  }
+  for (const isAny of [false, true])
+    for (const [tombstoneKey, record] of nextTombstones) {
+      if (nextTombstones.size <= tombstoneLimit) break;
+      if (!isAny && !isLogicalHierarchyObjectId(record.objectId)) continue;
+      nextTombstones.delete(tombstoneKey);
+      evictedTombstoneKeys.push(tombstoneKey);
+    }
 
   // Re-serializing every object made each edit in a large Scene cost
   // milliseconds (#1143). Only the entries this edit touched can differ, and

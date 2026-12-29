@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs, { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -28,21 +28,26 @@ import { ChunkStore } from "../src/content-store.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { CoordinatorClient } from "../src/coordinator-client.mjs";
 import { endpointWithAdvertisedHost, ProjectPeerEngine } from "../src/project-peer.mjs";
-import { validateBootstrapInvite } from "../src/bootstrap-invite.mjs";
+import { parseSessionJoinCode, validateBootstrapInvite } from "../src/bootstrap-invite.mjs";
 import { validateInvite } from "../src/invite.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+// A Host that is stopped and started again needs its port a second time. Test files that run
+// meanwhile get theirs from the system, which gives none of these.
 async function unusedPort() {
-  const server = net.createServer();
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const port = server.address().port;
-  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  return port;
+  for (;;) {
+    const port = randomInt(20_000, 32_000);
+    const server = net.createServer();
+    const isFree = await new Promise((resolve) => {
+      server.once("error", () => resolve(false));
+      server.listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (!isFree) continue;
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    return port;
+  }
 }
 
 const FIXTURE_SCENE_GUID = "0123456789abcdef0123456789abcdef";
@@ -1410,6 +1415,30 @@ test("Host planning reports a path collision privately and invalidates the earli
     await runner.stop();
     await cleanup(root);
   }
+});
+
+test("Host refuses a TeamForge that would not go along to Guests, and names what they do not get", { timeout: 60_000 }, async t => {
+  const root = await temporaryRoot("teamforge-travels-host-");
+  t.after(() => cleanup(root));
+  const f = await hostFixture(root);
+  const runner = new TeamForgeHostOrchestrator({ workspaceRoot });
+  try {
+    const plan = () => runner.planHost({ launchSettingsPath: f.launchPath });
+    const packages = path.join(f.projectRoot, "Packages", "manifest.json");
+    const before = await readFile(packages, "utf8");
+    await writeFile(packages, `${JSON.stringify({ dependencies: { ...JSON.parse(before).dependencies,
+      "com.eunsung.teamforge": "https://example.invalid/teamforge.git" } })}\n`);
+    assert.equal((await plan()).failure.rawCode, "teamforge_package_not_transferable");
+    await writeFile(packages, before);
+    const plain = await plan();
+    assert.equal(plain.state, "awaiting_publish_confirmation", JSON.stringify(plain.failure));
+    assert.equal(Object.hasOwn(plain.review, "omitted"), false);
+    await mkdir(path.join(f.projectRoot, "Assets", "Secrets"));
+    await writeFile(path.join(f.projectRoot, "Assets", "Secrets.meta"), "guid\n");
+    const less = await plan();
+    assert.equal(less.review.omitted, 1);
+    assert.deepEqual(less.review.omittedPreview, ["Assets/Secrets"]);
+  } finally { await runner.stop(); }
 });
 
 test("Host warns before approval only when this saved revision needs compact-capable Guests", { timeout: 60_000 }, async t => {
@@ -2973,7 +3002,7 @@ test("owned generation refuses a healthy legacy listener without changing its st
     assert.equal((await owner.health()).state,"host_ready");
   });
 
-test("an Editor Host refuses the Session it replaced, and continues the last one when nothing changed",
+test("an Editor Host refuses the Session it replaced, and continues the last one, also when files were saved since",
   { timeout: 45_000 }, async t => {
     const root = await temporaryRoot("teamforge-host-session-");
     const previous = process.env.TEAMFORGE_DURABLE_SESSION_DB;
@@ -3024,9 +3053,23 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
     await host.stop();
 
     await writeFile(path.join(fixture.projectRoot,"Assets","Host.txt"),"changed");
-    const refused=await start({continueSessionId:fixture.sessionId});
-    assert.equal(refused.state,"needs_action");
-    assert.equal(refused.failure.rawCode,"invalid_cli_option");
+    // Guests get the Scene as it was published, whichever one the Host has open now.
+    const savedScene="saved again\n";
+    await writeFile(path.join(fixture.projectRoot,"Assets","Scene.unity"),savedScene);
+    const goesOn=await start({continueSessionId:fixture.sessionId,requireRealtimeBootstrap:true,
+      realtimeJoinCode:sessionJoinCode(fixture,
+        {scenePath:"Assets/Made since.unity",sceneGuid:"c".repeat(32),sceneSha256:createHash("sha256").update(savedScene).digest("hex")})});
+    assert.equal(goesOn.state,"host_ready",JSON.stringify(goesOn.failure));
+    assert.deepEqual(goesOn.baseline,continued.baseline);
+    assert.deepEqual(parseSessionJoinCode(JSON.parse(goesOn.bootstrapInvite).sessionJoinCode).sceneBaseline,
+      {scenePath:"Assets/Scene.unity",sceneGuid:FIXTURE_SCENE_GUID,sha256:createHash("sha256").update("saved scene\n").digest("hex")});
+    const again=await join(fixture.sessionId,"teammate");
+    assert.equal((await again.snapshot("hierarchy_snapshot")).serverRevision,edit.serverRevision);
+    assert.equal((await host.health()).state,"host_ready");
+    await host.stop();
+    const published=await start();
+    assert.equal(published.state,"host_ready",JSON.stringify(published.failure));
+    assert.equal(published.baseline.revision,continued.baseline.revision+1);
   });
 
 test("owned generation handoff accepts alternate sessions for its project but not a mistaken project",

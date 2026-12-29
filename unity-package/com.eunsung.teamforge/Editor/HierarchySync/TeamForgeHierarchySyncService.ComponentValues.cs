@@ -144,30 +144,31 @@ namespace EunSung.TeamForge
 
         // Sends the first local change to shared Component values.
         private static bool TrySendComponentValueEdit(List<TeamForgeHierarchyState> current,
-            Dictionary<string, GameObject> currentObjects, InspectorStateLookup tryGetInspectorState)
+            Dictionary<string, GameObject> currentObjects, InspectorStateLookup tryGetInspectorState, Func<HierarchyOperationMessage, bool> sendWithMore)
         {
             // Like the other Components, these wait until an animation preview ends.
             if (TeamForgeAnimationPreview.IsOn) return false;
+            string kind = null;
             foreach (var currentState in current)
             {
                 foreach (var type in ComponentValueTypes.All)
                 {
                     var values = type.EditAvailable() ? type.OnRow(currentState) : null;
-                    if (values == null || (type == MaterialsType && MaterialDragActive) ||
+                    if (values == null || (kind != null && kind != type.Kind) || (type == MaterialsType && MaterialDragActive) ||
                         !tryGetInspectorState(currentState, out var previousState) ||
                         !currentObjects.TryGetValue(Key(currentState.SceneId, currentState.ObjectId), out var target)) continue;
                     var expected = ExpectedValues(type, previousState, target);
                     if (expected == null || values.SameAs(expected)) continue;
                     if (!ValidateEditableTarget(currentObjects, currentState, false, out var editError))
                     {
-                        RevertRefusedEdit(type.Kind, editError, currentState.SceneId, currentState.ObjectId);
+                        if (kind == null) RevertRefusedEdit(type.Kind, editError, currentState.SceneId, currentState.ObjectId);
                         return true;
                     }
-                    SendOperation(CreateOperation(type.Kind, currentState, previousState));
-                    return true;
+                    if (!sendWithMore(CreateOperation(type.Kind, currentState, previousState))) return true;
+                    kind = type.Kind;
                 }
             }
-            return false;
+            return kind != null;
         }
 
         // Builds a teammate's new Light or Camera; false when the row has neither.

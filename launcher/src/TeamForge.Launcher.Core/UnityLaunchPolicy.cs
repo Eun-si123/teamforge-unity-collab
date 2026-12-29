@@ -445,6 +445,18 @@ public static partial class UnityLaunchPolicy
         return info;
     }
 
+    // A running Unity keeps this file open. One that crashed leaves it behind, free.
+    public static bool IsOpenInUnity(string projectPath)
+    {
+        try
+        {
+            using var file = new FileStream(Path.Combine(projectPath, "Temp", "UnityLockfile"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return true; }
+    }
+
     public static ProcessStartInfo CreateUnityOpenStartInfo(
         VerifiedUnityEditor verifiedEditor,
         VerifiedActiveProject project,

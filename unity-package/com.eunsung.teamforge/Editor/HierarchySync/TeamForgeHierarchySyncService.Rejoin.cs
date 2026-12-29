@@ -26,14 +26,20 @@ namespace EunSung.TeamForge
             internal static readonly HashSet<string> SceneIds = new HashSet<string>(StringComparer.Ordinal);
             // Those of them that were read with their file, perhaps days later.
             internal static readonly HashSet<string> FromFile = new HashSet<string>(StringComparer.Ordinal);
+            // Opened from a file that nothing is known of: everything that the Session has is newer.
+            internal static readonly HashSet<string> Unrecorded = new HashSet<string>(StringComparer.Ordinal);
+            // Of these, the rows are what the file has: all of it was shared before.
+            internal static readonly HashSet<string> AsInFile = new HashSet<string>(StringComparer.Ordinal);
             // The Session of the current or last connection.
             internal static string Session = string.Empty;
             internal static RejoinPlan Plan;
             // What this Editor was deleting when the connection ended.
-            internal static (string SceneId, string ObjectId)? OwnDeletion;
+            internal static readonly HashSet<string> OwnDeletions = new HashSet<string>(StringComparer.Ordinal);
             // And what it was creating, with every part of an instance. The Session can have
             // it, and what of that is not here any more was deleted here.
             internal static readonly HashSet<string> OwnCreation = new HashSet<string>(StringComparer.Ordinal);
+            // And what it was changing, by object. Where the Session has just that, it is no teammate's.
+            internal static readonly Dictionary<string, HierarchyOperationMessage> OwnEdits = new Dictionary<string, HierarchyOperationMessage>(StringComparer.Ordinal);
             // Its undo came before the answer: these are new objects now.
             internal static readonly HashSet<GameObject> BroughtBack = new HashSet<GameObject>();
             // Taken out of what a teammate deleted, not moved by this user.
@@ -44,10 +50,13 @@ namespace EunSung.TeamForge
                 Rows.Clear();
                 SceneIds.Clear();
                 FromFile.Clear();
+                Unrecorded.Clear();
+                AsInFile.Clear();
                 MovedOut.Clear();
                 Plan = null;
-                OwnDeletion = null;
+                OwnDeletions.Clear();
                 OwnCreation.Clear();
+                OwnEdits.Clear();
             }
         }
 
@@ -76,11 +85,6 @@ namespace EunSung.TeamForge
         private static bool RejoinsScene(string sceneId) => !_receivedSnapshot &&
             (LastShared.SceneIds.Contains(sceneId) || LastShared.Plan?.SceneIds.Contains(sceneId) == true);
 
-        private static string SessionOfSettings()
-        {
-            var settings = TeamForgeConnectionService.Settings;
-            return settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
-        }
 
         private const double SecondsBetweenMissedChanges = 10d;
         private static bool _missesChange;
@@ -89,6 +93,8 @@ namespace EunSung.TeamForge
         // What a teammate did cannot be done here beside an edit that is still
         // on its way, such as one object put into the other by each. Once that
         // is answered, joining again merges both.
+        private static string SessionOfSettings() => TeamForgeConnectionService.SessionIdentity;
+
         private static void RejoinForMissedChange()
         {
             if (!_missesChange || _pendingOperation != null || PendingSeeds.Count != 0 || _recoveryBlocked || IsPlayScene ||
@@ -98,20 +104,84 @@ namespace EunSung.TeamForge
             TeamForgeConnectionService.Reconnect("A teammate's change could not be made here at once. The shared Scene is brought up to date.");
         }
 
+        private const int MaximumRejoinsAfterPause = 3;
+        private const double RejoinAfterPauseSeconds = 2d;
+        private const double ForgetPauseSeconds = 600d;
+        private static readonly Queue<double> RejoinsAfterPause = new Queue<double>();
+        private static double _rejoinAfterPauseAt;
+        // What is in the Scene is then no edit of it.
+        private static bool _isPauseFinal;
+
+        // Something did not fit together, so nothing more is shared of the Hierarchy.
+        // What was shared until then is known, and joining again merges with that,
+        // as after a drop. When it only comes up again, the user has to know.
+        private static void NotePause(bool canRejoin)
+        {
+            _isPauseFinal |= !canRejoin;
+            if (_recoveryBlocked && canRejoin) return;
+            var now = EditorApplication.timeSinceStartup;
+            while (RejoinsAfterPause.Count != 0 && now - RejoinsAfterPause.Peek() > ForgetPauseSeconds) RejoinsAfterPause.Dequeue();
+            var isOver = _isPauseFinal || RejoinsAfterPause.Count >= MaximumRejoinsAfterPause;
+            _rejoinAfterPauseAt = isOver ? 0 : now + RejoinAfterPauseSeconds;
+            SetStopped(isOver);
+        }
+
+        private static void RejoinAfterPause()
+        {
+            if (!_recoveryBlocked || _rejoinAfterPauseAt == 0 || IsPlayScene || EditorApplication.timeSinceStartup < _rejoinAfterPauseAt) return;
+            _rejoinAfterPauseAt = 0;
+            RejoinsAfterPause.Enqueue(EditorApplication.timeSinceStartup);
+            TeamForgeConnectionService.Reconnect("Something did not fit together. The shared Scene is brought up to date.");
+        }
+
+        // The user asks for it after the last one. Leaving would forget the access code of an invitation.
+        internal static void RejoinNow()
+        {
+            if (!IsStopped) return;
+            RejoinsAfterPause.Clear();
+            TeamForgeConnectionService.Reconnect("Joining again as asked.");
+        }
+
+        internal static int PausedLately => RejoinsAfterPause.Count;
+
+        // No more of the Hierarchy is shared, until the user does something about it.
+        internal static bool IsStopped { get; private set; }
+        internal static event Action StoppedChanged;
+
+        private static void SetStopped(bool isStopped)
+        {
+            if (IsStopped == isStopped) return;
+            IsStopped = isStopped;
+            if (isStopped) TeamForgeTeammateNews.Tell(WhyStopped(TeamForgeEditorLanguage.UseKorean()), true);
+            StoppedChanged?.Invoke();
+        }
+
+        internal static string WhyStopped(bool isKorean) => isKorean
+            ? "오브젝트 공유가 멈췄습니다. 지금 Scene에서 바꾸는 것은 팀원에게 가지 않습니다. TeamForge 창에서 '다시 연결'을 누르세요. " +
+              "그래도 멈추면 저장하지 않은 작업을 따로 남겨 둔 뒤 Scene을 다시 열고 한 번 더 누르세요. 자세한 이유는 Console에 있습니다."
+            : "Sharing of objects has stopped. What you change in the Scene now does not go to teammates. Press 'Connect again' in the TeamForge window. " +
+              "If it stops again, keep a copy of what you have not saved, open the Scene again and press it once more. The Console says more.";
+
         private static void CarryLastShared(bool connected)
         {
             _missesChange = false;
+            _rejoinAfterPauseAt = 0;
+            SetStopped(false);
             if (connected)
             {
+                _isPauseFinal = false;
                 RestoreKeptScenes();
                 var session = SessionOfSettings();
-                if (session != LastShared.Session)
+                if (!TeamForgeConnectionService.IsSameSession(session, LastShared.Session))
                 {
                     LastShared.Clear();
                     LastShared.BroughtBack.Clear();
+                    RejoinsAfterPause.Clear();
                     PrefabLinks.Clear();
                     Held.Clear();
+                    TeamForgeSavedIdentityOwners.ForgetReused();
                 }
+                else FollowObjectsDraggedOffline();
                 LastShared.Session = session;
                 TakeSavedScenes();
                 return;
@@ -129,21 +199,24 @@ namespace EunSung.TeamForge
 
         private static void NoteLastShared()
         {
-            // Differences that wait for review, or for Edit Mode, are not all
-            // changes someone made here.
-            if (_recoveryBlocked || PlayEdits.Count != 0) return;
+            // Differences that wait for review are not all changes someone made here.
+            if (_recoveryBlocked && _isPauseFinal) return;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (ReopenedSceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out _)) continue;
                 LastShared.SceneIds.Add(sceneId);
-                foreach (var state in Authoritative.SceneSnapshot(sceneId)) LastShared.Rows[Key(sceneId, state.ObjectId)] = state;
+                // What waits for Edit Mode is not in the Scene yet, and this user did not undo it.
+                foreach (var state in Authoritative.SceneSnapshot(sceneId))
+                    LastShared.Rows[Key(sceneId, state.ObjectId)] = PlayEdits.TryGetValue(Key(sceneId, state.ObjectId), out var waits) ? waits.Before : state;
             }
-            if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
-                LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
-            if (_pendingOperation is { Kind: "create_object", AuthorityBeforeLocalMutation: false } creating && LastShared.SceneIds.Contains(creating.SceneId))
+            foreach (var pending in AllPending())
             {
-                LastShared.OwnCreation.Add(Key(creating.SceneId, creating.ObjectId));
-                foreach (var partId in creating.PartIds) LastShared.OwnCreation.Add(Key(creating.SceneId, partId));
+                if (pending.Kind == "delete_object" && !pending.AuthorityBeforeLocalMutation && LastShared.SceneIds.Contains(pending.SceneId))
+                    LastShared.OwnDeletions.Add(Key(pending.SceneId, pending.ObjectId));
+                if (pending.Edit is { } edit && LastShared.SceneIds.Contains(edit.sceneId)) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
+                if (pending.Kind != "create_object" || pending.AuthorityBeforeLocalMutation || !LastShared.SceneIds.Contains(pending.SceneId)) continue;
+                LastShared.OwnCreation.Add(Key(pending.SceneId, pending.ObjectId));
+                foreach (var partId in pending.PartIds) LastShared.OwnCreation.Add(Key(pending.SceneId, partId));
             }
         }
 
@@ -152,26 +225,26 @@ namespace EunSung.TeamForge
         // deletion must not take away what the user brought back.
         private static TeamForgeHierarchyTombstoneRecord[] WithoutUndoneDeletion(TeamForgeHierarchyTombstoneRecord[] tombstones)
         {
-            if (!(LastShared.OwnDeletion is { } own)) return tombstones;
-            var tree = new HashSet<string>(StringComparer.Ordinal) { own.ObjectId };
+            if (LastShared.OwnDeletions.Count == 0) return tombstones;
+            var tree = new HashSet<string>(LastShared.OwnDeletions, StringComparer.Ordinal);
             for (var count = 0; count != tree.Count;)
             {
                 count = tree.Count;
                 foreach (var row in LastShared.Rows.Values)
-                    if (row.SceneId == own.SceneId && tree.Contains(row.ParentObjectId)) tree.Add(row.ObjectId);
+                    if (tree.Contains(Key(row.SceneId, row.ParentObjectId))) tree.Add(Key(row.SceneId, row.ObjectId));
             }
             var undone = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             foreach (var row in tombstones)
-                if (row != null && row.sceneId == own.SceneId && tree.Contains(row.objectId) &&
-                    TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null) undone[row.objectId] = target;
+                if (row != null && tree.Contains(Key(row.sceneId, row.objectId)) &&
+                    TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null) undone[Key(row.sceneId, row.objectId)] = target;
             foreach (var pair in undone)
             {
-                LastShared.Rows.Remove(Key(own.SceneId, pair.Key));
+                LastShared.Rows.Remove(pair.Key);
                 LastShared.BroughtBack.Add(pair.Value);
-                TeamForgeHierarchyIdentityRegistry.Forget(pair.Key);
+                TeamForgeHierarchyIdentityRegistry.Forget(SplitKey(pair.Key).Item2);
             }
             return undone.Count == 0 ? tombstones
-                : Array.FindAll(tombstones, row => row == null || row.sceneId != own.SceneId || !undone.ContainsKey(row.objectId));
+                : Array.FindAll(tombstones, row => row == null || !undone.ContainsKey(Key(row.sceneId, row.objectId)));
         }
 
         // Its file can be older than what was shared.
@@ -180,6 +253,12 @@ namespace EunSung.TeamForge
             KeptScenes.Kept?.scenes.RemoveAll(scene => scene.sceneId == sceneId);
             Held.ForgetScene(sceneId);
             LastShared.FromFile.Remove(sceneId);
+            LastShared.Unrecorded.Remove(sceneId);
+            LastShared.AsInFile.Remove(sceneId);
+            LastShared.OwnDeletions.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
+            LastShared.OwnCreation.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
+            foreach (var key in new List<string>(LastShared.OwnEdits.Keys))
+                if (LastShared.OwnEdits[key].sceneId == sceneId) LastShared.OwnEdits.Remove(key);
             if (!LastShared.SceneIds.Remove(sceneId)) return;
             foreach (var key in new List<string>(LastShared.Rows.Keys))
                 if (LastShared.Rows[key].SceneId == sceneId) LastShared.Rows.Remove(key);
@@ -190,7 +269,11 @@ namespace EunSung.TeamForge
             var plan = LastShared.Plan;
             var shared = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
             foreach (var state in states)
-                if (state.SceneId == sceneId) shared.Add(state.ObjectId, state);
+            {
+                if (state.SceneId != sceneId) continue;
+                shared.Add(state.ObjectId, state);
+                NoteArrived(state);
+            }
 
             var local = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             var idOf = new Dictionary<GameObject, string>();
@@ -223,10 +306,13 @@ namespace EunSung.TeamForge
                     (state.ParentObjectId.Length == 0 || local.ContainsKey(state.ParentObjectId))) before = null;
                 if (local.TryGetValue(state.ObjectId, out var target)) rows.Add(state.ObjectId, RejoinRow(before, state, target, idOf));
                 // A teammate made it meanwhile. A shared primitive is only
-                // deleted from TeamForge's own menu.
-                else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId))) || !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
+                // deleted from TeamForge's own menu. What was dragged out of a Scene
+                // that was opened from its file since was here too.
+                else if ((before == null && !LastShared.OwnCreation.Contains(Key(sceneId, state.ObjectId)) && !IsInOtherScene(state, out _)) ||
+                    !string.IsNullOrEmpty(state.PrimitiveTemplate)) rows.Add(state.ObjectId, state.Clone());
                 else gone.Add(state.ObjectId, state);
             }
+            TakeOutParts(sceneId, rows, gone, local, idOf);
             KeepDeletions(sceneId, rows, gone, local, idOf);
             foreach (var state in shared.Values) KeepParentUnlessCircular(rows, state, idOf);
 
@@ -244,6 +330,60 @@ namespace EunSung.TeamForge
             plan.SceneIds.Add(sceneId);
             error = string.Empty;
             return true;
+        }
+
+        private static bool IsInOtherScene(TeamForgeHierarchyState state, out GameObject target)
+        {
+            if (Held.InOtherScene.TryGetValue(Key(state.SceneId, state.ObjectId), out target) && target != null) return TryFindLoadedScene(state.SceneId, out _);
+            return TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId) && TryFindLoadedScene(state.SceneId, out _) &&
+                TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target) && target != null &&
+                (!TryGetSceneId(target.scene, out var sceneId) || sceneId != state.SceneId);
+        }
+
+        // The Session has these in their Scene again. What was dragged to
+        // another one meanwhile is a new object there.
+        private static void RenewInOtherScenes(List<TeamForgeHierarchyState> rows)
+        {
+            var renewed = new HashSet<GameObject>();
+            foreach (var row in rows)
+            {
+                if (!IsInOtherScene(row, out var target)) continue;
+                Held.InOtherScene.Remove(Key(row.SceneId, row.ObjectId));
+                TeamForgeHierarchyIdentityRegistry.Forget(row.ObjectId);
+                TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(target);
+                renewed.Add(target);
+            }
+            if (renewed.Count != 0) NoteReferencesTo(renewed);
+        }
+
+        // My last change got there and its answer did not. What I did after it is newer.
+        private static void NoteArrived(TeamForgeHierarchyState state)
+        {
+            var key = Key(state.SceneId, state.ObjectId);
+            if (!LastShared.OwnEdits.TryGetValue(key, out var edit) || !LastShared.Rows.TryGetValue(key, out var before)) return;
+            var row = before.Clone();
+            switch (edit.kind)
+            {
+                case "rename_object" when state.Name == edit.name:
+                    row.Name = state.Name;
+                    break;
+                case "set_active_state" when state.ActiveState == edit.activeState:
+                    row.ActiveState = state.ActiveState;
+                    break;
+                case "set_object_settings" when state.TracksObjectSettings:
+                    if (state.Tag == edit.tag) row.Tag = state.Tag;
+                    if (state.Layer == edit.layer) row.Layer = state.Layer;
+                    if (state.StaticFlags == edit.staticFlags) row.StaticFlags = state.StaticFlags;
+                    break;
+                case "reparent_object" when state.ParentObjectId == edit.parentObjectId:
+                    row.ParentObjectId = state.ParentObjectId;
+                    row.SiblingIndex = state.SiblingIndex;
+                    row.Transform = state.Transform;
+                    break;
+                default:
+                    return;
+            }
+            LastShared.Rows[key] = row;
         }
 
         private static Dictionary<string, List<string>> SiblingOrders(IEnumerable<TeamForgeHierarchyState> states)
@@ -272,7 +412,7 @@ namespace EunSung.TeamForge
         {
             var row = state.Clone();
             // Created here, and the answer was lost with the connection.
-            if (before == null && state.HierarchyRevision == state.CreatedRevision && !Held.Missed.ContainsKey(Key(state.SceneId, state.ObjectId))) before = state;
+            if (before == null && state.HierarchyRevision == state.CreatedRevision && !LastShared.Unrecorded.Contains(state.SceneId) && !Held.Missed.ContainsKey(Key(state.SceneId, state.ObjectId))) before = state;
             if (before == null) return row;
 
             var overruled = false;
@@ -354,6 +494,40 @@ namespace EunSung.TeamForge
                     $"It was kept, and is now next to where '{top.Name}' was.");
             }
             foreach (var id in gone.Keys) LastShared.Plan.DeletedKeys.Add(Key(sceneId, id));
+        }
+
+        // Of a Prefab instance that is here, a part is only missing because someone took it out here.
+        // It can have been shared after what was known last, as when its Scene was closed at that moment.
+        private static void TakeOutParts(string sceneId, Dictionary<string, TeamForgeHierarchyState> rows, Dictionary<string, TeamForgeHierarchyState> gone,
+            Dictionary<string, GameObject> local, Dictionary<GameObject, string> idOf)
+        {
+            bool IsTakenOut(GameObject parent, TeamForgeHierarchyState part)
+            {
+                var root = PrefabUtility.GetOutermostPrefabInstanceRoot(parent);
+                // What was taken out of the file before it was saved was shared, so a teammate has put this back.
+                if (root == null || LastShared.AsInFile.Contains(sceneId)) return false;
+                var removed = PrefabUtility.GetRemovedGameObjects(root);
+                var fromHere = removed.FindAll(one => one.parentOfRemovedGameObjectInInstance == parent);
+                var missing = 0;
+                foreach (var shared in new[] { rows, gone })
+                    foreach (var row in shared.Values)
+                        if (row.PrefabPart && row.ParentObjectId == part.ParentObjectId && !local.ContainsKey(row.ObjectId)) missing++;
+                // One can have had another name than in the asset, and the asset can have a part more by now.
+                return (missing <= fromHere.Count || fromHere.Exists(one => one.assetGameObject != null && one.assetGameObject.name == part.Name)) &&
+                    // Not when that was shared, and a teammate has put it back since.
+                    !(idOf.TryGetValue(root, out var id) && LastShared.Rows.TryGetValue(Key(sceneId, id), out var before) && before.PrefabRemoved?.Length >= removed.Count);
+            }
+            for (var count = -1; count != gone.Count;)
+            {
+                count = gone.Count;
+                foreach (var row in new List<TeamForgeHierarchyState>(rows.Values))
+                    if (row.PrefabPart && !local.ContainsKey(row.ObjectId) && (gone.ContainsKey(row.ParentObjectId) ||
+                        (local.TryGetValue(row.ParentObjectId, out var parent) && IsTakenOut(parent, row))))
+                    {
+                        rows.Remove(row.ObjectId);
+                        gone.Add(row.ObjectId, row);
+                    }
+            }
         }
 
         // Two moves can each be fine and together put an object inside itself.

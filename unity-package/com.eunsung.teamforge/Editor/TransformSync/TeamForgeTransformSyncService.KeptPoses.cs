@@ -38,6 +38,8 @@ namespace EunSung.TeamForge
             internal static bool IsIdle => Waiting.Count == 0 && Moved.Count == 0 && !Array.Exists(Sending, target => target.Object != null);
         }
 
+        internal static bool HasMovesToSend => !KeptPoses.IsIdle;
+
         private static bool IsSendingKeptPose => Array.IndexOf(KeptPoses.Sending, _focus) >= 0;
 
         private static void EndKeptPoses()
@@ -326,7 +328,8 @@ namespace EunSung.TeamForge
                 room--;
                 using (FocusOn(sending)) BeginTrackingTarget(target, true);
                 if (KeptPoses.Waiting.Remove(pair.Key)) // Refused, so not taken.
-                    TeamForgeAssetEditService.Notice("move " + pair.Key, $"The move of '{target.name}' was not shared: {sending.Status}");
+                    TeamForgeAssetEditService.Notice("move " + pair.Key, $"The move of '{target.name}' was not shared: {sending.Status}",
+                        $"'{target.name}'을(를) 옮긴 것은 공유되지 않았습니다. 다시 옮기면 공유됩니다.");
             }
         }
 

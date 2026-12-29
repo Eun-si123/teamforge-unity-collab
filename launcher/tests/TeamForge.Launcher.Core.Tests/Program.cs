@@ -243,6 +243,13 @@ static Task TestMissingDocumentsDefaultsAsync()
         var retained = Path.Combine(documents, "TeamForge Projects");
         Directory.CreateDirectory(retained);
         Equal(retained, LauncherPaths.FromKnownFolders(documents, localAppData, profile).DefaultProjectsRoot);
+
+        // As OneDrive's folder looks. Windows only lets some accounts make such a link.
+        var linked = Path.Combine(profile, "OneDrive");
+        try { Directory.CreateSymbolicLink(linked, documents); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return Task.CompletedTask; }
+        Equal(Path.Combine(profile, "TF"), LauncherPaths.FromKnownFolders(linked, localAppData, profile).DefaultProjectsRoot);
+        Directory.Delete(linked);
     }
     finally
     {
@@ -1367,6 +1374,21 @@ static Task TestWp5RecoveryModelAsync()
     True(wrongCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
     True(wrongCode.Actions.Contains(RecoveryActionKind.Retry));
 
+    var noCode = RecoveryUx.Resolve("access_code_missing", new DiagnosticContext());
+    True(noCode.Message.Contains("not part of the invite", StringComparison.Ordinal));
+    True(noCode.Actions.Contains(RecoveryActionKind.EnterAccessCodeAgain));
+    True(RecoveryUx.Resolve("project_already_open", new DiagnosticContext()).Message.Contains("close that Unity", StringComparison.Ordinal));
+
+    var openProject = Directory.CreateTempSubdirectory("tf-open-project-").FullName;
+    try
+    {
+        False(UnityLaunchPolicy.IsOpenInUnity(openProject));
+        var lockFile = Path.Combine(Directory.CreateDirectory(Path.Combine(openProject, "Temp")).FullName, "UnityLockfile");
+        using (File.Create(lockFile)) True(UnityLaunchPolicy.IsOpenInUnity(openProject));
+        False(UnityLaunchPolicy.IsOpenInUnity(openProject));
+    }
+    finally { Directory.Delete(openProject, true); }
+
     foreach (var code in new[] { "coordinator_error", "coordinator_closed", "coordinator_timeout", "host_unreachable" })
     {
         foreach (var (available, path) in new[] {
@@ -1469,8 +1491,25 @@ static Task TestWp5RecoveryModelAsync()
     Equal("TeamForge cannot verify this Projects folder", unverified.Title);
     True(unverified.Message.Contains("separate empty folder", StringComparison.Ordinal));
     True(unverified.Message.Contains("verified backup", StringComparison.Ordinal));
+    True(unverified.Message.Contains("Choose an existing copy and receive", StringComparison.Ordinal));
+    True(unverified.Message.Contains("without changing that copy", StringComparison.Ordinal));
     False(unverified.Message.Contains("fixture raw path", StringComparison.Ordinal));
-    Equal(RecoveryActionKind.CopyDiagnostics, unverified.Actions.Single());
+    True(unverified.Actions.SequenceEqual(new[] { RecoveryActionKind.ChooseProjectsFolder, RecoveryActionKind.CopyDiagnostics }));
+    var nested = RecoveryUx.Resolve("destination_is_project_directory", new DiagnosticContext());
+    True(nested.Actions.SequenceEqual(new[] { RecoveryActionKind.ChooseProjectsFolder, RecoveryActionKind.CopyDiagnostics }));
+
+    foreach (var code in new[] { "destination_invalid", "unsafe_guest_destination", "invalid_guest_destination", "destination_overlaps_runtime" })
+    {
+        var folder = RecoveryUx.Resolve(code, new DiagnosticContext { DetailedErrorMessage = "private fixture path" });
+        True(folder.Actions.SequenceEqual(new[] { RecoveryActionKind.ChooseProjectsFolder, RecoveryActionKind.CopyDiagnostics }));
+        False(folder.Title.Contains("too long", StringComparison.OrdinalIgnoreCase));
+        False(folder.Message.Contains("private fixture path", StringComparison.Ordinal));
+        False(folder.Actions.Contains(RecoveryActionKind.Retry));
+    }
+    var runtimeOverlap = RecoveryUx.Resolve("destination_overlaps_runtime", new DiagnosticContext());
+    True(runtimeOverlap.Message.Contains("Runtime", StringComparison.Ordinal));
+    True(runtimeOverlap.Message.Contains("separate", StringComparison.OrdinalIgnoreCase));
+    True(runtimeOverlap.Message.Contains("neither contains nor is inside", StringComparison.Ordinal));
 
     var identity = RecoveryUx.Resolve("invalid_project_metadata", new DiagnosticContext());
     True(identity.Message.Contains("verified backup", StringComparison.Ordinal));

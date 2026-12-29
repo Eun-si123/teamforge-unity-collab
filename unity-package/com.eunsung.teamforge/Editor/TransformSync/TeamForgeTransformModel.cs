@@ -482,8 +482,6 @@ namespace EunSung.TeamForge
         private readonly Dictionary<string, Dictionary<string, string>> _objectsByScene =
             new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
 
-        public int SceneCount => _objectsByScene.Count;
-
         public bool RegisterCleanSceneIfMissing(Scene scene, out string error)
         {
             if (scene.IsValid() && !string.IsNullOrWhiteSpace(scene.path))
@@ -505,7 +503,7 @@ namespace EunSung.TeamForge
                 error = "Scene must be loaded and saved before its collaboration baseline is captured.";
                 return false;
             }
-            if (scene.isDirty)
+            if (TeamForgeSceneEdits.CanBeIn(scene))
             {
                 error = "Scene has unsaved changes; reload or save and reopen it before joining Transform Sync.";
                 return false;

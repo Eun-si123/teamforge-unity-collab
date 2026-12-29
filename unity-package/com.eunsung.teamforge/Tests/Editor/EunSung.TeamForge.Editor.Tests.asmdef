@@ -19,6 +19,16 @@
       "name": "com.unity.modules.tilemap",
       "expression": "",
       "define": "TEAMFORGE_TILEMAP"
+    },
+    {
+      "name": "com.unity.modules.animation",
+      "expression": "",
+      "define": "TEAMFORGE_ANIMATION"
+    },
+    {
+      "name": "com.unity.modules.terrain",
+      "expression": "",
+      "define": "TEAMFORGE_TERRAIN"
     }
   ],
   "noEngineReferences": false,

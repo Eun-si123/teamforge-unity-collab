@@ -55,6 +55,10 @@ import {
 } from "./component-property-transaction.mjs";
 import { inspectComponentRecoveryPreview } from "./component-property-recovery-preview.mjs";
 
+// Whoever deleted a file hears of it when it is shared again, also where the Session kept it.
+const orBack = (session, { asset, path, data }, outcome) =>
+  outcome === "kept" && path !== "" && data !== "" && session.assetDeletes.has(asset.slice(0, 32)) ? "added" : outcome;
+
 export const AUTHORITY_EFFECTS = Object.freeze({
   SEND: "send",
   BROADCAST: "broadcast",
@@ -498,6 +502,8 @@ function countLocksForConnection(session, connectionId) {
 
 // `bytes` is the size of a result that can be large: one deletion among 2,000
 // siblings renumbers them all, and thousands of those took over 1 GiB (#1143).
+// Of an edit that gave more siblings another place, only its own row is kept for whoever asks again.
+const MAXIMUM_ROWS_OF_RECEIPT = 64;
 const MAX_RECENT_RESULT_BYTES = 64 * 1024 * 1024;
 function registerRecentOperation(session, operationId, fingerprint, applied, maximumOperations, bytes = 0) {
   session.operations.set(operationId, { fingerprint, applied, bytes });
@@ -694,7 +700,7 @@ export class SessionAuthority {
       case "hierarchy_seed":
         return this.#handleHierarchySeed(command.connection, command.message, command.nowUnixMs);
       case "hierarchy_operation":
-        return this.#handleHierarchyOperation(command.connection, command.message, command.nowUnixMs);
+        return this.#handleHierarchyOperation(command.connection, command.message, command.nowUnixMs, command.batch);
       case "asset_edit":
         return this.#handleAssetEdit(command.connection, command.message);
       case "asset_file":
@@ -1045,7 +1051,7 @@ export class SessionAuthority {
     if (message.userId !== connection.userId) return refuse("asset_file_identity_mismatch", "Asset files can only be sent with this connection's identity.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
-    const outcome = commitAssetFile(active.session, message);
+    const outcome = orBack(active.session, message, commitAssetFile(active.session, message));
     if (outcome === "asset_files_limit") return refuse(outcome, "This Session cannot hold more new asset files.");
     if (outcome === "asset_file_outdated") return refuse(outcome, "A teammate changed this file first.");
     const { asset, path, data } = message;
@@ -1067,7 +1073,7 @@ export class SessionAuthority {
     if (isCode(message) && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
-    const outcome = assetMediaOutcome(active.session, message, this.config, true);
+    const outcome = orBack(active.session, message, assetMediaOutcome(active.session, message, this.config, true));
     if (outcome === "wanted") return { effects: [], wanted: true };
     if (outcome === "asset_media_outdated") return refuse(outcome, "A teammate changed this file first.");
     if (outcome === "asset_media_too_large") return refuse(outcome, `A media file can be at most ${this.config.maxAssetMediaFileBytes} bytes.`);
@@ -1206,7 +1212,9 @@ export class SessionAuthority {
     return { effects };
   }
 
-  #handleHierarchyOperation(connection, message, timestamp) {
+  // `batch` has what this connection sent before it without waiting for the answers:
+  // the revisions that this made, and the new objects that were refused.
+  #handleHierarchyOperation(connection, message, timestamp, batch) {
     const missingCapability = this.#requireCapability(connection, "supportsHierarchySync", message.requestId);
     if (missingCapability) return { effects: [missingCapability] };
     const effects = [];
@@ -1254,10 +1262,15 @@ export class SessionAuthority {
     const objectId = message.objectId.trim();
     const objectKey = objectKeyForHierarchy(sceneId, objectId);
     const existing = session.hierarchyObjects.get(objectKey) ?? null;
+    const createdIds = [objectId, ...(message.prefabParts ?? []).map(part => part.objectId)];
     const conflict = (code, reason, authoritative = existing) => {
       effects.push(send(connection.connectionId, hierarchyConflictMessage(session, message, code, reason, authoritative, timestamp)));
+      if (message.kind === "create_object") for (const id of createdIds) batch?.refused.set(id, session.revision);
       return { effects };
     };
+    // Nobody has the object that this one was made in, and its sender does not know that yet.
+    if (message.kind === "create_object" && batch?.refused.has(message.parentObjectId?.trim()))
+      return conflict("stale_revision", "The new parent of this object was not accepted.");
     const lockState = session.locks.get(objectKey);
     const isLockedByOther = key => (session.locks.get(key)?.ownerConnectionId ?? connection.connectionId) !== connection.connectionId;
     const targetLockedByOther = isLockedByOther(objectKey);
@@ -1279,7 +1292,7 @@ export class SessionAuthority {
     const unsupported = unsupportedHierarchyChange(session, connection, message, existing);
     if (unsupported) return (unsupported.isPeer ? conflict : refuse)(unsupported.code, unsupported.detail);
 
-    const prepared = prepareHierarchyOperation(session, message, connection, this.config, targetLockedByOther, timestamp);
+    const prepared = prepareHierarchyOperation(session, message, connection, this.config, targetLockedByOther, timestamp, batch?.revisions);
     if (prepared.conflict) return conflict(prepared.conflict, prepared.reason, prepared.authoritativeObject ?? null);
     if (message.kind === "delete_object" && prepared.deletedObjectIds.some(id => isLockedByOther(objectKeyForHierarchy(sceneId, id))))
       return conflict("subtree_locked_by_other_user", "Delete was blocked because an object in the subtree is locked by another connection.");
@@ -1315,7 +1328,10 @@ export class SessionAuthority {
     };
     // Moving an object past thousands of siblings renumbers them all. A result
     // that no Editor can receive in one message would close every connection.
-    const appliedBytes = Buffer.byteLength(JSON.stringify(applied)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+    // Most are only told by how much, and then it is small (#1143).
+    const bytesOfMessage = sent => Buffer.byteLength(JSON.stringify(sent)) + SNAPSHOT_REQUEST_ID_HEADROOM_BYTES;
+    const told = broadcastApplied(session, applied);
+    const appliedBytes = Math.max(0, ...told.map(effect => bytesOfMessage(effect.message)));
     if (appliedBytes > this.config.maxMessageBytes)
       return conflict("hierarchy_snapshot_size_limit",
         `This edit changes ${prepared.changedObjects.length} objects at once and would need a ${appliedBytes}-byte message, ` +
@@ -1330,7 +1346,7 @@ export class SessionAuthority {
     const isInstanceChange = changesPrefabInstance(session, connection, message, existing);
     const published = [];
     const publish = () => {
-      published.push(...broadcastApplied(session, applied));
+      published.push(...(primitivePlan ? broadcastApplied(session, applied) : told));
       session.hierarchyObjects = prepared.nextObjects;
       if (message.prefabChildScaleIds !== undefined || message.prefabChildActiveIds !== undefined) session.prefabChildScaleUsed = true;
       if (message.prefabChildActiveIds !== undefined) session.prefabChildActiveUsed = true;
@@ -1338,6 +1354,8 @@ export class SessionAuthority {
       session.hierarchyTombstones = prepared.nextTombstones;
       session.revision = prepared.serverRevision;
       noteHierarchyStructureChange(session, message.kind, sceneId, prepared);
+      batch?.revisions.add(prepared.serverRevision);
+      for (const id of createdIds) batch?.refused.delete(id);
       const released = [];
       for (const deletedObjectId of prepared.deletedObjectIds) {
         const deletedKey = objectKeyForHierarchy(sceneId, deletedObjectId);
@@ -1346,7 +1364,11 @@ export class SessionAuthority {
       }
       published.unshift(...released);
       if (nextRetainedTransform) session.transforms.set(objectKey, nextRetainedTransform);
-      registerRecentOperation(session, operationId, fingerprint, applied, this.config.maxRecentOperations, appliedBytes);
+      // Whoever asks again has joined again, with all rows as they are now.
+      const receipt = applied.changedObjects.length <= MAXIMUM_ROWS_OF_RECEIPT || told.some(effect => effect.message === applied) ? applied
+        : { ...applied, changedObjects: applied.changedObjects.filter(row => row.objectId === objectId) };
+      registerRecentOperation(session, operationId, fingerprint, receipt, this.config.maxRecentOperations, receipt === applied && told.length === 1 && told[0].message === applied
+        ? appliedBytes : bytesOfMessage(receipt));
       if (prepared.deletedObjectIds.length > 0)
         this.#clearDeletedPresenceReferences(session, sceneId, prepared.deletedObjectIds, timestamp, published);
     };

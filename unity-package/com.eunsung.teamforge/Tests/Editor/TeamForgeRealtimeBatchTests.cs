@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 
 namespace EunSung.TeamForge.Tests
@@ -13,6 +14,49 @@ namespace EunSung.TeamForge.Tests
     {
         private const BindingFlags PrivateStatic = BindingFlags.Static | BindingFlags.NonPublic;
         private const string MessagesStart = "\"messages\":[";
+
+        // The Coordinator ends a connection that sends more than its limit in a second.
+        [Test]
+        public void EditsWaitWhileMuchIsSentAndAreNeverHeldBackEntirely()
+        {
+            const BindingFlags Hidden = BindingFlags.Static | BindingFlags.NonPublic;
+            var service = typeof(TeamForgeConnectionService);
+            var limit = service.GetField("<ServerRateLimitPerSecond>k__BackingField", Hidden);
+            var total = service.GetField("<MessagesSent>k__BackingField", Hidden);
+            var edited = service.GetField("_editSentAt", Hidden);
+            var lately = (Queue<double>)service.GetField("SentLately", Hidden).GetValue(null);
+            void Send(int units) => service.GetMethod("NoteSent", Hidden).Invoke(null, new object[] { units });
+            var (limitBefore, totalBefore, editedBefore, latelyBefore) = (limit.GetValue(null), total.GetValue(null), edited.GetValue(null), lately.ToArray());
+            try
+            {
+                lately.Clear();
+                limit.SetValue(null, 60);
+                edited.SetValue(null, EditorApplication.timeSinceStartup + 100);
+                Send(29);
+                Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.True);
+                Send(1);
+                Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.False);
+                edited.SetValue(null, EditorApplication.timeSinceStartup - 1);
+                Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.True, "A drag that goes on for long does not stop them.");
+                Send(15);
+                Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.False);
+                limit.SetValue(null, 0);
+                Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.True, "An older server does not tell its limit.");
+                limit.SetValue(null, 60);
+                lately.Clear();
+                for (var count = 0; count < 60; count++) lately.Enqueue(EditorApplication.timeSinceStartup - 1.5);
+                edited.SetValue(null, EditorApplication.timeSinceStartup + 100);
+                Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.True, "That was more than a second ago.");
+            }
+            finally
+            {
+                limit.SetValue(null, limitBefore);
+                total.SetValue(null, totalBefore);
+                edited.SetValue(null, editedBefore);
+                lately.Clear();
+                foreach (var at in latelyBefore) lately.Enqueue(at);
+            }
+        }
 
         [Test]
         public void ADragIsPacedToTheBudgetItsServerReports()

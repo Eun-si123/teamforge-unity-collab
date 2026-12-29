@@ -39,6 +39,8 @@ export async function startPackagedHost({ root, port = 0, teammatePort = 0, logg
   const { variables } = await hostCoordinatorEnvironment({ managedRoot }, {});
   const server = createTeamForgeServer({
     ...configFromEnv({ ...variables, TEAMFORGE_HOST: "127.0.0.1", TEAMFORGE_PORT: String(port) }), logger,
+    // Each test is a Session of its own, and more of them than one Host ever has.
+    maximumDurableSessions: 4096,
   });
   const endpoint = await server.start();
   const url = `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}`;

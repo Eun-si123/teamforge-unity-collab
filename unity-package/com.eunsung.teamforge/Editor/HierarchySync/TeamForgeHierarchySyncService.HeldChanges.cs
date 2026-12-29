@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -63,8 +64,29 @@ namespace EunSung.TeamForge
                 ForgetScan(sceneId);
                 foreach (var key in new List<string>(Missed.Keys))
                     if (SplitKey(key)?.Item1 == sceneId) Missed.Remove(key);
+                // What was dragged away before the Scene was saved is not in its file.
                 foreach (var key in new List<string>(InOtherScene.Keys))
-                    if (SplitKey(key)?.Item1 == sceneId) InOtherScene.Remove(key);
+                    if (SplitKey(key) is { } parts && parts.Item1 == sceneId && (InOtherScene[key] == null ||
+                        (TeamForgeObjectIdentity.TryResolveGameObject(parts.Item2, out var target) && target != InOtherScene[key]))) InOtherScene.Remove(key);
+            }
+
+            internal static List<string> InOtherSceneFrom(string sceneId)
+            {
+                var keys = new List<string>();
+                foreach (var pair in InOtherScene)
+                    if (pair.Value != null && SplitKey(pair.Key)?.Item1 == sceneId) keys.Add(pair.Key);
+                return keys;
+            }
+
+            internal static bool HasUnsent(string sceneId)
+            {
+                bool InScene(string key) => key.StartsWith(sceneId + "\n", StringComparison.Ordinal);
+                foreach (var keys in new[] { Gone, Moves, Groups })
+                    foreach (var key in keys)
+                        if (InScene(key)) return true;
+                foreach (var key in New.Keys)
+                    if (InScene(key)) return true;
+                return false;
             }
 
             // The same Session comes back with the rest.
@@ -591,7 +613,7 @@ namespace EunSung.TeamForge
         private static void MoveOutOfDeleted(TeamForgeHierarchyTombstoneRecord[] tombstones, List<TeamForgeHierarchyState> states)
         {
             var deleted = new HashSet<GameObject>();
-            foreach (var row in tombstones)
+            using (TeamForgeObjectIdentity.LookForAll(tombstones.Select(row => row.objectId))) foreach (var row in tombstones)
                 if (!IsRetired(row.sceneId, row.objectId) && TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null &&
                     TryGetSceneId(target.scene, out var sceneId) && sceneId == row.sceneId) deleted.Add(target);
             if (deleted.Count == 0) return;
@@ -606,11 +628,21 @@ namespace EunSung.TeamForge
                     if (deleted.Contains(target.gameObject)) top = target;
                 return top;
             }
-            foreach (var parent in deleted)
-                foreach (var child in SharedChildrenOf(parent.transform, parent.scene))
+            var parents = new Stack<Transform>();
+            foreach (var target in deleted) parents.Push(target.transform);
+            while (parents.Count != 0)
+            {
+                var parent = parents.Pop();
+                foreach (var child in SharedChildrenOf(parent, parent.gameObject.scene))
                 {
                     var target = child.gameObject;
-                    if (deleted.Contains(target) || HasPrefabDefinedPlacement(target)) continue;
+                    if (deleted.Contains(target)) continue;
+                    if (HasPrefabDefinedPlacement(target))
+                    {
+                        // It goes with its instance, but not what was put in it.
+                        parents.Push(child);
+                        continue;
+                    }
                     TryGetSceneId(target.scene, out var sceneId);
                     var top = TopDeletedAbove(child);
                     var place = top.parent;
@@ -638,6 +670,7 @@ namespace EunSung.TeamForge
                     if (PrefabUtility.IsPartOfPrefabInstance(target)) PrefabUtility.RecordPrefabInstancePropertyModifications(child);
                     EditorSceneManager.MarkSceneDirty(target.scene);
                 }
+            }
         }
 
         // Undoing the creation of an object takes everything in it along, and

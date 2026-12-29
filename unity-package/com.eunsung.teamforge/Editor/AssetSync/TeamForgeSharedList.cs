@@ -51,8 +51,10 @@ namespace EunSung.TeamForge
         internal static bool IsBeside(string reference, string path) => path.LastIndexOf('.') is > 0 and var end &&
             path.Substring(end) is Before or Places && Is(reference, path.Substring(0, end));
 
-        internal static string WhyNotShared(string path) => path == TeamForgeSortingLayers.Path
-            ? "The Sorting Layers of your Project are not shared, because one has a name that cannot be, such as one that ends with a space. Your list was kept."
+        internal static string WhyNotShared(string path, bool isKorean) => path == TeamForgeSortingLayers.Path
+            ? isKorean ? "내 프로젝트의 Sorting Layer는 공유되지 않습니다. 공백으로 끝나는 이름처럼 공유할 수 없는 이름이 있습니다. 내 목록은 그대로 뒀습니다."
+            : "The Sorting Layers of your Project are not shared, because one has a name that cannot be, such as one that ends with a space. Your list was kept."
+            : isKorean ? "Build Settings의 Scene 목록은 공유되지 않습니다. Scene이 너무 많습니다. 내 목록은 그대로 뒀습니다."
             : "The Scenes in your Build Settings are not shared, because there are too many of them. Your list was kept.";
 
         internal static void AddBeside(string reference, List<TeamForgeComponentValueDto> values, Dictionary<string, TeamForgePropertyValue> shared)

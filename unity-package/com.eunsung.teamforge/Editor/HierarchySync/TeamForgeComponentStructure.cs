@@ -71,6 +71,28 @@ namespace EunSung.TeamForge
         internal bool Contains(string key, Component component) =>
             _shared.TryGetValue(key, out var record) && Array.IndexOf(record.Components, component) >= 0;
 
+        // One that others know by this place, whatever was added or removed here since. Null when it is
+        // gone, or when that is not the record they have.
+        internal Component Recorded(string key, GameObject target, string type, int index, int count) =>
+            IsRecorded(key, target) && !(_differing.TryGetValue(key, out var differing) && differing.ContainsKey(type)) &&
+            ByType(_shared[key].Components).TryGetValue(type, out var all) && all.Count == count
+                // One that an instance lacks is recorded as the Prefab has it.
+                ? TeamForgeComponentEditTracker.Living(all[index]) is { } living && living.gameObject == target ? living : null : null;
+
+        // Whether one of these is no longer in its place among those of its type.
+        internal static bool HasMoved(Component[] before)
+        {
+            if (before == null) return false;
+            foreach (var all in ByType(before).Values)
+                for (var index = 0; index < all.Count; index++)
+                    if (all[index] != null)
+                    {
+                        TeamForgeComponentProperties.Place(all[index], out var now, out _);
+                        if (now != index) return true;
+                    }
+            return false;
+        }
+
         // The types of which this object no longer has the same Components.
         // One that was never recorded counts as having shared none.
         internal HashSet<string> ChangedTypes(string key, GameObject target)

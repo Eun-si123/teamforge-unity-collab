@@ -165,7 +165,6 @@ namespace EunSung.TeamForge
         public static event Action Changed;
         public static long Version { get; private set; }
         public static bool IsFollowing => !string.IsNullOrEmpty(_userId);
-        public static string FollowingUserId => _userId;
         public static string Status => IsFollowing
             ? $"Following {_displayName} · Esc / Scene View input / Stop to exit"
             : _message;

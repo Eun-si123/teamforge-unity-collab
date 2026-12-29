@@ -826,7 +826,7 @@ export class ProjectPeerEngine {
     const metadataRoot = this.metadataRoot(project.projectUuid);
     const store = new ChunkStore(path.join(metadataRoot, "chunks"));
     const unityVersion = source.unityVersion;
-    const { manifest, manifestHash, embeddedPackages, assertSourceUnchanged } = await buildManifest({
+    const { manifest, manifestHash, embeddedPackages, omitted, assertSourceUnchanged } = await buildManifest({
       projectRoot,
       projectUuid: project.projectUuid,
       baselineRevision,
@@ -868,6 +868,7 @@ export class ProjectPeerEngine {
       manifest,
       requiresCompactGuest,
       embeddedPackages,
+      omitted,
       descriptor,
       store,
       sourceProjectRoot: source.projectRoot,

@@ -87,7 +87,7 @@ namespace EunSung.TeamForge
             var key = Key(row.SceneId, row.ObjectId);
             // A submitted ordinary name on another object can still be
             // travelling to the Coordinator when this commit reaches us.
-            var independent = _pendingOperation != null && _pendingOperation.Kind == "rename_object" &&
+            var independent = _pendingOperation != null && PendingAfter.Count == 0 && _pendingOperation.Kind == "rename_object" &&
                 _pendingOperation.SceneId == row.SceneId && _pendingOperation.ObjectId != row.ObjectId &&
                 _renamePending == null;
             if (message.replayed || message.componentTopologyChanged || message.deletedObjectIds.Length != 0 ||

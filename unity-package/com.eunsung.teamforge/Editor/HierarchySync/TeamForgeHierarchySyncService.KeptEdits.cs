@@ -58,6 +58,8 @@ namespace EunSung.TeamForge
             public List<string> types = new List<string>();
             public List<int> counts = new List<int>();
             public bool hasNewScript;
+            // Something was added or removed before anyone looked at what others have.
+            public bool isUnknown;
         }
 
         // The shared row of an object, and the kinds of values of which it
@@ -79,18 +81,30 @@ namespace EunSung.TeamForge
 
         private static void KeepEditsForReload()
         {
+            var kept = KeptScenes.EditsBeforePlay ?? (_wasConnected && !_receivedSnapshot ? ComponentEdits.AtConnection ?? ComponentEdits.Kept : CaptureEdits());
+            if (kept?.IsEmpty == false) SessionState.SetString(KeptEditsKey, JsonUtility.ToJson(kept));
+        }
+
+        private static KeptEdits CaptureEdits()
+        {
+            var kept = new KeptEdits { session = ComponentEdits.Session };
             // Compiled again before the first snapshot: what was kept still holds.
-            var kept = ComponentEdits.Kept ?? new KeptEdits { session = ComponentEdits.Session };
-            if (ComponentEdits.Session.Length != 0)
+            if (ComponentEdits.Kept is { } before)
             {
-                foreach (var sent in ComponentEdits.InFlight.Values) PutBackComponentEdits(sent);
-                ComponentEdits.InFlight.Clear();
-                NoteReferencesToRenewed();
-                KeepComponents(kept);
-                foreach (var pair in LocalObjectByKey)
-                    if (pair.Value != null) KeepObject(kept, pair.Key, pair.Value);
+                kept.session = before.session;
+                kept.components.AddRange(before.components);
+                kept.structures.AddRange(before.structures);
+                kept.rows.AddRange(before.rows);
             }
-            if (!kept.IsEmpty) SessionState.SetString(KeptEditsKey, JsonUtility.ToJson(kept));
+            if (ComponentEdits.Session.Length == 0) return kept;
+            if (!_receivedSnapshot) FollowObjectsDraggedOffline();
+            foreach (var sent in ComponentEdits.InFlight.Values) PutBackComponentEdits(sent);
+            ComponentEdits.InFlight.Clear();
+            NoteReferencesToRenewed();
+            KeepComponents(kept);
+            foreach (var pair in LocalObjectByKey)
+                if (pair.Value != null) KeepObject(kept, pair.Key, pair.Value);
+            return kept;
         }
 
         // Without a Scene, of all of them.
@@ -118,7 +132,11 @@ namespace EunSung.TeamForge
         {
             if (Authoritative.TryPeekByKey(key, out var row) && UnsentValueKinds(row, target) is var kinds && kinds.Count != 0)
                 kept.rows.Add(new KeptRow { shared = row.ToRecord(), kinds = kinds });
-            if (!ComponentEdits.Structure.IsRecorded(key, target)) return;
+            if (!ComponentEdits.Structure.IsRecorded(key, target))
+            {
+                if (ComponentEdits.StructureChanged.Contains(target)) kept.structures.Add(new KeptStructure { key = key, isUnknown = true });
+                return;
+            }
             // One that was refused is unsent too. A new script is not a
             // Component before it is compiled.
             var changed = ComponentEdits.Structure.ChangedTypes(key, target);
@@ -157,6 +175,11 @@ namespace EunSung.TeamForge
             foreach (var entry in kept.structures)
             {
                 if (entry.key != key) continue;
+                if (entry.isUnknown)
+                {
+                    ComponentEdits.StructureChanged.Add(target);
+                    continue;
+                }
                 var counts = new Dictionary<string, int>(StringComparer.Ordinal);
                 for (var index = 0; index < entry.types.Count; index++) counts[entry.types[index]] = entry.counts[index];
                 ComponentEdits.Structure.Record(key, target, counts, entry.hasNewScript);

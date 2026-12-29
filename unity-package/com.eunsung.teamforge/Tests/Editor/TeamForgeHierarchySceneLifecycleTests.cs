@@ -699,12 +699,19 @@ namespace EunSung.TeamForge.Tests
                 var root = scenario.OpenFirstScene();
                 scenario.Update();
 
-                Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("missing or ambiguous"));
+                AssertJoinsAgain();
                 Assert.That(root.name, Is.EqualTo("First Scene Root"));
                 Assert.That(root.scene.isDirty, Is.False);
                 Assert.That(scenario.SentOperations, Is.Empty);
             }
+        }
+
+        // The shared state cannot just be put over the file of a Scene. Joining once more brings both together.
+        private static void AssertJoinsAgain()
+        {
+            Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+            Assert.That(TeamForgeConnectionService.State, Is.Not.EqualTo(TeamForgeConnectionState.Connected));
+            Assert.That(TeamForgeHierarchySyncService.Status, Is.EqualTo("Offline"));
         }
 
         [Test]
@@ -864,8 +871,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     // Its file is read again first, and that needs what was moved out.
                     Assert.That(scenario.SentOperations, Is.Empty);
-                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("Hierarchy is paused"));
+                    AssertJoinsAgain();
                 }
                 else
                 {
@@ -1645,8 +1651,7 @@ namespace EunSung.TeamForge.Tests
                 var body = scenario.FirstRoot.AddComponent<Rigidbody>();
                 Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstRootId, out var state), Is.True);
                 // A first snapshot: nothing is known about the object yet.
-                var rows = (IDictionary)Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(scenario.Registry);
-                rows.Clear();
+                scenario.Registry.Clear();
                 InvokeHierarchy("ApplySharedComponentValues", state, scenario.FirstRoot, true);
                 scenario.Registry.Upsert(state);
                 Assert.That(scenario.Registry.TryGet(scenario.FirstSceneId, scenario.FirstChildId, out _), Is.False);
@@ -3014,8 +3019,8 @@ namespace EunSung.TeamForge.Tests
                         scenario.Update();
                         Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.EqualTo(!refuse),
                             TeamForgeHierarchySyncService.Status);
-                        Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.EqualTo(refuse ? 1 : 0));
-                        if (refuse) Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("no longer uses the shared Prefab"));
+                        Assert.That(TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile, Is.Zero);
+                        if (refuse) AssertJoinsAgain();
                     }
                     else
                     {
@@ -6087,9 +6092,9 @@ namespace EunSung.TeamForge.Tests
                         TeamForgeSharedEditorStateScope.SetSingleSelection(null);
 
                     Registry = (TeamForgeHierarchyRegistry)Field(hierarchy, "Authoritative").GetValue(null);
-                    SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_objects").GetValue(Registry));
-                    SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), "_tombstones").GetValue(Registry));
-                    foreach (var name in new[] { "PendingByRequestId", "PendingSeeds", "RetriedSeedSceneIds", "RejectedSeedSceneIds", "LocalObjectByKey", "KeptValuesByKey", "ReportedMissingAssets", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
+                    foreach (var name in new[] { "_objects", "_children", "_tombstones" })
+                        SaveAndClear(Field(typeof(TeamForgeHierarchyRegistry), name).GetValue(Registry));
+                    foreach (var name in new[] { "PendingByRequestId", "PendingAfter", "PendingSeeds", "RetriedSeedSceneIds", "RejectedSeedSceneIds", "LocalObjectByKey", "KeptValuesByKey", "ReportedMissingAssets", "UnsafePrefabKeys", "AuthoritativeSceneIds", "ReopenedSceneIds" })
                         SaveAndClear(Field(hierarchy, name).GetValue(null));
 
                     if (!AssetDatabase.IsValidFolder(Folder)) AssetDatabase.CreateFolder("Assets", "__TeamForgeHierarchySceneLifecycleTests");
@@ -6530,7 +6535,8 @@ namespace EunSung.TeamForge.Tests
                 if (extraLocalSibling)
                 {
                     Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
-                    Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("local-only"));
+                    if (initial) Assert.That(TeamForgeHierarchySyncService.Status, Does.Contain("local-only"));
+                    else AssertJoinsAgain();
                     Assert.That(_firstScene.isDirty, Is.False, "No mutation before refusing the exchange.");
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(FirstRootId, out var p), Is.True);
                     Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(otherId, out var q), Is.True);
@@ -6642,9 +6648,16 @@ namespace EunSung.TeamForge.Tests
                 try
                 {
                     EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                    AssetDatabase.DeleteAsset(_firstPath);
-                    AssetDatabase.DeleteAsset(_secondPath);
-                    foreach (var path in _seedPaths) AssetDatabase.DeleteAsset(path);
+                    // Batch only disposable fixture teardown, never the collaboration actions under test.
+                    // Query the folder after imports resume, preserving the original emptiness guard.
+                    AssetDatabase.StartAssetEditing();
+                    try
+                    {
+                        AssetDatabase.DeleteAsset(_firstPath);
+                        AssetDatabase.DeleteAsset(_secondPath);
+                        foreach (var path in _seedPaths) AssetDatabase.DeleteAsset(path);
+                    }
+                    finally { AssetDatabase.StopAssetEditing(); }
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
                 }
@@ -6717,7 +6730,7 @@ namespace EunSung.TeamForge.Tests
                 }
                 else
                 {
-                    var add = _collection.GetType().GetMethod("Add");
+                    var add = _collection.GetType().GetMethod("Add") ?? _collection.GetType().GetMethod("Enqueue");
                     foreach (var item in _items) add.Invoke(_collection, new[] { item });
                 }
             }

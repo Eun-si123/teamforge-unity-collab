@@ -1310,19 +1310,6 @@ namespace EunSung.TeamForge
         }
         [Serializable] private sealed class SceneName { public string sceneId; }
 
-        internal static string RecoverySummary()
-        {
-            var text = new StringBuilder();
-            foreach (var row in Recovery.Values)
-            {
-                if (text.Length > 0) text.Append('\n');
-                text.Append(row.TypeName).Append(" · ").Append(row.Path).Append(" · ").Append(row.ComponentId)
-                    .Append("\nLocal: ").Append(ValueText(row)).Append(" · Shared: ")
-                    .Append(Authoritative.TryGetValue(row.Key, out var shared) ? ValueText(shared) : "target unavailable");
-            }
-            return text.ToString();
-        }
-
         internal static IReadOnlyList<TeamForgeColliderProperty> RecoveryRows() =>
             new List<TeamForgeColliderProperty>(Recovery.Values).AsReadOnly();
         internal static string SharedValueText(TeamForgeColliderProperty row) =>

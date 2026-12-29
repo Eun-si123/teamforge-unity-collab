@@ -702,6 +702,7 @@ export class TeamForgeProcessLifecycleManager {
     host = "127.0.0.1",
     port = 0,
     timeoutMilliseconds = DEFAULT_TIMEOUT_MILLISECONDS,
+    startMilliseconds = timeoutMilliseconds,
     environment = {},
   } = {}) {
     if (typeof host !== "string" || !host.trim() || !validPort(port, true)) {
@@ -776,7 +777,7 @@ export class TeamForgeProcessLifecycleManager {
           (message) => message?.channel === CHANNEL &&
             (message.type === "ready" || message.type === "failure") &&
             message.kind === "seed" && message.instanceId === instanceId,
-          timeoutMilliseconds,
+          startMilliseconds,
           "seed_start_timeout",
         );
       } catch (error) {
@@ -821,6 +822,7 @@ export class TeamForgeProcessLifecycleManager {
     host = "127.0.0.1",
     port = 0,
     timeoutMilliseconds = DEFAULT_TIMEOUT_MILLISECONDS,
+    startMilliseconds = timeoutMilliseconds,
     environment = {},
   } = {}) {
     if (typeof host !== "string" || !host.trim() || !validPort(port, true) ||
@@ -874,7 +876,7 @@ export class TeamForgeProcessLifecycleManager {
         child,
         (message) => message?.channel === CHANNEL && message.instanceId === instanceId &&
           message.kind === "seed" && (message.type === "publish_review" || message.type === "failure"),
-        timeoutMilliseconds,
+        startMilliseconds,
         "publish_review_timeout",
       ).catch((error) => {
         if (record.startupCancelled) fail("operation_cancelled", "Publishing Seed was stopped before review.");
@@ -899,7 +901,7 @@ export class TeamForgeProcessLifecycleManager {
         child,
         (message) => message?.channel === CHANNEL && message.instanceId === instanceId &&
           message.kind === "seed" && (message.type === "ready" || message.type === "failure"),
-        timeoutMilliseconds,
+        startMilliseconds,
         "seed_start_timeout",
       );
       // No Publish confirmation is sent until the review fingerprint matches.
