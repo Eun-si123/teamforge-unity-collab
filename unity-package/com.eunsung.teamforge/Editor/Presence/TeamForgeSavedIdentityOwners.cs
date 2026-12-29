@@ -31,9 +31,6 @@ namespace EunSung.TeamForge
         // knows the one before by it: its deletion waits for a teammate.
         private static readonly HashSet<string> Reused = new HashSet<string>(StringComparer.Ordinal);
 
-        // Owners that a user deleted, so that what has their identity now was made after them.
-        private static readonly HashSet<EntityId> Deleted = new HashSet<EntityId>();
-
         private static bool _isInitialized;
         private static bool _isLeavingEditMode;
 
@@ -45,7 +42,6 @@ namespace EunSung.TeamForge
             _isInitialized = true;
             AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
             AssemblyReloadEvents.afterAssemblyReload += RestoreAfterReload;
-            ObjectChangeEvents.changesPublished += NoteDeleted;
             EditorSceneManager.sceneClosing += (scene, _) => SceneRead(scene);
             EditorSceneManager.sceneOpened += (scene, _) => SceneSaved(scene);
             // What is there now was there before anything that is dragged in later.
@@ -66,29 +62,6 @@ namespace EunSung.TeamForge
             ById.Clear();
             IdOf.Clear();
             Borrowed.Clear();
-            Deleted.Clear();
-        }
-
-        // Unity tells only of the topmost one, but all of the Scene that are gone by now went with
-        // it or before it: one that was known to the end was there since the Scene was read.
-        private static void NoteDeleted(ref ObjectChangeEventStream stream)
-        {
-            HashSet<string> scenes = null;
-            for (var index = 0; index < stream.length; index++)
-            {
-                if (stream.GetEventType(index) != ObjectChangeKind.DestroyGameObjectHierarchy) continue;
-                stream.GetDestroyGameObjectHierarchyEvent(index, out var deletion);
-#if UNITY_6000_6_OR_NEWER
-                EntityId entity = deletion.entityId;
-#else
-                EntityId entity = deletion.instanceId;
-#endif
-                if (IdOf.TryGetValue(entity, out var objectId) && ById.TryGetValue(objectId, out var owner))
-                    (scenes ??= new HashSet<string>(StringComparer.Ordinal)).Add(owner.SceneGuid);
-            }
-            if (scenes == null) return;
-            foreach (var owner in ById.Values)
-                if (scenes.Contains(owner.SceneGuid) && Find(owner.Entity) == null) Deleted.Add(owner.Entity);
         }
 
         private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && (_isLeavingEditMode || !EditorApplication.isPlayingOrWillChangePlaymode);
@@ -112,8 +85,7 @@ namespace EunSung.TeamForge
             {
                 if (owner.Entity == entity) return true;
                 if (IsStillThere(owner) ? IsAnother(Find(owner.Entity), target, id)
-                    : id.targetPrefabId == 0UL && owner.Scene == target.scene &&
-                        ((target.scene.isDirty && Deleted.Contains(owner.Entity)) || !WasSceneReadAgain(owner.SceneGuid)))
+                    : id.targetPrefabId == 0UL && owner.Scene == target.scene)
                 {
                     Borrowed[entity] = objectId;
                     return false;
@@ -134,7 +106,6 @@ namespace EunSung.TeamForge
         {
             if (!ById.TryGetValue(objectId, out var owner)) return;
             ById.Remove(objectId);
-            Deleted.Remove(owner.Entity);
             if (IdOf.TryGetValue(owner.Entity, out var current) && current == objectId) IdOf.Remove(owner.Entity);
         }
 
@@ -185,7 +156,7 @@ namespace EunSung.TeamForge
         // Right after it was saved. `isShared` is whether the Session has an object by that identity.
         internal static void NoteReused(Scene scene, Func<string, bool> isShared)
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode || WasSceneReadAgain(AssetDatabase.AssetPathToGUID(scene.path))) return;
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
             foreach (var (target, id) in IdsIn(scene))
                 if (ById.TryGetValue(id.ToString(), out var owner) && IsAnother(Find(owner.Entity), target, id) && isShared(id.ToString())) Reused.Add(id.ToString());
         }
@@ -222,21 +193,10 @@ namespace EunSung.TeamForge
 
         private static GameObject Find(EntityId entity) => Resources.EntityIdToObject(entity) as GameObject;
 
-        private static bool IsStillThere(Owner owner) => IsIn(owner.SceneGuid, Find(owner.Entity));
-
-        private static bool IsIn(string sceneGuid, GameObject target) =>
-            target != null && target.scene.isLoaded && AssetDatabase.AssetPathToGUID(target.scene.path) == sceneGuid;
-
-        // Reverting a Scene replaces all its objects at once. A deletion leaves
-        // the others, or what was made after everything was deleted.
-        private static bool WasSceneReadAgain(string sceneGuid)
+        private static bool IsStillThere(Owner owner)
         {
-            foreach (var owner in ById.Values)
-                if (owner.SceneGuid == sceneGuid && IsStillThere(owner)) return false;
-            foreach (var entity in Borrowed.Keys)
-                if (IsIn(sceneGuid, Find(entity))) return false;
-            ForgetScene(sceneGuid);
-            return true;
+            var target = Find(owner.Entity);
+            return target != null && target.scene.isLoaded && AssetDatabase.AssetPathToGUID(target.scene.path) == owner.SceneGuid;
         }
 
         private static void ForgetScene(string sceneGuid)
