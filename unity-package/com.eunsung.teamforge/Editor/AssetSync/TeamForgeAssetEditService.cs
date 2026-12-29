@@ -803,6 +803,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            values = TeamForgeScriptFields.NowNamed(asset.GetType(), values);
             var entry = EntryOf(edit.asset, asset);
             var write = new List<TeamForgeComponentValueDto>();
             // Mine reaches the Coordinator after this one.
@@ -880,6 +881,7 @@ namespace EunSung.TeamForge
                     if (after.TryGetValue(path, out var kept)) entry.Shared[path] = kept;
                     else entry.Shared.Remove(path);
             }
+            TeamForgeScriptFields.Forget(refused);
             if (refused.Count != 0)
             {
                 Merge(Waiting, edit.asset, edit.assetType, values.FindAll(value => refused.ContainsKey(value.path)));

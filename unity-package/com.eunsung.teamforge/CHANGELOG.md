@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- After a field of a script is renamed or removed during a Session, the values that were shared for it before no longer say again and again that a teammate's change could not be put in. Where the script names the old field with `FormerlySerializedAs`, whoever joins later gets the value under the new name. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - `.glb` models go to your teammates like other models, with what you place of them in a Scene, in Projects that have Unity's glTFast package. A `.gltf` file, which needs others beside it, does not yet. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A folder that someone makes, renames or deletes in the Project window during a Session is shared, also while it is empty. It has the same GUID for everyone, so a Sprite Atlas that names it works for teammates, and its `.meta` file no longer differs between two people who both commit it. Before, teammates got a folder of their own once the first file in it arrived. One that someone deletes goes for everyone when it is empty, and else stays with its files. (#1143)
 - In a large Scene the Editor no longer stops for a moment after each object that a teammate makes, renames, moves or deletes. The whole Scene was looked at again each time, about 0.35 seconds with 5,000 objects on a CI PC and 0.7 with 12,000. Now that happens once in five seconds at most while only teammates change something. What this user does is still looked at right away. (#1143)

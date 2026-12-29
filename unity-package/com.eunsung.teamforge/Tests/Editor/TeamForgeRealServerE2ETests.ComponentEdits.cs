@@ -587,6 +587,55 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The Session has values of fields that the script does not have any more.
+        [UnityTest]
+        public IEnumerator RealServer_AValueFindsItsFieldUnderItsNewNameAndOneOfARemovedFieldIsNoNews()
+        {
+            var isAsForTeammates = TeamForgeScriptFields.IsAsForTeammates;
+            bool IsListed() => TeamForgeDifferences.Items.Any(item => item.english.Contains("'Walker'"));
+            using (var live = new SavedSceneSession(() => new GameObject("Walker", typeof(TeamForgeRenamedFieldProbe))))
+            {
+                try
+                {
+                    TeamForgeScriptFields.IsAsForTeammates = _ => true;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-fields-a");
+                    var walker = GameObject.Find("Walker").GetComponent<TeamForgeRenamedFieldProbe>();
+                    yield return Until(() => SharedRow(walker.gameObject) != null, "the saved Scene to be shared");
+                    var edit = TeammateEdit(walker.gameObject, walker, "pace", TeamForgeComponentEdits.Number, "4");
+                    TeamForgeComponentValueDto Value(string path, string kind, string value) => new TeamForgeComponentValueDto { path = path, kind = kind, value = value };
+                    edit.componentEdits[0].values = edit.componentEdits[0].values.Concat(new[]
+                    {
+                        Value("stops.Array.size", TeamForgeComponentEdits.Integer, "1"), Value("stops.Array.data[0]", TeamForgeComponentEdits.Text, "Mill"),
+                        Value("title", TeamForgeComponentEdits.Text, "theirs"), Value("mood", TeamForgeComponentEdits.Integer, "2"),
+                        Value("stats.power", TeamForgeComponentEdits.Number, "3"),
+                    }).ToArray();
+                    live.SendAsTeammate(edit);
+                    yield return Until(() => walker.title == "theirs", "the teammate's values");
+                    Assert.That(walker.stride, Is.EqualTo(4f));
+                    Assert.That(walker.places, Is.EqualTo(new[] { "Mill" }));
+                    Assert.That(IsListed(), Is.False);
+
+                    Edit(walker, "stride", property => property.floatValue = 6f);
+                    yield return Until(() => HasShared(SharedRow(walker.gameObject).SceneId, SharedRow(walker.gameObject).ObjectId, "stride", "6"), "the new name");
+                    yield return live.LeaveAndReopen();
+                    yield return live.Connect("ci-fields-b");
+                    yield return Until(() => GameObject.Find("Walker").GetComponent<TeamForgeRenamedFieldProbe>().title == "theirs", "the values again");
+                    walker = GameObject.Find("Walker").GetComponent<TeamForgeRenamedFieldProbe>();
+                    Assert.That(walker.stride, Is.EqualTo(6f), "Not the one from before.");
+                    Assert.That(walker.places, Is.EqualTo(new[] { "Mill" }));
+                    Assert.That(IsListed(), Is.False);
+
+                    // With another version of the script than teammates it is news.
+                    TeamForgeScriptFields.IsAsForTeammates = _ => false;
+                    live.SendAsTeammate(TeammateEdit(walker.gameObject, walker, "mood", TeamForgeComponentEdits.Integer, "3"));
+                    yield return Until(() => IsListed(), "what could not be put in here");
+                    Assert.That(live.Teammate.Refusals, Is.Empty);
+                }
+                finally { TeamForgeScriptFields.IsAsForTeammates = isAsForTeammates; }
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
         {
