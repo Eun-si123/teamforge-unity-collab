@@ -300,7 +300,7 @@ test("one frame makes all the objects of a paste, each shared and answered as if
     assert.deepEqual(reasons, ["parent_locked_by_other_user", "stale_revision", "stale_revision", "applied", "stale_revision", "applied", "applied"]);
 
     // What changes a list in another way, and what a Collider belongs to, comes alone.
-    editor.send(batch([create(20, base + 8), { ...create(5, base + 8), kind: "delete_object" }], "mixed"));
+    editor.send(batch([create(20, base + 8), { ...create(5, base + 8), kind: "reorder_sibling" }], "mixed"));
     assert.equal((await editor.next(forRequest("mixed"))).code, "invalid_realtime_batch");
     editor.send(batch([create(20, base + 8), create(22, base + 8, "", 0, { primitiveTemplate: "unity-cube-v1" })], "shape"));
     assert.equal((await editor.next(forRequest("shape"))).code, "invalid_realtime_batch");
@@ -404,4 +404,45 @@ test("batch limits follow the per-connection lock budget", () => {
   assert.equal(realtimeBatchRateWeight(16), 1);
   assert.equal(realtimeBatchRateWeight(17), 2);
   assert.equal(realtimeBatchError(batch([lock(0)]), 16), null);
+});
+
+test("many siblings deleted together go in a few frames, and what a teammate made in one keeps that one (#1143)", async () => {
+  await withServer({}, async url => {
+    const editor = await connect(url, { hierarchy: true });
+    editor.send({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", userId: "editor-a", sceneId, baseRevision: 0, objects: [] });
+    let seen = (await editor.next(message => message.type === "hierarchy_seed_accepted")).serverRevision;
+    const answers = async count => {
+      const all = [];
+      for (let index = 0; index < count; index += 1) {
+        const answer = await editor.next(message => message.type === "hierarchy_applied" || message.type === "hierarchy_conflict");
+        seen = Math.max(seen, answer.serverRevision);
+        all.push(answer.reason ?? "applied");
+      }
+      return all;
+    };
+    const numbers = Array.from({ length: 96 }, (_, index) => index + 1);
+    for (let index = 0; index < 96; index += 32) {
+      editor.send(batch(numbers.slice(index, index + 32).map(number => create(number, seen, "", number - 1)), `make-${index}`));
+      assert.deepEqual(new Set(await answers(32)), new Set(["applied"]));
+    }
+    const remove = (number, baseRevision) => {
+      const { objectId } = create(number, baseRevision);
+      return { type: "hierarchy_operation", protocolVersion: 1, requestId: `delete-${number}`, operationId: `delete-${number}`,
+        userId: "editor-a", kind: "delete_object", sceneId, objectId, baseRevision };
+    };
+    for (let index = 0; index < 64; index += 32) {
+      editor.send(batch(numbers.slice(index, index + 32).map(number => remove(number, seen)), `delete-${index}`));
+      assert.deepEqual(new Set(await answers(32)), new Set(["applied"]));
+    }
+
+    const teammate = await connect(url, { userId: "editor-b", hierarchy: true });
+    await teammate.next(message => message.type === "hierarchy_snapshot");
+    const before = seen;
+    teammate.send({ ...create(200, seen, create(70, 0).objectId), userId: "editor-b" });
+    await answers(1);
+    editor.send(batch([68, 70, 72].map(number => remove(number, before)), "late"));
+    assert.deepEqual(await answers(3), ["applied", "stale_revision", "applied"]);
+    editor.socket.close();
+    teammate.socket.close();
+  });
 });

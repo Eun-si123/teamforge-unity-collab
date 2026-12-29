@@ -41,6 +41,7 @@ namespace EunSung.TeamForge
         // One made in this Session is shared once what it uses is.
         private static bool _newSceneSaved;
         private static double _nextOperationAt;
+        private static int _sentTogether;
         private static bool _newSceneWaits;
         private static bool _seedReplyDelayed;
         // Those with an edit in the Inspector since the last comparison, and whether to compare all others too.
@@ -582,7 +583,9 @@ namespace EunSung.TeamForge
                 if (pendingDeletes == null && difference.SendOne()) return;
             }
             if (pendingDeletes == null || waitingForDeletionPreflight) return;
-            using (TeamForgeConnectionService.BatchRealtime())
+            // One that is made anew goes alone: what a teammate changed in it just now has to be seen before.
+            var isTogether = TeamForgeConnectionService.HierarchyBatchesAvailable && !pendingDeletes.Exists(row => IsRetired(row.SceneId, row.ObjectId));
+            using (isTogether ? TeamForgeConnectionService.BatchRealtime() : null)
                 for (var index = 0; index < pendingDeletes.Count && index < SceneDifference.MaximumAtOnce; index++)
                 {
                     var row = pendingDeletes[index];
@@ -591,8 +594,7 @@ namespace EunSung.TeamForge
                     if (TeamForgeConnectionService.PrimitiveTemplateSyncAvailable)
                         deletion.componentEpoch = ColliderEpochOf(row.SceneId);
                     // With a Collider, each changes what the next one has to name.
-                    if (!SendOperation(deletion, isMore: index != 0) || !TeamForgeConnectionService.HierarchyBatchesAvailable ||
-                        !string.IsNullOrEmpty(deletion.componentEpoch)) return;
+                    if (!SendOperation(deletion, isMore: index != 0) || !isTogether || !string.IsNullOrEmpty(deletion.componentEpoch)) return;
                 }
         }
 
@@ -674,7 +676,7 @@ namespace EunSung.TeamForge
             {
                 if (previousById.ContainsKey(added.ObjectId) || placements?.ContainsKey(added.ObjectId) == true ||
                     !currentObjects.TryGetValue(Key(sceneId, added.ObjectId), out var instance) ||
-                    instance == null || !PrefabUtility.IsOutermostPrefabInstanceRoot(instance) || IsPrefabModeObject(instance)) continue;
+                    instance == null || HasNoRoom(instance) || !PrefabUtility.IsOutermostPrefabInstanceRoot(instance) || IsPrefabModeObject(instance)) continue;
                 if (!TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(instance, out var id) ||
                     id != added.ObjectId || Authoritative.IsTombstoned(sceneId, id) ||
                     !TeamForgeObjectIdentity.TryResolveGameObject(id, out var exact) || exact != instance ||
@@ -784,7 +786,9 @@ namespace EunSung.TeamForge
             PendingByRequestId[pending.RequestId] = pending;
             // Moves and values go to the Coordinator meanwhile too.
             var limit = TeamForgeConnectionService.ServerRateLimitPerSecond;
-            _nextOperationAt = EditorApplication.timeSinceStartup + (limit > 0 ? 2.0 / limit : 0.033);
+            var perUnit = Math.Max(TeamForgeConnectionService.RealtimeBatchItemsPerRateUnit, 1);
+            _sentTogether = isMore ? _sentTogether + 1 : 1;
+            _nextOperationAt = EditorApplication.timeSinceStartup + 2.0 / (limit > 0 ? limit : 60) * ((_sentTogether + perUnit - 1) / perUnit);
             if (_pendingOperation == null) _pendingOperation = pending;
             else PendingAfter.Enqueue(pending);
             SetOrdinaryStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");

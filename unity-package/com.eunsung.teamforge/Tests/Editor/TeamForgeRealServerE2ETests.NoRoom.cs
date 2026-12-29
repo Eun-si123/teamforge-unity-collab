@@ -102,7 +102,31 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_UnsavedWorkInASceneNobodySharedIsSharedOnceSaved()
+        public IEnumerator RealServer_AnUndoneDeletionOfManyOutlivesADroppedConnection()
+        {
+            const int Count = 40;
+            using (var live = new SavedSceneSession(() => { for (var index = 0; index < Count; index++) new GameObject("Rock " + index); }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-undone-deletes");
+                yield return Until(() => teammate.Rows.Count == Count && SharedRow(GameObject.Find("Rock 0")) != null, "the saved Scene");
+                var scene = GameObject.Find("Rock 0").scene;
+                live.LosesAnswers = true;
+                for (var index = 1; index <= 20; index++) Undo.DestroyObjectImmediate(GameObject.Find("Rock " + index));
+                yield return Until(() => teammate.Rows.Count == Count - 20, "the deletion to reach the teammate");
+                Undo.PerformUndo();
+                yield return live.Drop();
+                live.LosesAnswers = false;
+                yield return live.Connect("ci-undone-deletes");
+                yield return Until(() => teammate.Rows.Count == Count, "all of them to be back");
+                Assert.That(scene.rootCount, Is.EqualTo(Count));
+                yield return live.UntilSameAsServer(scene);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_ASceneWithUnsavedWorkIsListedAsNotShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock")))
             {
@@ -113,28 +137,6 @@ namespace EunSung.TeamForge.Tests
                 yield return live.Connect("ci-unsaved");
                 yield return Until(() => IsListed(AssetDatabase.AssetPathToGUID(scene.path)), "the user to be told");
                 Assert.That(live.Teammate.Rows, Is.Empty);
-                EditorSceneManager.SaveScene(scene);
-                yield return Until(() => live.Teammate.Rows.Count == 2 && SharedRow(GameObject.Find("Mine")) != null, "the saved Scene");
-                Assert.That(IsListed(AssetDatabase.AssetPathToGUID(scene.path)), Is.False);
-            }
-        }
-
-        [UnityTest]
-        public IEnumerator RealServer_UnsavedWorkIsKeptWhenATeammateSharesThatScene()
-        {
-            using (var live = new SavedSceneSession(() => new GameObject("Rock")))
-            {
-                Undo.RegisterCreatedObjectUndo(new GameObject("Mine"), "Make");
-                var scene = GameObject.Find("Rock").scene;
-                EditorSceneManager.MarkSceneDirty(scene);
-                yield return live.JoinTeammate();
-                yield return live.Connect("ci-unsaved-kept");
-                yield return Until(() => IsListed(AssetDatabase.AssetPathToGUID(scene.path)), "the user to be told");
-                live.Teammate.ShareScene(AssetDatabase.AssetPathToGUID(scene.path), "Theirs");
-                yield return Until(() => live.Teammate.Rows.Count == 1, "the teammate's Scene");
-                for (var end = EditorApplication.timeSinceStartup + 5.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                Assert.That(GameObject.Find("Mine") != null && GameObject.Find("Rock") != null, Is.True, TeamForgeHierarchySyncService.Status);
-                Assert.That(GameObject.Find("Theirs") == null, Is.True);
             }
         }
     }

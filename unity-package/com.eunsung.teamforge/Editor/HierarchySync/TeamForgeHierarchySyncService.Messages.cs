@@ -135,11 +135,7 @@ namespace EunSung.TeamForge
                 RejectSnapshot("The signed Project registry does not match this Editor's publication. Verify the Project and reconnect before recovering Hierarchy changes.");
                 return;
             }
-            if (!firstSnapshot && KeepsUnsavedWork(states, snapshotSceneIds, out var unsaved))
-            {
-                PauseHierarchyRecovery(unsaved);
-                return;
-            }
+            foreach (var sceneId in snapshotSceneIds) TeamForgeDifferences.Remove(sceneId);
             TeamForgeHierarchyState protectedPlayRow = null;
             if (firstSnapshot && !PrepareInitialSnapshot(states, deleted, snapshotSceneIds, out var safetyError,
                     out protectedPlayRow))

@@ -332,7 +332,7 @@ namespace EunSung.TeamForge
                     if (_sent != 0 && _objects.TryGetValue(Key(_sceneId, state.ObjectId), out var next) &&
                         _prefabPlacements?.ContainsKey(state.ObjectId) != true && (IsUnsafePrefabContext(next) || IsSharedAsPrimitive(next, state) || !CanShareAsHierarchyOnly(next))) return true;
                     PrefabPlacement placement = null;
-                    if (NoRoom.Objects.Count != 0 && HasNoRoom(_objects.GetValueOrDefault(Key(_sceneId, state.ObjectId))))
+                    if (NoRoom.HasAny && HasNoRoom(_objects.GetValueOrDefault(Key(_sceneId, state.ObjectId))))
                     {
                         (_groupsWithUnsharedSlots ??= new HashSet<string>(StringComparer.Ordinal)).Add(state.ParentObjectId);
                         continue;

@@ -34,7 +34,7 @@ namespace EunSung.TeamForge
             internal static string Session = string.Empty;
             internal static RejoinPlan Plan;
             // What this Editor was deleting when the connection ended.
-            internal static (string SceneId, string ObjectId)? OwnDeletion;
+            internal static readonly HashSet<string> OwnDeletions = new HashSet<string>(StringComparer.Ordinal);
             // And what it was creating, with every part of an instance. The Session can have
             // it, and what of that is not here any more was deleted here.
             internal static readonly HashSet<string> OwnCreation = new HashSet<string>(StringComparer.Ordinal);
@@ -54,7 +54,7 @@ namespace EunSung.TeamForge
                 AsInFile.Clear();
                 MovedOut.Clear();
                 Plan = null;
-                OwnDeletion = null;
+                OwnDeletions.Clear();
                 OwnCreation.Clear();
                 OwnEdits.Clear();
             }
@@ -209,10 +209,10 @@ namespace EunSung.TeamForge
                 foreach (var state in Authoritative.SceneSnapshot(sceneId))
                     LastShared.Rows[Key(sceneId, state.ObjectId)] = PlayEdits.TryGetValue(Key(sceneId, state.ObjectId), out var waits) ? waits.Before : state;
             }
-            if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
-                LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);
             foreach (var pending in AllPending())
             {
+                if (pending.Kind == "delete_object" && !pending.AuthorityBeforeLocalMutation && LastShared.SceneIds.Contains(pending.SceneId))
+                    LastShared.OwnDeletions.Add(Key(pending.SceneId, pending.ObjectId));
                 if (pending.Edit is { } edit && LastShared.SceneIds.Contains(edit.sceneId)) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
                 if (pending.Kind != "create_object" || pending.AuthorityBeforeLocalMutation || !LastShared.SceneIds.Contains(pending.SceneId)) continue;
                 LastShared.OwnCreation.Add(Key(pending.SceneId, pending.ObjectId));
@@ -225,26 +225,26 @@ namespace EunSung.TeamForge
         // deletion must not take away what the user brought back.
         private static TeamForgeHierarchyTombstoneRecord[] WithoutUndoneDeletion(TeamForgeHierarchyTombstoneRecord[] tombstones)
         {
-            if (!(LastShared.OwnDeletion is { } own)) return tombstones;
-            var tree = new HashSet<string>(StringComparer.Ordinal) { own.ObjectId };
+            if (LastShared.OwnDeletions.Count == 0) return tombstones;
+            var tree = new HashSet<string>(LastShared.OwnDeletions, StringComparer.Ordinal);
             for (var count = 0; count != tree.Count;)
             {
                 count = tree.Count;
                 foreach (var row in LastShared.Rows.Values)
-                    if (row.SceneId == own.SceneId && tree.Contains(row.ParentObjectId)) tree.Add(row.ObjectId);
+                    if (tree.Contains(Key(row.SceneId, row.ParentObjectId))) tree.Add(Key(row.SceneId, row.ObjectId));
             }
             var undone = new Dictionary<string, GameObject>(StringComparer.Ordinal);
             foreach (var row in tombstones)
-                if (row != null && row.sceneId == own.SceneId && tree.Contains(row.objectId) &&
-                    TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null) undone[row.objectId] = target;
+                if (row != null && tree.Contains(Key(row.sceneId, row.objectId)) &&
+                    TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null) undone[Key(row.sceneId, row.objectId)] = target;
             foreach (var pair in undone)
             {
-                LastShared.Rows.Remove(Key(own.SceneId, pair.Key));
+                LastShared.Rows.Remove(pair.Key);
                 LastShared.BroughtBack.Add(pair.Value);
-                TeamForgeHierarchyIdentityRegistry.Forget(pair.Key);
+                TeamForgeHierarchyIdentityRegistry.Forget(SplitKey(pair.Key).Item2);
             }
             return undone.Count == 0 ? tombstones
-                : Array.FindAll(tombstones, row => row == null || row.sceneId != own.SceneId || !undone.ContainsKey(row.objectId));
+                : Array.FindAll(tombstones, row => row == null || !undone.ContainsKey(Key(row.sceneId, row.objectId)));
         }
 
         // Its file can be older than what was shared.
@@ -255,6 +255,7 @@ namespace EunSung.TeamForge
             LastShared.FromFile.Remove(sceneId);
             LastShared.Unrecorded.Remove(sceneId);
             LastShared.AsInFile.Remove(sceneId);
+            LastShared.OwnDeletions.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
             LastShared.OwnCreation.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
             foreach (var key in new List<string>(LastShared.OwnEdits.Keys))
                 if (LastShared.OwnEdits[key].sceneId == sceneId) LastShared.OwnEdits.Remove(key);

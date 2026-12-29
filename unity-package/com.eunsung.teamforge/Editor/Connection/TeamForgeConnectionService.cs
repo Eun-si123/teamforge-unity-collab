@@ -1873,6 +1873,11 @@ namespace EunSung.TeamForge
                 return false;
             }
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
+            if (!inParts && _maxInboundMessageBytes > 0 && prepared.Length > _maxInboundMessageBytes / 3 && Encoding.UTF8.GetByteCount(prepared) is var size && size > _maxInboundMessageBytes)
+            {
+                WarnHierarchyTooLarge(operation, size, _maxInboundMessageBytes);
+                return false;
+            }
             TeamForgeSharedDeletes.NoteUse(json);
             if (isBatched)
             {

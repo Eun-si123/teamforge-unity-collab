@@ -132,7 +132,7 @@ namespace EunSung.TeamForge
         private static void NoteNewScene(Scene scene)
         {
             if (!_wasConnected || _recoveryBlocked || !scene.IsValid() || !TryGetSceneId(scene, out var sceneId) ||
-                AuthoritativeSceneIds.Contains(sceneId)) return;
+                AuthoritativeSceneIds.Contains(sceneId) || !TeamForgeNewAssets.IsNewScene(sceneId, scene.path)) return;
             _newSceneSaved = true;
             _scanScheduled = true;
         }

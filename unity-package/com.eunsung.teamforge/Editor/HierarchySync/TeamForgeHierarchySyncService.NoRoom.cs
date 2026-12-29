@@ -15,6 +15,9 @@ namespace EunSung.TeamForge
             // large for one message stays until someone unpacks it.
             internal static readonly Dictionary<GameObject, int> Objects = new Dictionary<GameObject, int>();
             internal static readonly HashSet<GameObject> TooLarge = new HashSet<GameObject>();
+            // An answer has more of each part than what was sent.
+            internal const int PartsOfLargeInstance = 500;
+            internal static bool HasAny => Objects.Count + TooLarge.Count != 0;
 
             internal static void Clear()
             {
@@ -45,6 +48,7 @@ namespace EunSung.TeamForge
                 // It was sent together with the object that it is in.
                 if (target.transform.parent == null || !HasNoRoom(target.transform.parent.gameObject)) return false;
             }
+            else if (reason == "hierarchy_snapshot_size_limit" && refused.PartIds.Length > NoRoom.PartsOfLargeInstance) NoteTooLarge(refused.ObjectId);
             else if (reason == "hierarchy_object_limit" || reason == "hierarchy_snapshot_size_limit")
             {
                 NoRoom.Objects[target] = Authoritative.Count;
@@ -82,24 +86,13 @@ namespace EunSung.TeamForge
                 $"Scene '{name}'이(가) 공유되지 않습니다. " + (isFull ? "이 Session에 담을 수 있는 것보다 오브젝트가 많습니다." : $"Host가 받지 않았습니다({reason}). 다시 연결하면 한 번 더 시도합니다."));
         }
 
-        // Teammates have the saved Scene, and what is not saved in it would be lost to theirs.
-        private static bool KeepsUnsavedWork(List<TeamForgeHierarchyState> states, HashSet<string> sceneIds, out string error)
-        {
-            error = null;
-            foreach (var sceneId in sceneIds)
-            {
-                if (AuthoritativeSceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out var scene) || !TeamForgeSceneEdits.CanBeIn(scene)) continue;
-                TeamForgeHierarchyState posed = null;
-                if (!DirtySceneHierarchyMatchesAuthoritative(scene, sceneId, states, default, ref posed, out error)) return true;
-            }
-            return false;
-        }
-
         private static void NoteUnsavedScene(UnityEngine.SceneManagement.Scene scene, string sceneId)
         {
             if (TeamForgeSceneEdits.CanBeIn(scene))
-                TeamForgeDifferences.Add(sceneId, $"Scene '{scene.name}' is NOT shared yet: it had unsaved changes when you connected. Save it to share it.",
-                    $"Scene '{scene.name}'은(는) 아직 공유되지 않습니다. 연결할 때 저장하지 않은 변경이 있었습니다. 저장하면 공유됩니다.");
+                TeamForgeDifferences.Add(sceneId, $"Scene '{scene.name}' is NOT shared yet: it had unsaved changes when you connected. " +
+                    "When a teammate opens it, values that you changed in it are replaced by theirs. To keep yours, save it and let the Host publish the Project again.",
+                    $"Scene '{scene.name}'은(는) 아직 공유되지 않습니다. 연결할 때 저장하지 않은 변경이 있었습니다. " +
+                    "팀원이 이 Scene을 열면 내가 바꾼 값이 팀원 쪽 값으로 바뀝니다. 지키려면 저장한 뒤 Host가 Project를 다시 올려야 합니다.");
         }
     }
 }
