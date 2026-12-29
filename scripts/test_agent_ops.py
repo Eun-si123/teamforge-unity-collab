@@ -91,6 +91,37 @@ class AgentOpsTests(unittest.TestCase):
         self.assertEqual(row['status'], 'WORKTREE_REVIEW_REQUIRED')
         self.assertEqual(row['worktree_changes'], 1)
 
+    def test_committed_unicode_and_newline_paths_trigger_review(self):
+        names = ['src/한글.py', 'src/line\nbreak.py']
+        for name in names:
+            (self.root / name).write_text('x = 1\n')
+        ops.git('add', 'src')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid',
+                'commit', '-m', 'new source names')
+        self.commit_review_receipt()
+        base = ops.git('rev-parse', 'HEAD')
+        for name in names:
+            (self.root / name).write_text('x = 2\n')
+        ops.git('add', 'src')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid',
+                'commit', '-m', 'actual reviewed source changes')
+        row = ops.scan()['areas'][0]
+        self.assertEqual(row['worktree_changes'], 0)
+        self.assertEqual(row['changes_since_review'], 2)
+        self.assertEqual(row['status'], 'NEEDS_REINSPECTION')
+        self.assertEqual(set(ops.changed(base)), set(names))
+
+    def test_committed_move_preserves_both_review_paths(self):
+        self.commit_review_receipt()
+        base = ops.git('rev-parse', 'HEAD')
+        (self.root / 'src' / 'keep.py').write_text('x = 4\n')
+        ops.git('add', 'src/keep.py')
+        ops.git('mv', 'src/main.py', 'moved.py')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid',
+                'commit', '-m', 'move source out of area')
+        self.assertEqual(set(ops.changed(base)), {'src/main.py', 'moved.py', 'src/keep.py'})
+        self.assertEqual(ops.scan()['areas'][0]['changes_since_review'], 2)
+
     def test_no_receipt_on_dirty_worktree(self):
         (self.root / 'src' / 'main.py').write_text('changed\n')
         with self.assertRaisesRegex(RuntimeError, 'dirty worktree'):

@@ -48,7 +48,7 @@ def belongs(filename, prefixes):
 
 def changed(base):
     # Triple-dot uses the merge base; shallow/local clones without it fail closed.
-    return [p for p in git('diff', '--name-only', f'{base}...HEAD', '--').splitlines() if p]
+    return nul_git_paths('diff', '--name-only', '-z', '--no-renames', f'{base}...HEAD', '--')
 
 
 def age_and_changes(area, paths, receipt):
@@ -59,7 +59,7 @@ def age_and_changes(area, paths, receipt):
         return None, 'invalid-receipt'
     if subprocess.run(['git', '-C', str(ROOT), 'merge-base', '--is-ancestor', sha, 'HEAD'], capture_output=True).returncode:
         return None, 'nonancestor-or-missing-commit'
-    count = len([p for p in git('diff', '--name-only', sha, 'HEAD', '--', *paths).splitlines() if belongs(p, paths)])
+    count = sum(belongs(p, paths) for p in nul_git_paths('diff', '--name-only', '-z', '--no-renames', sha, 'HEAD', '--', *paths))
     return count, None
 
 
@@ -168,7 +168,7 @@ def nul_git_paths(*args):
     run = subprocess.run(['git', '--no-optional-locks', '-C', str(ROOT), *args],
                          capture_output=True)
     if run.returncode:
-        raise RuntimeError(f'git {args[0]} failed; worktree evidence unavailable')
+        raise RuntimeError(f'git {args[0]} failed; Git path evidence unavailable')
     if run.stdout and not run.stdout.endswith(b'\0'):
         raise RuntimeError('Incomplete Git path output')
     return [os.fsdecode(entry) for entry in run.stdout.split(b'\0')[:-1]]
