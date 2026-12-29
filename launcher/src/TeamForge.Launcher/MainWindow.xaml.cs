@@ -1176,7 +1176,16 @@ public partial class MainWindow : Window
 
     private string RequireManagedRoot()
     {
-        return DestinationPolicy.ValidateManagedRoot(DestinationTextBox.Text, AppContext.BaseDirectory);
+        try
+        {
+            return DestinationPolicy.ValidateManagedRoot(DestinationTextBox.Text, AppContext.BaseDirectory);
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Local validation happens before the bridge sees the invite or starts a receive.
+            throw new BridgeException("destination_invalid", "Choose a different TeamForge Projects folder.",
+                "Choose a Projects folder.", exception.Message);
+        }
     }
 
     private void SetReceiving(bool receiving)
@@ -1336,7 +1345,9 @@ public partial class MainWindow : Window
         FailureCodeText.Text = $"Code: {safeCode}";
         FailureBorder.Visibility = Visibility.Visible;
         SetRecoveryActionVisibility(presentation.Actions);
-        StatusText.Text = string.IsNullOrWhiteSpace(safeMessage) ? presentation.Title : safeMessage;
+        // Folder recovery uses the stable code, even if an older Runtime reports a generic path-length message.
+        StatusText.Text = presentation.Actions.Contains(RecoveryActionKind.ChooseProjectsFolder) || string.IsNullOrWhiteSpace(safeMessage)
+            ? presentation.Title : safeMessage;
         AppendDiagnostic($"{safeCode}: {advancedDetail}");
     }
 
@@ -1408,7 +1419,10 @@ public partial class MainWindow : Window
         _offerExistingRecovery = selected.Contains(RecoveryActionKind.OpenExistingVerifiedProject);
         UpdateExistingRecoveryAction();
         ChooseUnityRecoveryButton.Visibility = selected.Contains(RecoveryActionKind.ChooseUnityExecutable) ? Visibility.Visible : Visibility.Collapsed;
-        ChooseShorterLocationButton.Visibility = selected.Contains(RecoveryActionKind.ChooseShorterProjectLocation) ? Visibility.Visible : Visibility.Collapsed;
+        var chooseProjectsFolder = selected.Contains(RecoveryActionKind.ChooseProjectsFolder);
+        ChooseShorterLocationButton.Content = chooseProjectsFolder ? "Choose a Projects folder" : "Choose a shorter project location";
+        ChooseShorterLocationButton.Visibility = chooseProjectsFolder || selected.Contains(RecoveryActionKind.ChooseShorterProjectLocation)
+            ? Visibility.Visible : Visibility.Collapsed;
         CopyDiagnosticsRecoveryButton.Visibility = Visibility.Visible;
     }
 
