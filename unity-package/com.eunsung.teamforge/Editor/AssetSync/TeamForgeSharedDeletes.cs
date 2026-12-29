@@ -108,7 +108,8 @@ namespace EunSung.TeamForge
             foreach (var (guid, _) in gone) Gone.Add(guid);
             if (gone.Count > MaximumAtOnce)
             {
-                TeamForgeAssetEditService.Notice("many deleted", $"{gone.Count} files were deleted together in your Project only. Teammates keep them until the next Project Baseline.");
+                TeamForgeAssetEditService.Notice("many deleted", $"{gone.Count} files were deleted together in your Project only. Teammates keep them until the next Project Baseline.",
+                    $"파일 {gone.Count}개를 한꺼번에 지워서 내 프로젝트에서만 지워졌습니다. 팀원에게는 Host가 Project를 다시 올릴 때까지 남아 있습니다.");
                 return;
             }
             // Also one that a teammate deleted first.
@@ -194,7 +195,8 @@ namespace EunSung.TeamForge
             InFlight.Clear();
             _requestId = null;
             if (path != null) TeamForgeAssetEditService.Notice("deletes refused", $"Teammates are not told that '{path}' was deleted: " +
-                (error.code == "asset_deletes_limit" ? "this Session cannot hold more deleted files." : "the Coordinator did not take it."));
+                (error.code == "asset_deletes_limit" ? "this Session cannot hold more deleted files." : "the Coordinator did not take it."),
+                $"'{path}'을(를) 지운 것은 팀원에게 알리지 못했습니다. " + (error.code == "asset_deletes_limit" ? "이 Session에서 알릴 수 있는 수를 넘었습니다." : "Session이 받지 않았습니다."));
         }
 
         private static void Receive(TeamForgeAssetDeleteDto file)

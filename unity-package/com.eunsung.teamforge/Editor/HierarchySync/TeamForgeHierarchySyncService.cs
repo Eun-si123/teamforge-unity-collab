@@ -306,6 +306,9 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.DestroyGameObjectHierarchy:
                     case ObjectChangeKind.ChangeGameObjectParent:
                     case ObjectChangeKind.ChangeChildrenOrder:
+                    case ObjectChangeKind.ChangeRootOrder:
+                    case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
+                    case ObjectChangeKind.UpdatePrefabInstances:
                         _scanScheduled = true;
                         LastLook.NextAt = 0.0;
                         return;
@@ -334,7 +337,7 @@ namespace EunSung.TeamForge
 
         private static void OnHierarchyChanged()
         {
-            if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges)
+            if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges && !LastLook.IsToldOfTeammate())
             {
                 _scanScheduled = true;
             }
@@ -365,7 +368,8 @@ namespace EunSung.TeamForge
             if (_wasConnected)
             {
                 _scanScheduled = true;
-                if (_receivedSnapshot && !_recoveryBlocked)
+                // Also after a stop: its file is no edit of what was shared since.
+                if (_receivedSnapshot)
                 {
                     // Reopening a Scene replaces its native instances. Track the new instances
                     // before the next user edit, including while Collider admission is pending.
@@ -380,7 +384,7 @@ namespace EunSung.TeamForge
                                 LocalObjectByKey[Key(sceneId, state.ObjectId)] = target;
                         }
                     }
-                    TrySeedMissingCleanScenes();
+                    if (!_recoveryBlocked) TrySeedMissingCleanScenes();
                 }
                 TeamForgeNewAssets.SceneOpened();
             }
@@ -429,6 +433,7 @@ namespace EunSung.TeamForge
             // Play Mode was called off before it began.
             if (!IsPlayScene) RejoinAfterPlay();
             RejoinForMissedChange();
+            RejoinAfterPause();
             if (_looksForSavedScenes && !IsPlayScene) TakeSavedScenes();
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
@@ -449,7 +454,7 @@ namespace EunSung.TeamForge
                 _comparesAllObjects = false;
                 EditedObjects.Clear();
             }
-            if (WaitsForConversion() || HeldChangeCanGo()) _scanScheduled = true;
+            if (WaitsForConversion() || HeldChangeCanGo() || LastLook.IsDue) _scanScheduled = true;
             if ((!_scanScheduled && !LastLook.GoesOn) || EditorApplication.timeSinceStartup < LastLook.NextAt)
             {
                 TickComponentEdits();
@@ -875,9 +880,10 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void PauseHierarchyRecovery(string detail)
+        private static void PauseHierarchyRecovery(string detail, bool canRejoin = true)
         {
             if (!_recoveryBlocked) TeamForgeDiagnostics.Warning($"Hierarchy is paused: {detail}");
+            NotePause(canRejoin);
             _recoveryBlocked = true;
             _scanScheduled = false;
             SetStatus(detail + " Hierarchy is paused. Preserve/review local changes, use manual Undo if appropriate, then disconnect/reconnect.");
@@ -1372,6 +1378,7 @@ namespace EunSung.TeamForge
             _conflictCount += 1;
             SetStatus($"Hierarchy snapshot rejected: {error}");
             TeamForgeDiagnostics.Warning($"Hierarchy snapshot rejected: {error}");
+            if (!_receivedSnapshot) SetStopped(true);
         }
 
         private static bool ValidText(string value, int maximumLength)

@@ -47,6 +47,7 @@ namespace EunSung.TeamForge
         private Button _leaveButton;
         private Button _fixButton;
         private Label _recoveryCodeValue;
+        private Button _rejoinButton;
         private Label _technicalDetailValue;
         private string _lastRecoveryCode = "none";
         private string _lastRecoveryDetail = string.Empty;
@@ -87,6 +88,8 @@ namespace EunSung.TeamForge
             TeamForgeSharedPackages.Changed += RefreshSharedPackages;
             TeamForgeSharedScripts.Changed += RefreshSharedScripts;
             TeamForgeSharedDeletes.Changed += RefreshSharedDeletes;
+            TeamForgeDifferences.Changed += RefreshDifferences;
+            TeamForgeHierarchySyncService.StoppedChanged += Refresh;
         }
 
         private void OnDisable()
@@ -101,6 +104,8 @@ namespace EunSung.TeamForge
             TeamForgeSharedPackages.Changed -= RefreshSharedPackages;
             TeamForgeSharedScripts.Changed -= RefreshSharedScripts;
             TeamForgeSharedDeletes.Changed -= RefreshSharedDeletes;
+            TeamForgeDifferences.Changed -= RefreshDifferences;
+            TeamForgeHierarchySyncService.StoppedChanged -= Refresh;
         }
 
         public void CreateGUI()
@@ -163,9 +168,14 @@ namespace EunSung.TeamForge
             _hierarchyDelayNotice.style.whiteSpace = WhiteSpace.Normal;
             _hierarchyDelayNotice.style.marginTop = 4;
             statusCard.Add(_hierarchyDelayNotice);
+            _rejoinButton = new Button(TeamForgeHierarchySyncService.RejoinNow) { text = T("Connect again", "다시 연결") };
+            _rejoinButton.style.marginTop = 6;
+            _rejoinButton.style.display = DisplayStyle.None;
+            LargeFlexButton(statusCard, _rejoinButton);
             AddSharedPackages(scroll);
             AddSharedScripts(scroll);
             AddSharedDeletes(scroll);
+            AddDifferences(scroll);
 
             Section(
                 scroll,
@@ -860,7 +870,14 @@ namespace EunSung.TeamForge
                 ? string.Empty
                 : T($"Test Lab · {role}", $"테스트 랩 · {role}");
 
-            if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
+            var isStopped = connected && TeamForgeHierarchySyncService.IsStopped;
+            if (_rejoinButton != null) _rejoinButton.style.display = isStopped ? DisplayStyle.Flex : DisplayStyle.None;
+            if (isStopped)
+            {
+                _headline.text = T("⚠ Objects are not shared now", "⚠ 오브젝트 공유가 멈췄습니다");
+                _detail.text = TeamForgeHierarchySyncService.WhyStopped(UseKorean());
+            }
+            else if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
             {
                 _headline.text = ReadyHostHeadline(state,
                     TeamForgeConnectionService.HierarchySyncAvailable && TeamForgeConnectionService.TransformSyncAvailable,

@@ -217,6 +217,8 @@ namespace EunSung.TeamForge.Tests
         private static IEnumerator WorkOfOne(Round round, Scene scene, Func<IEnumerator> drop, Func<IEnumerator> connect, Reloaded reloaded = null)
         {
             if (reloaded == null) Undo.ClearAll();
+            // Half of them as in a large Scene, where the whole of it is not looked at as often.
+            TeamForgeHierarchySyncService.LargeSceneObjects = round.seed % 2 == 0 ? 500 : 0;
             var random = new System.Random((_isSecondEditor ? round.seed * 31 + 7 : round.seed) + (reloaded?.step ?? 0) * 977);
             var tower = round.prefab.Length == 0 ? null : AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab);
             var (done, away) = (0, 0);
@@ -596,6 +598,8 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
             }
             var text = new StringBuilder();
+            // It heals, but something did not fit together, and never should.
+            if (TeamForgeHierarchySyncService.PausedLately != 0) text.AppendLine($"The Hierarchy stopped {TeamForgeHierarchySyncService.PausedLately} times, last with process {System.Diagnostics.Process.GetCurrentProcess().Id}.");
             void Add(Transform item, string indent)
             {
                 var target = item.gameObject;

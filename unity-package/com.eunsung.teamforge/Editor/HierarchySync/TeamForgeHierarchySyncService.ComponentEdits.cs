@@ -366,8 +366,7 @@ namespace EunSung.TeamForge
                 if (Authority.Locks.TryGet(state.SceneId, state.ObjectId, out var held) && held.ownerConnectionId != Authority.ConnectionId)
                 {
                     ComponentEdits.NotBefore[key] = now + RetrySeconds;
-                    NoticeComponentEdit("lock:" + key + held.ownerConnectionId, false,
-                        $"Your change to '{state.Name}' is shared when {held.ownerDisplayName} is done with it.");
+                    NoticeComponentEdit("lock:" + key + held.ownerConnectionId, $"Your change to '{state.Name}' is shared when {held.ownerDisplayName} is done with it.");
                     continue;
                 }
                 if (SendComponentEditsOf(target, state, key, now) && (--atOnce == 0 || ComponentEdits.InFlight.Count >= inFlight)) return;
@@ -420,25 +419,32 @@ namespace EunSung.TeamForge
                 // refused does not take the other with it.
                 if (!whole && (!ComponentEdits.Tracker.IsChanged(component) || types.Count != 0)) continue;
                 if (alone && !whole && edits.Count != 0) continue;
+                TeamForgeComponentProperties.Place(component, out var index, out _);
                 var label = $"{component.GetType().Name} on '{state.Name}'";
+                var korean = $"'{state.Name}'의 {component.GetType().Name}";
                 if (!whole && Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), shared => shared.whole && shared.type == type) is { } known &&
                     Array.FindAll(components, other => TeamForgeComponentProperties.TypeNameOf(other) == type).Length != known.count)
                 {
                     ComponentEdits.Tracker.ForgetChange(component);
-                    NoticeComponentEdit("count:" + type, true, $"Your change to {label} is not shared: this object has another number of them for the others.");
+                    NoticeComponentEdit("count:" + type, $"Your change to {label} is not shared: this object has another number of them for the others.",
+                        $"{korean}에서 바꾼 것은 공유되지 않습니다. 팀원에게는 이 Component의 개수가 다릅니다.", DifferenceOf(key, type, index));
                     continue;
                 }
-                TeamForgeComponentProperties.Place(component, out var index, out _);
                 var edit = ComponentEdits.Tracker.Take(component, out var local, out var large, whole,
                     Array.Find(state.ComponentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), shared => shared.type == type && shared.index == index));
+                var difference = DifferenceOf(key, type, index);
+                // Whatever kept this one here is no longer so.
+                if (!large && local == null && !ComponentEdits.Tracker.HasLocalDifference(component)) TeamForgeDifferences.Remove(difference);
                 if (large)
                 {
                     if (whole) tooLarge.Add(type);
-                    NoticeComponentEdit("size:" + component.GetType(), true, $"{label} has too many values to share. Your changes to it stay in this Scene.");
+                    NoticeComponentEdit("size:" + component.GetType(), $"{label} has too many values to share. Your changes to it stay in this Scene.",
+                        $"{korean}: 값이 너무 많아 바꾼 것을 공유할 수 없습니다.", difference);
                 }
                 if (local != null)
-                    NoticeComponentEdit("local:" + component.GetType() + local, true,
-                        $"'{local}' of {label} is not shared: it refers to something only your Scene has, or is a kind of value TeamForge cannot send.");
+                    NoticeComponentEdit("local:" + component.GetType() + local,
+                        $"'{local}' of {label} is not shared: it refers to something only your Scene has, or is a kind of value TeamForge cannot send.",
+                        $"{korean}의 '{local}' 값은 공유되지 않습니다. 내 Scene에만 있는 것을 가리키거나 TeamForge가 보낼 수 없는 값입니다.", difference);
                 if (edit != null) edits.Add(edit);
             }
             foreach (var type in tooLarge)
@@ -542,11 +548,15 @@ namespace EunSung.TeamForge
         private static bool HasWhole(TeamForgeHierarchyState state, Component component) => state.ComponentEdits != null &&
             Array.Exists(state.ComponentEdits, shared => shared.whole && shared.type == TeamForgeComponentProperties.TypeNameOf(component));
 
-        private static void NoticeComponentEdit(string key, bool warning, string message)
+        private static string DifferenceOf(string key, string type, int index = 0) => "component " + key + " " + type + (index == 0 ? string.Empty : " " + index);
+
+        // Said once for each kind, and listed for each object where teammates have something else.
+        private static void NoticeComponentEdit(string key, string message, string korean = null, string difference = null)
         {
+            if (difference != null) TeamForgeDifferences.Add(difference, message, korean);
             if (!ComponentEdits.Notices.Add(key)) return;
             SetStatus(message);
-            if (warning) TeamForgeDiagnostics.Warning(message);
+            if (difference != null) TeamForgeDiagnostics.Warning(TeamForgeEditorLanguage.UseKorean() ? korean : message);
         }
     }
 }

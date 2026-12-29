@@ -444,6 +444,7 @@ namespace EunSung.TeamForge
                 LocalObjectByKey.Remove(Key(message.sceneId, deletedObjectId));
                 UnsafePrefabKeys.Remove(Key(message.sceneId, deletedObjectId));
                 PrefabLinks.Forget(Key(message.sceneId, deletedObjectId));
+                TeamForgeDifferences.RemoveOf(DifferenceOf(Key(message.sceneId, deletedObjectId), string.Empty));
                 // Undone here before the Coordinator answered.
                 if (ownPending && TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out var back))
                 {
@@ -485,7 +486,7 @@ namespace EunSung.TeamForge
             }
             SetOrdinaryStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
             if (!_scanScheduled && ownPending && LastLook.CanGoOn(message, isRenewal)) LastLook.GoesOn = true;
-            else _scanScheduled = true;
+            else if (ownPending || !isWritten || !LastLook.WaitsAfterTeammate()) _scanScheduled = true;
             RaiseChanged();
         }
 

@@ -71,7 +71,7 @@ namespace EunSung.TeamForge
             if (unshared == null) return;
             var message = $"'{unshared}' is now in a Scene that is not shared. Your teammates keep it where it was, and everything else is still shared.";
             SetStatus(message);
-            TeamForgeDiagnostics.Warning(message);
+            TeamForgeDifferences.Warn("moved out " + unshared, message, $"'{unshared}'을(를) 공유하지 않는 Scene으로 옮겼습니다. 팀원에게는 원래 자리에 그대로 있습니다.");
         }
 
         private static bool IsSharedWhereItIs(GameObject target) => TryFindSharedRow(target, out _) ||
@@ -107,14 +107,15 @@ namespace EunSung.TeamForge
             }
             Held.ForgetScene(left);
             ReopenedSceneIds.Remove(left);
-            if (!_wasConnected || _recoveryBlocked) return;
+            if (!_wasConnected) return;
             var name = System.IO.Path.GetFileNameWithoutExtension(AssetDatabase.GUIDToAssetPath(left));
             // Its objects are not the ones teammates have there.
             if (TryGetSceneId(scene, out var savedId) && AuthoritativeSceneIds.Contains(savedId))
             {
-                PauseHierarchyRecovery($"'{name}' was saved over '{scene.name}', which is also shared.");
+                PauseHierarchyRecovery($"'{name}' was saved over '{scene.name}', which is also shared.", canRejoin: false);
                 return;
             }
+            if (_recoveryBlocked) return;
             if (savedId != null && TeamForgeNewAssets.IsNewScene(savedId, scene.path) && TeamForgeNewAssets.SceneText(savedId, scene.path) != null)
             {
                 var shared = $"'{scene.name}' is a new Scene, and your teammates get it too. They still have '{name}' as it was last shared.";
@@ -142,13 +143,19 @@ namespace EunSung.TeamForge
             text = TeamForgeNewAssets.SceneText(sceneId, scene.path);
             if (text == null)
             {
-                TeamForgeAssetEditService.Notice("scene " + sceneId, $"'{scene.name}' is not shared: only a Scene of moderate size can be during a Session. " +
-                    "Teammates get it with the next Project Baseline.");
+                TeamForgeAssetEditService.Notice(sceneId, $"'{scene.name}' is not shared: only a Scene of moderate size can be during a Session. " +
+                    "Teammates get it with the next Project Baseline.",
+                    $"Scene '{scene.name}'은(는) 공유되지 않습니다. Session 중에는 너무 크지 않은 Scene만 공유할 수 있습니다. Host가 Project를 다시 올리면 전달됩니다.");
                 return false;
             }
-            if (!(TeamForgeNewAssets.MissingIn(text) is { } missing)) return true;
+            if (!(TeamForgeNewAssets.MissingIn(text) is { } missing))
+            {
+                TeamForgeDifferences.Remove(sceneId);
+                return true;
+            }
             _newSceneWaits = true;
-            TeamForgeAssetEditService.Notice("scene " + sceneId + missing, $"'{scene.name}' is not shared yet: it uses '{missing}', which teammates do not have.");
+            TeamForgeAssetEditService.Notice("scene " + sceneId + missing, $"'{scene.name}' is not shared yet: it uses '{missing}', which teammates do not have.",
+                $"Scene '{scene.name}'은(는) 아직 공유되지 않았습니다. 팀원에게 없는 '{missing}'을(를) 씁니다.", sceneId);
             return false;
         }
     }

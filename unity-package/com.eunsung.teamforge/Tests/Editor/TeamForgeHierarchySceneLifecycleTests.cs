@@ -6648,9 +6648,16 @@ namespace EunSung.TeamForge.Tests
                 try
                 {
                     EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                    AssetDatabase.DeleteAsset(_firstPath);
-                    AssetDatabase.DeleteAsset(_secondPath);
-                    foreach (var path in _seedPaths) AssetDatabase.DeleteAsset(path);
+                    // Batch only disposable fixture teardown, never the collaboration actions under test.
+                    // Query the folder after imports resume, preserving the original emptiness guard.
+                    AssetDatabase.StartAssetEditing();
+                    try
+                    {
+                        AssetDatabase.DeleteAsset(_firstPath);
+                        AssetDatabase.DeleteAsset(_secondPath);
+                        foreach (var path in _seedPaths) AssetDatabase.DeleteAsset(path);
+                    }
+                    finally { AssetDatabase.StopAssetEditing(); }
                     if (AssetDatabase.IsValidFolder(Folder) && AssetDatabase.FindAssets(string.Empty, new[] { Folder }).Length == 0)
                         AssetDatabase.DeleteAsset(Folder);
                 }
