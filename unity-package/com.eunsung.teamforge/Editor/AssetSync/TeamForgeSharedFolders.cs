@@ -9,7 +9,7 @@ namespace EunSung.TeamForge
     // too, also while it is empty, and it is the same one for everyone (#1143): a Sprite Atlas and
     // version control know a folder by its GUID. The Session has them as the values of an asset
     // that no Project has, as with the settings of the Project: "folder.<GUID>" says where it is.
-    // One that someone deletes stays for the others, as files do. Who joins later does not get it.
+    // One that someone deletes goes for everyone when nothing is in it, and else stays with its files.
     internal static class TeamForgeSharedFolders
     {
         internal const string Reference = "7eaf0e9e1a9e4a3e8d10000000001143:13";
@@ -25,6 +25,8 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, string> Sent = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly HashSet<string> ToSend = new HashSet<string>(StringComparer.Ordinal);
         private static readonly HashSet<string> ToPlace = new HashSet<string>(StringComparer.Ordinal);
+        // Where teammates deleted one.
+        private static readonly HashSet<string> ToRemove = new HashSet<string>(StringComparer.Ordinal);
         private static double _nextTry;
 
         internal static void Clear()
@@ -33,6 +35,7 @@ namespace EunSung.TeamForge
             Places.Clear();
             ToSend.Clear();
             ToPlace.Clear();
+            ToRemove.Clear();
             _nextTry = 0;
         }
 
@@ -53,6 +56,7 @@ namespace EunSung.TeamForge
         internal static void Update()
         {
             if (ToSend.Count != 0) Send();
+            if (ToRemove.Count != 0) RemoveEmpty();
             if (ToPlace.Count == 0 || EditorApplication.timeSinceStartup < _nextTry) return;
             var made = new List<string>();
             // A folder before those in it.
@@ -73,6 +77,18 @@ namespace EunSung.TeamForge
             }
             if (ToPlace.Count != 0) _nextTry = EditorApplication.timeSinceStartup + RetrySeconds;
             if (made.Count != 0) TeamForgeDiagnostics.Info($"Made or moved {made.Count} folder(s) as a teammate did: {string.Join(", ", made)}");
+        }
+
+        private static void RemoveEmpty()
+        {
+            var paths = new List<string>();
+            foreach (var guid in ToRemove)
+                if (AssetDatabase.GUIDToAssetPath(guid) is var path && AssetDatabase.IsValidFolder(path)) paths.Add(path);
+            ToRemove.Clear();
+            // What is in a folder before the folder.
+            paths.Sort((one, other) => other.Length.CompareTo(one.Length));
+            foreach (var path in paths)
+                if (Directory.Exists(path) && Directory.GetFileSystemEntries(path).Length == 0) AssetDatabase.DeleteAsset(path);
         }
 
         // Before a file goes to teammates, so that they make its folder with the same GUID.
@@ -129,11 +145,12 @@ namespace EunSung.TeamForge
                 if (!TeamForgeMediaFiles.IsGuid(guid) || (value.kind != TeamForgeAssetEdits.Gone && !IsFolderPath(value.value))) continue;
                 if (isOwn && Sent.TryGetValue(guid, out var sent) && sent == value.value) Sent.Remove(guid);
                 ToPlace.Remove(guid);
+                ToRemove.Remove(guid);
                 if (value.kind == TeamForgeAssetEdits.Gone) Places.Remove(guid);
                 else Places[guid] = value.value;
-                if (isOwn || value.kind == TeamForgeAssetEdits.Gone) continue;
                 // What this user did with it since goes out next, and is what counts then.
-                if (!ToSend.Contains(guid) && !Sent.ContainsKey(guid)) ToPlace.Add(guid);
+                if (isOwn || ToSend.Contains(guid) || Sent.ContainsKey(guid)) continue;
+                (value.kind == TeamForgeAssetEdits.Gone ? ToRemove : ToPlace).Add(guid);
             }
         }
 

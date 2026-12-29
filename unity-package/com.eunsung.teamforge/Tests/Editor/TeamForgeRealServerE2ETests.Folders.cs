@@ -66,10 +66,12 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => SharedPlaceOf(images) == home + "/Pictures" && SharedPlaceOf(walls) == home + "/Pictures/\uBCBD", "my new name");
                 AssetDatabase.DeleteAsset(PlaceOf(walls));
                 yield return Until(() => SharedPlaceOf(walls) == null, "that one is gone");
-                teammate.PlaceFolders((steps, null));
-                yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+                teammate.PlaceFolders((steps, null), (paints, null));
+                yield return Until(() => !Directory.Exists(home + "/Noise/Steps"), "the teammate's deletion of an empty one");
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                Assert.That(PlaceOf(steps), Is.EqualTo(home + "/Noise/Steps"), "What a teammate deletes stays here.");
+                Assert.That(PlaceOf(paint), Is.EqualTo(home + "/Colors/Red.mat"), "Nothing with a file in it is deleted here.");
+                teammate.PlaceFolders((paints, home + "/Colors"));
+                yield return Until(() => teammate.IsAnswered, "the teammate's answer");
                 Assert.That(SharedPlaceOf(sounds), Is.EqualTo(home + "/Noise"), "Nothing of the teammate's went back.");
 
                 // Who joins later gets what there is.
