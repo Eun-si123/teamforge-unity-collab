@@ -43,8 +43,10 @@ namespace EunSung.TeamForge.Tests
             internal bool HasTwoScenes => seed % 1000000 >= 100000;
             // And one of them is renamed and put into other folders.
             internal bool MovesScenes => seed % 1000000 >= 200000;
-            internal bool Reloads => seed >= 1000000;
-            internal bool Restarts => seed >= 2000000;
+            internal bool Reloads => seed % 10000000 >= 1000000;
+            internal bool Restarts => seed % 10000000 >= 2000000;
+            // Something does not fit together now and then, and each joins again by itself.
+            internal bool HasStops => seed >= 10000000;
             // Where it is now.
             internal string Cave => AssetDatabase.GUIDToAssetPath(cave);
         }
@@ -221,7 +223,7 @@ namespace EunSung.TeamForge.Tests
             TeamForgeHierarchySyncService.LargeSceneObjects = round.seed % 2 == 0 ? 500 : 0;
             var random = new System.Random((_isSecondEditor ? round.seed * 31 + 7 : round.seed) + (reloaded?.step ?? 0) * 977);
             var tower = round.prefab.Length == 0 ? null : AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab);
-            var (done, away) = (0, 0);
+            var (done, away, stops) = (0, 0, 0);
             if (reloaded != null) (done, away) = (reloaded.done, 1 + random.Next(6));
             for (var step = reloaded?.step ?? 0; step < StepsOfTwo; step++)
             {
@@ -248,6 +250,12 @@ namespace EunSung.TeamForge.Tests
                     // Nothing after this is run.
                     for (var end = EditorApplication.timeSinceStartup + 120; EditorApplication.timeSinceStartup < end;) yield return null;
                     throw new TimeoutException("The scripts were not loaded again.");
+                }
+                if (round.HasStops && away == 0 && stops < 2 && TeamForgeHierarchySyncService.SnapshotReady && random.Next(12) == 0)
+                {
+                    Debug.Log($"~ {round.seed}.{step}: the Hierarchy stops");
+                    Pause.Invoke(null, new object[] { "This is a test.", true });
+                    stops++;
                 }
                 if (away == 0 && random.Next(25) == 0)
                 {
@@ -290,6 +298,7 @@ namespace EunSung.TeamForge.Tests
             Selection.activeObject = null;
             if (round.HasTwoScenes && !CaveOf(round).isLoaded) EditorSceneManager.OpenScene(round.Cave, OpenSceneMode.Additive);
             if (away > 0) yield return connect();
+            if (round.HasStops) yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "to be back after a stop");
         }
 
         // Without what 2D physics has: Unity allows it and that of 3D on one object only when
@@ -599,7 +608,7 @@ namespace EunSung.TeamForge.Tests
             }
             var text = new StringBuilder();
             // It heals, but something did not fit together, and never should.
-            if (TeamForgeHierarchySyncService.PausedLately != 0) text.AppendLine($"The Hierarchy stopped {TeamForgeHierarchySyncService.PausedLately} times, last with process {System.Diagnostics.Process.GetCurrentProcess().Id}.");
+            if (TeamForgeHierarchySyncService.PausedLately != 0 && !round.HasStops) text.AppendLine($"The Hierarchy stopped {TeamForgeHierarchySyncService.PausedLately} times, last with process {System.Diagnostics.Process.GetCurrentProcess().Id}.");
             void Add(Transform item, string indent)
             {
                 var target = item.gameObject;
