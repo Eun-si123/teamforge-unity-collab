@@ -61,8 +61,7 @@ public static partial class PathSafety
                 continue;
             }
 
-            var attributes = File.GetAttributes(current);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            if (CloudFolder.IsLink(current, File.GetAttributes(current)))
             {
                 throw new InvalidDataException($"A symbolic link or reparse point is not allowed: {current}");
             }
@@ -78,7 +77,7 @@ public static partial class PathSafety
 
         RequireNoReparsePointsOnExistingPath(path);
         var info = new FileInfo(path);
-        if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+        if (!info.Exists || (info.Attributes & FileAttributes.Directory) != 0 || CloudFolder.IsLink(path, info.Attributes))
         {
             throw new InvalidDataException("The expected regular file is missing or unsafe.");
         }

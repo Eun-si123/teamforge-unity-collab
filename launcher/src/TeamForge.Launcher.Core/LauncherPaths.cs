@@ -26,8 +26,8 @@ public static class LauncherPaths
         // Windows can resolve UserProfile even when Documents is unavailable.
         // Use the same short profile location as the path-budget fallback, but
         // never invent a location from the process's working directory.
-        // The same goes for a Documents folder that OneDrive keeps: Windows shows that as a link, where
-        // no Project is received, so a Guest could not get past the invitation with the default.
+        // The same goes for a Documents folder that OneDrive keeps: no Project is
+        // received there, so a Guest could not get past the invitation with the default.
         var defaultProjectsRoot = (string.IsNullOrEmpty(legacyProjectsRoot) || IsBehindLink(legacyProjectsRoot)) &&
             !string.IsNullOrWhiteSpace(profile) && Path.IsPathFullyQualified(profile)
                 ? shortProfileRoot
@@ -52,7 +52,7 @@ public static class LauncherPaths
         try
         {
             PathSafety.RequireNoReparsePointsOnExistingPath(path);
-            return false;
+            return CloudFolder.IsKept(path);
         }
         catch (InvalidDataException)
         {

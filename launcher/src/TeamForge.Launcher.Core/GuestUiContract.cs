@@ -189,6 +189,12 @@ public static class DestinationPolicy
         }
 
         PathSafety.RequireNoReparsePointsOnExistingPath(root);
+        // Unity's Library is gigabytes of files that change all the time. A sync app would upload them and
+        // hold them open while Unity or a new revision needs them.
+        if (CloudFolder.IsKept(root))
+        {
+            throw new InvalidDataException("The TeamForge projects folder cannot be one that OneDrive or another app keeps in sync.");
+        }
         return root;
     }
 

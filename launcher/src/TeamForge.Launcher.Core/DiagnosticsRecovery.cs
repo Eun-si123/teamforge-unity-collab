@@ -226,7 +226,7 @@ public static partial class RecoveryUx
             case "unsafe_guest_destination":
             case "invalid_guest_destination":
                 title = "TeamForge cannot use this Projects folder";
-                message = "Choose an ordinary local folder on this PC, not a drive root, file, or link. Leave existing files untouched.";
+                message = "Choose an ordinary local folder on this PC, not a drive root, file, link, or a folder that OneDrive keeps in sync (often the Desktop and Documents). Leave existing files untouched.";
                 actions.Add(RecoveryActionKind.ChooseProjectsFolder);
                 break;
             case "destination_overlaps_runtime":

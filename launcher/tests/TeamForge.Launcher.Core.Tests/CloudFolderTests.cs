@@ -1,0 +1,130 @@
+using System.Runtime.InteropServices;
+using TeamForge.Launcher.Core;
+
+/// <summary>A folder that a sync app keeps, made the way OneDrive makes one, is no link. A junction still is.</summary>
+internal static class CloudFolderTests
+{
+    public static async Task RunAsync()
+    {
+        Require(CloudFolder.IsCloudTag(0x9000001A) && CloudFolder.IsCloudTag(0x9000601A) && CloudFolder.IsCloudTag(0x9000F01A),
+            "every tag of a synced folder");
+        Require(!CloudFolder.IsCloudTag(0xA0000003) && !CloudFolder.IsCloudTag(0xA000000C) && !CloudFolder.IsCloudTag(0) &&
+            !CloudFolder.IsCloudTag(0x8000001B), "a junction, a symbolic link, nothing, a store app alias");
+        if (!OperatingSystem.IsWindows()) return;
+
+        var root = Path.Combine(Path.GetTempPath(), "tf-cloud-" + Guid.NewGuid().ToString("N"));
+        var synced = Path.Combine(root, "OneDrive");
+        var project = Path.Combine(synced, "Desktop", "Launcher");
+        Directory.CreateDirectory(project);
+        var file = Path.Combine(project, "runtime.txt");
+        await File.WriteAllTextAsync(file, "text");
+        var registered = false;
+        try
+        {
+            var junction = Path.Combine(root, "junction");
+            WindowsJunction.Create(junction, project);
+            Refused(() => PathSafety.RequireNoReparsePointsOnExistingPath(junction));
+            Refused(() => PathSafety.RequireRegularFile(Path.Combine(junction, "runtime.txt"), 1024));
+            Directory.Delete(junction);
+
+            registered = TryRegister(synced, out var problem);
+            if (!registered)
+            {
+                Console.WriteLine($"SKIP synced folder: Windows made none here ({problem})");
+                return;
+            }
+            var flagged = (File.GetAttributes(synced) & FileAttributes.ReparsePoint) != 0;
+            Console.WriteLine($"PASS synced folder made, shown as a reparse point: {flagged}");
+            PathSafety.RequireNoReparsePointsOnExistingPath(project);
+            PathSafety.RequireRegularFile(file, 1024);
+
+            // The Launcher runs from there, but a Project is received elsewhere.
+            if (flagged)
+            {
+                Require(CloudFolder.IsKept(project) && !CloudFolder.IsKept(root), "which folder is kept in sync");
+                Refused(() => DestinationPolicy.ValidateManagedRoot(project, root + "-launcher", _ => DriveType.Fixed));
+                Require(LauncherPaths.FromKnownFolders(Path.Combine(synced, "Documents"), Path.Combine(root, "AppData", "Local"), root)
+                    .DefaultProjectsRoot == Path.Combine(root, "TF"), "the folder offered to a Guest");
+            }
+
+            var inside = Path.Combine(synced, "junction");
+            WindowsJunction.Create(inside, project);
+            Refused(() => PathSafety.RequireNoReparsePointsOnExistingPath(inside));
+            Directory.Delete(inside);
+        }
+        finally
+        {
+            if (registered) CfUnregisterSyncRoot(synced);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static bool TryRegister(string path, out string problem)
+    {
+        problem = string.Empty;
+        var registration = new SyncRegistration
+        {
+            StructSize = (uint)Marshal.SizeOf<SyncRegistration>(), ProviderName = "TeamForge test", ProviderVersion = "1",
+            ProviderId = Guid.NewGuid(),
+        };
+        var policies = new SyncPolicies
+        {
+            StructSize = (uint)Marshal.SizeOf<SyncPolicies>(), Hydration = 3, Population = 3, // Both ALWAYS_FULL: nothing is asked of the test.
+        };
+        try
+        {
+            var result = CfRegisterSyncRoot(path, ref registration, ref policies, 0);
+            if (result == 0) return true;
+            problem = "0x" + result.ToString("X8");
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
+        {
+            problem = exception.GetType().Name;
+        }
+        return false;
+    }
+
+    private static void Refused(Action action)
+    {
+        try { action(); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("A link was not refused.");
+    }
+
+    private static void Require(bool condition, string what)
+    {
+        if (!condition) throw new InvalidOperationException("Told wrong: " + what);
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SyncRegistration
+    {
+        public uint StructSize;
+        public string ProviderName;
+        public string ProviderVersion;
+        public IntPtr SyncRootIdentity;
+        public uint SyncRootIdentityLength;
+        public IntPtr FileIdentity;
+        public uint FileIdentityLength;
+        public Guid ProviderId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SyncPolicies
+    {
+        public uint StructSize;
+        public ushort Hydration;
+        public ushort HydrationModifier;
+        public ushort Population;
+        public ushort PopulationModifier;
+        public uint InSync;
+        public uint HardLink;
+        public uint PlaceholderManagement;
+    }
+
+    [DllImport("cldapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int CfRegisterSyncRoot(string path, ref SyncRegistration registration, ref SyncPolicies policies, uint flags);
+
+    [DllImport("cldapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int CfUnregisterSyncRoot(string path);
+}
