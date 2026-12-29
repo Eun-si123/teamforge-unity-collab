@@ -87,6 +87,8 @@ namespace EunSung.TeamForge
             TeamForgeSharedPackages.Changed += RefreshSharedPackages;
             TeamForgeSharedScripts.Changed += RefreshSharedScripts;
             TeamForgeSharedDeletes.Changed += RefreshSharedDeletes;
+            TeamForgeDifferences.Changed += RefreshDifferences;
+            TeamForgeHierarchySyncService.StoppedChanged += Refresh;
         }
 
         private void OnDisable()
@@ -101,6 +103,8 @@ namespace EunSung.TeamForge
             TeamForgeSharedPackages.Changed -= RefreshSharedPackages;
             TeamForgeSharedScripts.Changed -= RefreshSharedScripts;
             TeamForgeSharedDeletes.Changed -= RefreshSharedDeletes;
+            TeamForgeDifferences.Changed -= RefreshDifferences;
+            TeamForgeHierarchySyncService.StoppedChanged -= Refresh;
         }
 
         public void CreateGUI()
@@ -166,6 +170,7 @@ namespace EunSung.TeamForge
             AddSharedPackages(scroll);
             AddSharedScripts(scroll);
             AddSharedDeletes(scroll);
+            AddDifferences(scroll);
 
             Section(
                 scroll,
@@ -860,7 +865,12 @@ namespace EunSung.TeamForge
                 ? string.Empty
                 : T($"Test Lab · {role}", $"테스트 랩 · {role}");
 
-            if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
+            if (connected && TeamForgeHierarchySyncService.IsStopped)
+            {
+                _headline.text = T("⚠ Objects are not shared now", "⚠ 오브젝트 공유가 멈췄습니다");
+                _detail.text = TeamForgeHierarchySyncService.WhyStopped(UseKorean());
+            }
+            else if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
             {
                 _headline.text = ReadyHostHeadline(state,
                     TeamForgeConnectionService.HierarchySyncAvailable && TeamForgeConnectionService.TransformSyncAvailable,

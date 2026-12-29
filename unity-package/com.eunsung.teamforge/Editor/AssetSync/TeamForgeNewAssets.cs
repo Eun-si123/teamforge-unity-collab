@@ -519,6 +519,7 @@ namespace EunSung.TeamForge
                     var guid = AssetDatabase.AssetPathToGUID(path);
                     if (guid.Length == 0 || IsHere(guid)) continue;
                     ForgetDeferred(guid);
+                    TeamForgeDifferences.Remove(guid);
                     TeamForgeMediaAssets.StopGetting(guid);
                 }
                 TeamForgeMediaAssets.NoteDeleted();
@@ -552,7 +553,8 @@ namespace EunSung.TeamForge
             // While the connection is away too. An older Coordinator cannot tell anyone.
             if (gone.Count == 0 || (TeamForgeConnectionService.State == TeamForgeConnectionState.Connected && !TeamForgeConnectionService.AssetFilesAvailable)) return;
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected || TeamForgeConnectionService.AssetDeletesAvailable) TeamForgeSharedDeletes.Note(gone);
-            else TeamForgeAssetEditService.Notice("deleted", $"'{gone[0].Path}' was deleted in your Project only. Teammates keep the files you delete until the next Project Baseline.");
+            else TeamForgeAssetEditService.Notice("deleted", $"'{gone[0].Path}' was deleted in your Project only. Teammates keep the files you delete until the next Project Baseline.",
+                $"'{gone[0].Path}'은(는) 내 프로젝트에서만 지워졌습니다. 지운 파일은 Host가 Project를 다시 올릴 때까지 팀원에게 남아 있습니다.");
         }
 
         // Teammates got one that was deleted here while it was on its way.
@@ -803,7 +805,7 @@ namespace EunSung.TeamForge
                 var nestedGuid = AssetDatabase.AssetPathToGUID(nested);
                 if (ToSend.Contains(nestedGuid)) ToSend.Add(guid);
                 else if (TeamForgeMediaAssets.IsOnItsWay(nestedGuid)) AfterMedia.Add(guid);
-                else NotShared(path, $"it uses '{nested}', which teammates do not have yet");
+                else NotShared(path, ($"it uses '{nested}', which teammates do not have yet", $"팀원에게 아직 없는 '{nested}'을(를) 씁니다"));
                 return;
             }
             var text = ReadText(path);
@@ -821,7 +823,7 @@ namespace EunSung.TeamForge
             message.changedFrom = shared ?? string.Empty;
             if (!IsValid(message.asset, message.path, message.data, out _))
             {
-                if (!TeamForgeMediaAssets.ShareOnce(guid, path)) NotShared(path, "only a text asset of moderate size can be");
+                if (!TeamForgeMediaAssets.ShareOnce(guid, path)) NotShared(path, ("only a text asset of moderate size can be", "텍스트로 저장된 너무 크지 않은 asset만 공유할 수 있습니다"));
                 return;
             }
             if (TeamForgeConnectionService.SendAssetFile(message))
@@ -842,6 +844,7 @@ namespace EunSung.TeamForge
         // Such as a library or a file that only another program can open. Once for each kind.
         private static void NoteOtherKind(string path)
         {
+            TeamForgeDifferences.Add(AssetDatabase.AssetPathToGUID(path), OtherKind(path, false), OtherKind(path, true));
             if (OtherKinds.Add(Path.GetExtension(path).ToLowerInvariant())) TeamForgeTeammateNews.Tell(OtherKind(path, TeamForgeEditorLanguage.UseKorean()), true);
         }
 
@@ -849,13 +852,17 @@ namespace EunSung.TeamForge
             ? $"'{path}'은(는) 팀원에게 가지 않습니다. TeamForge가 Session 중에 보내지 않는 종류입니다. 팀원이 직접 넣거나 Host가 Project를 다시 올리면 전달됩니다."
             : $"'{path}' is not sent to teammates: TeamForge does not share this kind of file during a Session. They add it themselves, or the Host uploads the Project again.";
 
-        internal static void NotShared(string path, string reason) =>
-            TeamForgeDiagnostics.Warning($"'{path}' is not shared yet: {reason}. Teammates get it with the next Project Baseline.");
+        internal static readonly (string English, string Korean) NotTaken = ("the Coordinator did not take it", "Session이 받지 않았습니다");
+
+        internal static void NotShared(string path, (string English, string Korean) reason) => TeamForgeDifferences.Warn(AssetDatabase.AssetPathToGUID(path),
+            $"'{path}' is not shared yet: {reason.English}. Teammates get it with the next Project Baseline.",
+            $"'{path}'은(는) 아직 공유되지 않았습니다. {reason.Korean}. Host가 Project를 다시 올리면 전달됩니다.");
 
         // Once, and not for each file of a large pack.
         internal static void NoticeFull(string path) =>
             TeamForgeAssetEditService.Notice("files limit", $"'{path}' and perhaps others are not shared yet: this Session cannot hold more new files. " +
-                "Teammates get them with the next Project Baseline.");
+                "Teammates get them with the next Project Baseline.",
+                $"'{path}' 등은 아직 공유되지 않았습니다. 이 Session에 새 파일을 더 넣을 수 없습니다. Host가 Project를 다시 올리면 전달됩니다.");
 
         private static bool CanSend(UnityEngine.Object asset) => TeamForgeAssetEdits.IsShareable(asset) ||
             (asset is GameObject ? PrefabUtility.GetPrefabAssetType(asset) is PrefabAssetType.Regular or PrefabAssetType.Variant
@@ -878,6 +885,7 @@ namespace EunSung.TeamForge
                     SentByRequest.Remove(applied.requestId);
                     Unanswered.Remove(sent.Guid);
                     ForgetDeferred(sent.Guid);
+                    TeamForgeDifferences.Remove(sent.Guid);
                     Offered[sent.Guid] = applied.asset;
                     Scenes.Remove(sent.Guid);
                     if (IsWhole(applied.path))
@@ -912,7 +920,7 @@ namespace EunSung.TeamForge
             Scenes.Remove(sent.Guid);
             // For the other, the teammate's file came first and took its place.
             if (error.code == "asset_files_limit") NoticeFull(AssetDatabase.GUIDToAssetPath(sent.Guid));
-            else if (error.code != "asset_file_outdated") NotShared(AssetDatabase.GUIDToAssetPath(sent.Guid), "the Coordinator did not take it");
+            else if (error.code != "asset_file_outdated") NotShared(AssetDatabase.GUIDToAssetPath(sent.Guid), NotTaken);
         }
 
         private static void Receive(TeamForgeAssetFileDto file)

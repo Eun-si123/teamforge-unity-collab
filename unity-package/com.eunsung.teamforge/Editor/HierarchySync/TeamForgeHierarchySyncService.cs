@@ -334,7 +334,7 @@ namespace EunSung.TeamForge
 
         private static void OnHierarchyChanged()
         {
-            if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges)
+            if (_wasConnected && !TeamForgeRemoteApplyScope.IsActive && !_suppressLocalChanges && !LastLook.IsToldOfTeammate())
             {
                 _scanScheduled = true;
             }
@@ -429,6 +429,7 @@ namespace EunSung.TeamForge
             // Play Mode was called off before it began.
             if (!IsPlayScene) RejoinAfterPlay();
             RejoinForMissedChange();
+            RejoinAfterPause();
             if (_looksForSavedScenes && !IsPlayScene) TakeSavedScenes();
             TickPrimitiveOperation();
             if (PendingSeeds.Count != 0 || _seedReplyDelayed)
@@ -449,7 +450,7 @@ namespace EunSung.TeamForge
                 _comparesAllObjects = false;
                 EditedObjects.Clear();
             }
-            if (WaitsForConversion() || HeldChangeCanGo()) _scanScheduled = true;
+            if (WaitsForConversion() || HeldChangeCanGo() || LastLook.IsDue) _scanScheduled = true;
             if ((!_scanScheduled && !LastLook.GoesOn) || EditorApplication.timeSinceStartup < LastLook.NextAt)
             {
                 TickComponentEdits();
@@ -875,9 +876,10 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void PauseHierarchyRecovery(string detail)
+        private static void PauseHierarchyRecovery(string detail, bool canRejoin = true)
         {
             if (!_recoveryBlocked) TeamForgeDiagnostics.Warning($"Hierarchy is paused: {detail}");
+            NotePause(canRejoin);
             _recoveryBlocked = true;
             _scanScheduled = false;
             SetStatus(detail + " Hierarchy is paused. Preserve/review local changes, use manual Undo if appropriate, then disconnect/reconnect.");
@@ -1372,6 +1374,7 @@ namespace EunSung.TeamForge
             _conflictCount += 1;
             SetStatus($"Hierarchy snapshot rejected: {error}");
             TeamForgeDiagnostics.Warning($"Hierarchy snapshot rejected: {error}");
+            if (!_receivedSnapshot) SetStopped(true);
         }
 
         private static bool ValidText(string value, int maximumLength)

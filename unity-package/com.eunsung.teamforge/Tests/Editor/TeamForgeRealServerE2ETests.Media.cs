@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using NUnit.Framework;
 using UnityEditor;
@@ -270,7 +271,7 @@ namespace EunSung.TeamForge.Tests
         private const string TintShader = "Shader \"Hidden/TeamForge Test Tint\" { Properties { _Color (\"Color\", Color) = (1,1,1,1) } SubShader { Pass { Color [_Color] } } }";
 
         [UnityTest]
-        public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
+        [Category("Trial")] public IEnumerator RealServer_TextAndShadersGoToEveryoneWhenTheyAreSaved()
         {
             string dataPath = null;
             using (var live = new SavedSceneSession(() =>
@@ -304,8 +305,22 @@ namespace EunSung.TeamForge.Tests
                 var tint = NewAsset(new Material(AssetDatabase.LoadAssetAtPath<Shader>(shaderPath)), "Tint.mat");
                 yield return Until(() => teammate.ContentsOf(shaderGuid) != null, "the shader to be shared");
                 Assert.That(Encoding.ASCII.GetString(teammate.ContentsOf(shaderGuid)), Is.EqualTo(TintShader));
+
+                // What cannot go is listed until it can, or is gone.
+                var emptyPath = NewFile("Notes.txt", Array.Empty<byte>());
+                var otherPath = NewFile("Tool.other", new byte[] { 1, 2, 3 });
+                var (emptyGuid, otherGuid) = (AssetDatabase.AssetPathToGUID(emptyPath), AssetDatabase.AssetPathToGUID(otherPath));
+                bool IsListed(string guid) => TeamForgeDifferences.Items.Any(item => item.key == guid);
+                yield return Until(() => IsListed(emptyGuid) && IsListed(otherGuid), "what teammates did not get to be listed");
+                Assert.That(TeamForgeDifferences.Items.Any(item => item.key == dataGuid || item.key == shaderGuid), Is.False);
+                File.WriteAllText(emptyPath, "Now it says something.");
+                AssetDatabase.ImportAsset(emptyPath);
+                yield return Until(() => teammate.ContentsOf(emptyGuid) != null && !IsListed(emptyGuid), "the text to be shared after all");
+                Assert.That(IsListed(otherGuid), Is.True);
+                AssetDatabase.DeleteAsset(otherPath);
+                yield return Until(() => !IsListed(otherGuid), "what is gone to leave the list");
                 Assert.That(teammate.Refusals, Is.Empty);
-                foreach (var made in new[] { AssetDatabase.GetAssetPath(tint), shaderPath, dataPath }) AssetDatabase.DeleteAsset(made);
+                foreach (var made in new[] { AssetDatabase.GetAssetPath(tint), shaderPath, dataPath, emptyPath }) AssetDatabase.DeleteAsset(made);
             }
         }
 
@@ -336,6 +351,37 @@ namespace EunSung.TeamForge.Tests
             foreach (var path in new[] { "Assets/a.dll", "Assets/a.blend", "Assets/a.preset" }) Assert.That(TeamForgeMediaFiles.IsMedia(path), Is.False, path);
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", true), Does.StartWith("'Assets/a.dll'").And.Contain("팀원"));
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", false), Does.Contain("not sent to teammates"));
+        }
+
+        [Test]
+        public void TheListOfDifferencesHasTheLastWordOnEach()
+        {
+            var before = TeamForgeDifferences.Keep();
+            TeamForgeDifferences.Clear();
+            try
+            {
+                TeamForgeDifferences.Add("a", "first", "처음");
+                TeamForgeDifferences.Add("b", "other", "다른 것");
+                var shown = TeamForgeDifferences.Items;
+                TeamForgeDifferences.Add("a", "second", "다음");
+                Assert.That(TeamForgeDifferences.Items.Select(item => TeamForgeDifferences.Describe(item, false)), Is.EqualTo(new[] { "second", "other" }));
+                Assert.That(TeamForgeDifferences.Describe(TeamForgeDifferences.Items[0], true), Is.EqualTo("다음"));
+                // The user has not seen the second one yet.
+                TeamForgeDifferences.Dismiss(shown);
+                Assert.That(TeamForgeDifferences.Items.Select(item => item.key), Is.EqualTo(new[] { "a" }));
+                var kept = TeamForgeDifferences.Keep();
+                TeamForgeDifferences.Remove("a");
+                Assert.That(TeamForgeDifferences.Items, Is.Empty);
+                TeamForgeDifferences.Restore(kept);
+                Assert.That(TeamForgeDifferences.Items.Single().english, Is.EqualTo("second"));
+                for (var index = 0; index < TeamForgeDifferences.MaximumItems + 5; index++) TeamForgeDifferences.Add("file " + index, "file", "파일");
+                Assert.That(TeamForgeDifferences.Items, Has.Count.EqualTo(TeamForgeDifferences.MaximumItems));
+            }
+            finally
+            {
+                TeamForgeDifferences.Clear();
+                TeamForgeDifferences.Restore(before);
+            }
         }
 
         [Test]

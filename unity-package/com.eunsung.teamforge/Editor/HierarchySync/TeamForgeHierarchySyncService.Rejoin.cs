@@ -104,17 +104,71 @@ namespace EunSung.TeamForge
             TeamForgeConnectionService.Reconnect("A teammate's change could not be made here at once. The shared Scene is brought up to date.");
         }
 
+        private const int MaximumRejoinsAfterPause = 3;
+        private const double RejoinAfterPauseSeconds = 2d;
+        private const double ForgetPauseSeconds = 600d;
+        private static readonly Queue<double> RejoinsAfterPause = new Queue<double>();
+        private static double _rejoinAfterPauseAt;
+        // What is in the Scene is then no edit of it.
+        private static bool _isPauseFinal;
+
+        // Something did not fit together, so nothing more is shared of the Hierarchy.
+        // What was shared until then is known, and joining again merges with that,
+        // as after a drop. When it only comes up again, the user has to know.
+        private static void NotePause(bool canRejoin)
+        {
+            _isPauseFinal |= !canRejoin;
+            if (_recoveryBlocked && canRejoin) return;
+            var now = EditorApplication.timeSinceStartup;
+            while (RejoinsAfterPause.Count != 0 && now - RejoinsAfterPause.Peek() > ForgetPauseSeconds) RejoinsAfterPause.Dequeue();
+            var isOver = _isPauseFinal || RejoinsAfterPause.Count >= MaximumRejoinsAfterPause;
+            _rejoinAfterPauseAt = isOver ? 0 : now + RejoinAfterPauseSeconds;
+            SetStopped(isOver);
+        }
+
+        private static void RejoinAfterPause()
+        {
+            if (!_recoveryBlocked || _rejoinAfterPauseAt == 0 || IsPlayScene || EditorApplication.timeSinceStartup < _rejoinAfterPauseAt) return;
+            _rejoinAfterPauseAt = 0;
+            RejoinsAfterPause.Enqueue(EditorApplication.timeSinceStartup);
+            TeamForgeConnectionService.Reconnect("Something did not fit together. The shared Scene is brought up to date.");
+        }
+
+        internal static int PausedLately => RejoinsAfterPause.Count;
+
+        // No more of the Hierarchy is shared, until the user does something about it.
+        internal static bool IsStopped { get; private set; }
+        internal static event Action StoppedChanged;
+
+        private static void SetStopped(bool isStopped)
+        {
+            if (IsStopped == isStopped) return;
+            IsStopped = isStopped;
+            if (isStopped) TeamForgeTeammateNews.Tell(WhyStopped(TeamForgeEditorLanguage.UseKorean()), true);
+            StoppedChanged?.Invoke();
+        }
+
+        internal static string WhyStopped(bool isKorean) => isKorean
+            ? "오브젝트 공유가 멈췄습니다. 지금 Scene에서 바꾸는 것은 팀원에게 가지 않습니다. 연결을 끊었다가 다시 연결하세요. " +
+              "그래도 멈추면 저장하지 않은 작업을 따로 남겨 둔 뒤 Scene을 다시 열고 연결하세요. 자세한 이유는 Console에 있습니다."
+            : "Sharing of objects has stopped. What you change in the Scene now does not go to teammates. Leave and connect again. " +
+              "If it stops again, keep a copy of what you have not saved, open the Scene again and connect. The Console says more.";
+
         private static void CarryLastShared(bool connected)
         {
             _missesChange = false;
+            _rejoinAfterPauseAt = 0;
+            SetStopped(false);
             if (connected)
             {
+                _isPauseFinal = false;
                 RestoreKeptScenes();
                 var session = SessionOfSettings();
                 if (!TeamForgeConnectionService.IsSameSession(session, LastShared.Session))
                 {
                     LastShared.Clear();
                     LastShared.BroughtBack.Clear();
+                    RejoinsAfterPause.Clear();
                     PrefabLinks.Clear();
                     Held.Clear();
                     TeamForgeSavedIdentityOwners.ForgetReused();
@@ -137,14 +191,15 @@ namespace EunSung.TeamForge
 
         private static void NoteLastShared()
         {
-            // Differences that wait for review, or for Edit Mode, are not all
-            // changes someone made here.
-            if (_recoveryBlocked || PlayEdits.Count != 0) return;
+            // Differences that wait for review are not all changes someone made here.
+            if (_recoveryBlocked && _isPauseFinal) return;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (ReopenedSceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out _)) continue;
                 LastShared.SceneIds.Add(sceneId);
-                foreach (var state in Authoritative.SceneSnapshot(sceneId)) LastShared.Rows[Key(sceneId, state.ObjectId)] = state;
+                // What waits for Edit Mode is not in the Scene yet, and this user did not undo it.
+                foreach (var state in Authoritative.SceneSnapshot(sceneId))
+                    LastShared.Rows[Key(sceneId, state.ObjectId)] = PlayEdits.TryGetValue(Key(sceneId, state.ObjectId), out var waits) ? waits.Before : state;
             }
             if (_pendingOperation is { Kind: "delete_object", AuthorityBeforeLocalMutation: false } deleting && LastShared.SceneIds.Contains(deleting.SceneId))
                 LastShared.OwnDeletion = (deleting.SceneId, deleting.ObjectId);

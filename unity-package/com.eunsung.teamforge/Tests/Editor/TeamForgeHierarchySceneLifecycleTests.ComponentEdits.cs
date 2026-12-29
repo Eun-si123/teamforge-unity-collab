@@ -36,7 +36,11 @@ namespace EunSung.TeamForge.Tests
 
             internal ComponentEditScope() => Clear();
 
-            private static void Clear() => EditState.GetMethod("Clear", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, null);
+            private static void Clear()
+            {
+                EditState.GetMethod("Clear", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, null);
+                TeamForgeDifferences.Clear();
+            }
 
             // The time between two edits has passed.
             internal static void Wait()
@@ -1036,6 +1040,10 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.FirstRoot.GetComponent<Rigidbody>(), Is.Not.Null);
                 var notices = (HashSet<string>)Field(EditState, "Notices").GetValue(null);
                 Assert.That(notices, Has.Some.Contain("Game.NotHere"));
+                Assert.That(TeamForgeDifferences.Items.Single().key, Does.StartWith("theirs ").And.Contain("Game.NotHere"));
+                // It is gone for the teammate too.
+                ReceiveComponentEdits(scenario, new[] { TeamForgeComponentEdits.RemovalOf(unknown.type), physics });
+                Assert.That(TeamForgeDifferences.Items, Is.Empty);
             }
         }
 

@@ -70,7 +70,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(1200000)]
-        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(1201212, 5, 1103030, 2106202, 1201213)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(1001, 1103031, 2106203, 1201213, 2107202, 4305)] int seed)
         {
 #if UNITY_6000_6_OR_NEWER
             // Each Editor takes 1 GiB of it, though not all at its start. CI gives its container enough for two.
@@ -217,6 +217,8 @@ namespace EunSung.TeamForge.Tests
         private static IEnumerator WorkOfOne(Round round, Scene scene, Func<IEnumerator> drop, Func<IEnumerator> connect, Reloaded reloaded = null)
         {
             if (reloaded == null) Undo.ClearAll();
+            // Half of them as in a large Scene, where the whole of it is not looked at as often.
+            TeamForgeHierarchySyncService.LargeSceneObjects = round.seed % 2 == 0 ? 500 : 0;
             var random = new System.Random((_isSecondEditor ? round.seed * 31 + 7 : round.seed) + (reloaded?.step ?? 0) * 977);
             var tower = round.prefab.Length == 0 ? null : AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab);
             var (done, away) = (0, 0);
@@ -596,6 +598,8 @@ namespace EunSung.TeamForge.Tests
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
             }
             var text = new StringBuilder();
+            // It heals, but something did not fit together, and never should.
+            if (TeamForgeHierarchySyncService.PausedLately != 0) text.AppendLine($"The Hierarchy stopped {TeamForgeHierarchySyncService.PausedLately} times, last with process {System.Diagnostics.Process.GetCurrentProcess().Id}.");
             void Add(Transform item, string indent)
             {
                 var target = item.gameObject;
