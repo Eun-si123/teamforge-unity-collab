@@ -42,13 +42,25 @@ jobs:
           fi
 
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            git diff --name-only "$PR_BASE" "$PR_HEAD" > changed-files.txt
-          elif [[ -n "$PUSH_BEFORE" && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
-            if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null &&
+            scope_base="$PR_BASE"
+            # GitHub checks out the proposed merge. Compare that exact tree
+            # with its verified base, not two divergent branch tips.
+            if [[ "$(git rev-parse HEAD)" != "$PUSH_SHA" ||
+                  "$(git rev-parse HEAD^1 2>/dev/null || true)" != "$PR_BASE" ||
+                  "$(git rev-parse HEAD^2 2>/dev/null || true)" != "$PR_HEAD" ]]; then
+              echo "::warning::Unexpected PR merge parents; run full validation."
+              echo "heavy=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git diff --no-renames --name-only "$PR_BASE" HEAD > changed-files.txt
+          elif [[ "$EVENT_NAME" == "push" && -n "$PUSH_BEFORE" && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
+            if [[ "$(git rev-parse HEAD)" == "$PUSH_SHA" ]] &&
+               git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null &&
                git merge-base --is-ancestor "$PUSH_BEFORE" "$PUSH_SHA"; then
-              git diff --name-only "$PUSH_BEFORE" "$PUSH_SHA" > changed-files.txt
+              scope_base="$PUSH_BEFORE"
+              git diff --no-renames --name-only "$PUSH_BEFORE" "$PUSH_SHA" > changed-files.txt
             else
-              echo "::warning::Push before commit is missing or not an ancestor; run full validation."
+              echo "::warning::Push checkout or ancestor is unavailable; run full validation."
               echo "heavy=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -57,16 +69,55 @@ jobs:
             exit 0
           fi
 
-          heavy=false
-          if [[ ! -s changed-files.txt ]]; then
-            heavy=true
-          else
-            while IFS= read -r file; do
-              case "$file" in
-                *.md) ;;
-                *) heavy=true; break ;;
-              esac
-            done < changed-files.txt
+          # Check Git object types and modes as well as names. Only regular,
+          # non-executable Markdown and an existing regular lock qualify.
+          heavy=true
+          standards_lock=false
+          if classification="$(python3 - "$scope_base" <<'PYCLASSIFY'
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output([
+              'git', 'diff', '--no-renames', '--ignore-submodules=none', '--raw', '-z', sys.argv[1], 'HEAD'
+          ])
+          fields = raw.split(b'\0')
+          if not raw or fields.pop() != b'' or len(fields) % 2:
+              sys.exit(1)
+          lock = False
+          allowed = {(b'000000', b'100644', b'A'),
+                     (b'100644', b'000000', b'D'),
+                     (b'100644', b'100644', b'M')}
+          for record, path in zip(fields[::2], fields[1::2]):
+              old, new, _, _, status = record.split()
+              if (old.removeprefix(b':'), new, status) not in allowed:
+                  sys.exit(1)
+              if path == b'.agents/standards-lock.json' and status == b'M':
+                  lock = True
+              elif not path.endswith(b'.md'):
+                  sys.exit(1)
+              elif path == b'AGENTS.md' or path.startswith(b'.agents/skills/'):
+                  lock = True
+          print('lock' if lock else 'markdown')
+          PYCLASSIFY
+          )"; then
+            case "$classification" in
+              lock) heavy=false; standards_lock=true ;;
+              markdown) heavy=false ;;
+            esac
+          fi
+
+          # The lock describes agent guidance, not runtime input. Only a
+          # verified managed guidance update follows the existing docs-only
+          # path. Any checker/config/source change still runs all product CI.
+          if [[ "$heavy" == false && "$standards_lock" == true ]]; then
+            if checker="$(mktemp "$RUNNER_TEMP/standards-check.XXXXXX.py")" &&
+               git show "$scope_base:.agents/check_standards.py" > "$checker" &&
+               python3 "$checker" .; then
+              echo "Managed guidance integrity verified with base checker; product source unchanged."
+            else
+              echo "::warning::Unable to verify managed guidance; run full product validation."
+              heavy=true
+            fi
           fi
 
           echo "Changed files:"
@@ -75,7 +126,7 @@ jobs:
 
   source-contract:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Public source contract (Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -132,7 +183,7 @@ jobs:
 
   server:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Server (Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -176,7 +227,7 @@ jobs:
 
   project-peer:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Project Peer (Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -240,7 +291,7 @@ jobs:
 
   server-node22:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Server compatibility (Node 22)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -269,7 +320,7 @@ jobs:
 
   realtime-transport-recovery-windows:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Realtime transport recovery (Windows / Node ${{ matrix.node }})
     runs-on: windows-latest
     timeout-minutes: 10
@@ -303,7 +354,7 @@ jobs:
 
   project-peer-node22:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Project Peer compatibility (Node 22)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -332,7 +383,7 @@ jobs:
 
   project-peer-windows-identity:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Project Peer identity recovery (Windows / Node ${{ matrix.node }})
     runs-on: windows-latest
     timeout-minutes: 15
@@ -450,7 +501,7 @@ jobs:
 
   launcher-js:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Launcher runtime loader (Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -478,7 +529,7 @@ jobs:
 
   launcher-dotnet:
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
     name: Launcher (.NET 10 / Windows)
     runs-on: windows-latest
     timeout-minutes: 20
