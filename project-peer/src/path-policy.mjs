@@ -42,15 +42,10 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.pem$/i,
   /\.key$/i,
   /\.token$/i,
-  /^(?:teamforge-)?owner-key(?:\..*)?\.json$/i,
-];
-const CREDENTIAL_FILE_PATTERNS = [
   /^credentials(?:\..*)?$/i,
+  /^(?:teamforge-)?owner-key(?:\..*)?\.json$/i,
   /(?:^|[-_.])(?:bearer|auth|transfer|server)[-_]?(?:token|secret)(?:[-_.]|$)/i,
 ];
-// AuthToken.cs is a class of the Project, like every other script, and without
-// it nothing compiles for a Guest.
-const SOURCE_FILE = /\.cs(?:\.meta)?$/i;
 const MAXIMUM_OMITTED_PATHS = 20;
 const SCRIPT_EXTENSIONS = new Set([
   ".cs", ".js", ".mjs", ".cjs", ".ts", ".py", ".sh", ".bash", ".ps1",
@@ -212,8 +207,7 @@ function shouldExclude(relativePath, isDirectory, allowLockedRuntimeDependency =
   }
   const name = segments.at(-1);
   return EXCLUDED_FILE_NAMES.has(name.toLowerCase()) ||
-    EXCLUDED_FILE_PATTERNS.some((pattern) => pattern.test(name)) ||
-    (!SOURCE_FILE.test(name) && CREDENTIAL_FILE_PATTERNS.some((pattern) => pattern.test(name)));
+    EXCLUDED_FILE_PATTERNS.some((pattern) => pattern.test(name));
 }
 
 // Scan bounded chunks rather than parsing arbitrary-size Unity JSON assets.
@@ -707,8 +701,10 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
   // What Unity has imported here and a Guest will not have, so that the Host
   // can say so: only that has a .meta file.
   const omitted = { count: 0, paths: [] };
+  const isUnityContent = (absolute, relative) => /^(?:Assets|Packages)\//u.test(relative) ||
+    Array.from(packageRoots.values()).some((candidate) => isInside(candidate.absolutePath, absolute));
   async function noteOmitted(absolute, relative) {
-    if (!/^(?:Assets|Packages)\//u.test(relative) || relative.endsWith(".meta")) return;
+    if (!isUnityContent(absolute, relative) || relative.endsWith(".meta")) return;
     if (!(await lstat(`${absolute}.meta`).catch(() => null))?.isFile()) return;
     omitted.count++;
     if (omitted.paths.length < MAXIMUM_OMITTED_PATHS) omitted.paths.push(relative);
@@ -735,8 +731,8 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
     const relativeRaw = path.relative(absoluteRoot, absolute);
     if (relativeRaw) {
       const relative = normalizeFilesystemRelativePath(relativeRaw);
-      if (info.isDirectory() && /^(?:Assets|Packages)\//u.test(relative) &&
-          UNITY_META_ASSET_DIRECTORY_NAMES.has(path.basename(absolute).toLowerCase())) {
+      if (info.isDirectory() &&
+          UNITY_META_ASSET_DIRECTORY_NAMES.has(path.basename(absolute).toLowerCase()) && isUnityContent(absolute, relative)) {
         const marker = await lstat(`${absolute}.meta`, { bigint: true }).catch(error => {
           if (error.code === "ENOENT") return null;
           throw error;
@@ -777,8 +773,10 @@ async function scanProjectContent(projectRoot, expectedFiles, signal) {
   // A folder metadata marker must itself be present in the same discovered
   // snapshot. Its deletion or replacement cannot silently convert an omitted
   // generated directory into a partially transferable imported Asset.
+  // Windows finds Build.meta also as build.meta.
+  const names = importedAssetDirectories.size === 0 ? null : new Set(Array.from(discovered.keys(), (name) => name.toLowerCase()));
   for (const directory of importedAssetDirectories) {
-    if (!discovered.has(`${directory}.meta`)) {
+    if (!names.has(`${directory}.meta`.toLowerCase())) {
       fail("source_changed", "Imported Unity folder metadata changed during content discovery.");
     }
   }

@@ -200,7 +200,7 @@ test("scanner includes internal local UPM, excludes generated/secrets/self-refer
   }
 });
 
-test("scanner keeps scripts and imported package folders whatever their names, and says what Guests do not get", async () => {
+test("scanner keeps imported folders of packages, and says what Guests do not get because of its name", async () => {
   const root = await temporaryRoot();
   try {
     const project = path.join(root, "project");
@@ -217,11 +217,10 @@ test("scanner keeps scripts and imported package folders whatever their names, a
       "Assets/Temp/left.txt", "Assets/signing.pfx", "Assets/credentials.json"]) await write(name);
     const { files, omitted } = await discoverProjectContent(project);
     const paths = files.map(file => file.path);
-    for (const name of ["Packages/com.example.tool/Editor/Build/Tool.cs", "Assets/AuthToken.cs", "Assets/AuthToken.cs.meta", "Assets/Credentials.cs"])
-      assert(paths.includes(name), name);
-    for (const name of ["Assets/Secrets/Door.cs", "Assets/Temp/left.txt", "Assets/signing.pfx", "Assets/credentials.json"]) assert(!paths.includes(name), name);
+    assert(paths.includes("Packages/com.example.tool/Editor/Build/Tool.cs"));
+    for (const name of ["Assets/AuthToken.cs", "Assets/Credentials.cs", "Assets/Secrets/Door.cs", "Assets/Temp/left.txt", "Assets/signing.pfx", "Assets/credentials.json"]) assert(!paths.includes(name), name);
     // What Unity has not imported is nobody's loss.
-    assert.deepEqual(omitted, { count: 2, paths: ["Assets/Secrets", "Assets/signing.pfx"] });
+    assert.deepEqual(omitted, { count: 4, paths: ["Assets/AuthToken.cs", "Assets/Credentials.cs", "Assets/Secrets", "Assets/signing.pfx"] });
   } finally {
     await cleanup(root);
   }

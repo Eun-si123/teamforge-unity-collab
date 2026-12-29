@@ -1756,7 +1756,12 @@ namespace EunSung.TeamForge
                 : "Unity was not closed normally after the last Session, or you joined another one since. So files that you changed after it are not sent. " +
                   "If there are any, start a new Session.\n\n") +
             "Start New Session: it starts from the saved files alone. Those edits stay in the last Session on this PC, " +
-            "and everyone needs a new invitation." + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
+            "and everyone needs a new invitation." + OmittedText(review) + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
+
+        private static string OmittedText(Review review) => review.omitted <= 0 ? string.Empty
+            : $"\n\nNot sent, because of their names ({review.omitted}). Private keys, access codes and build output are left out this way. " +
+              "If your Scenes or scripts need one of these, cancel and rename it, or it does not compile or shows as missing for Guests:\n  " +
+              string.Join("\n  ", review.omittedPreview ?? Array.Empty<string>());
 
         // TeamForge does not run in Safe Mode, which is what Unity offers whoever opens such a Project
         // for the first time, so a Guest would wait there without a word of ours.
@@ -1789,9 +1794,7 @@ namespace EunSung.TeamForge
             text += $"\n\nAdded: {review.added}\nChanged: {review.changed}\nDeleted: {review.deleted}" +
                     $"\nUnchanged: {review.unchanged}\nFiles: {review.totalFiles}\nSize: {FormatBytes(review.totalBytes)}";
             text += guestNotice;
-            if (review.omitted > 0)
-                text += $"\n\nNot sent, because of their names ({review.omitted}). Private keys and build output are left out this way. " +
-                        "If your Scenes or scripts need one of these, cancel and rename it:\n  " + string.Join("\n  ", review.omittedPreview ?? Array.Empty<string>());
+            text += OmittedText(review);
             var preview = Preview("Added", review.addedPreview) + Preview("Changed", review.changedPreview) +
                           Preview("Deleted", review.deletedPreview);
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;

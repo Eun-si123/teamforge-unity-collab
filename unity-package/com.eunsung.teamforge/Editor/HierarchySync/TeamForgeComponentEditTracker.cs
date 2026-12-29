@@ -384,8 +384,8 @@ namespace EunSung.TeamForge
                 // now. Nothing is what it shows already, and Undo can bring back what it was.
                 if (exists && now.IsLocal && now.Text == TeamForgeComponentProperties.Missing)
                 {
-                    if (value.value.Length == 0) continue;
                     if (baseline != null) baseline[value.path] = now;
+                    if (value.value.Length == 0) continue;
                 }
                 // Also an element that someone here added to a list.
                 if (exists && baseline != null && (!baseline.TryGetValue(value.path, out known) || !known.Equals(now)))

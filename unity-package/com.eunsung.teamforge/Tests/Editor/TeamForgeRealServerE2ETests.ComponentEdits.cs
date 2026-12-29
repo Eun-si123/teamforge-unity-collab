@@ -616,6 +616,12 @@ namespace EunSung.TeamForge.Tests
                     message.componentEdits[0].whole = true;
                     return message;
                 }
+                HierarchyOperationMessage Removal(string name)
+                {
+                    var message = Only(name, string.Empty);
+                    message.componentEdits[0] = TeamForgeComponentEdits.RemovalOf(type);
+                    return message;
+                }
 
                 bool Says(string name, string reference) => SharedRow(Gate(name).gameObject) is { } gate && HasShared(gate.SceneId, gate.ObjectId, "friend", reference);
 
@@ -647,6 +653,16 @@ namespace EunSung.TeamForge.Tests
                     live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, First(next)));
                     yield return Until(() => Gate("Theirs").friend != null && Gate("Theirs").friend.gameObject.name == next, "the teammate's next choice, " + next);
                 }
+
+                // The teammate removes it, clears the field, and drags the new one in.
+                live.SendAsTeammate(Removal("Theirs"));
+                yield return Until(() => GameObject.Find("Theirs").GetComponent<TeamForgeComponentEditProbe>() == null, "the second removal");
+                live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, string.Empty));
+                yield return Until(() => Says("Theirs", string.Empty), "the cleared field");
+                live.SendAsTeammate(Only("Theirs", "again"));
+                yield return Until(() => GameObject.Find("Theirs").GetComponent<TeamForgeComponentEditProbe>() != null, "the new one");
+                live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, First("Theirs")));
+                yield return Until(() => Gate("Theirs").friend != null && Gate("Theirs").friend.title == "again", "the gate to refer to the new one");
 
                 // As a Toggle and its Checkmark: what refers to it comes first.
                 live.SendAsTeammate(TeammateEdit(Gate("Later").gameObject, Gate("Later"), "friend", TeamForgeComponentEdits.Reference, First("Later")));
