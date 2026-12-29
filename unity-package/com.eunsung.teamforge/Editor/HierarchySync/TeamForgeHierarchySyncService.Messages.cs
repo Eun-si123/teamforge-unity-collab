@@ -231,7 +231,17 @@ namespace EunSung.TeamForge
             TrySeedMissingCleanScenes();
         }
 
+        private static System.Diagnostics.Stopwatch _diag = new System.Diagnostics.Stopwatch();
+        private static string _diagSaid;
+        private static void Diag(string what) { _diagSaid += $" {what} {_diag.Elapsed.TotalMilliseconds:F1}"; }
         private static void HandleHierarchyApplied(HierarchyAppliedMessage message)
+        {
+            _diag.Restart(); _diagSaid = "";
+            HandleHierarchyApplied1(message);
+            Diag("end");
+            if (_diag.Elapsed.TotalMilliseconds > 8) Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "[APPLY] {0} rows {1} shifts {2}:{3}", message?.kind, message?.changedObjects?.Length, message?.siblingShifts?.Length, _diagSaid);
+        }
+        private static void HandleHierarchyApplied1(HierarchyAppliedMessage message)
         {
             if (message == null ||
                 !ValidText(message.operationId, 128) ||
@@ -262,6 +272,7 @@ namespace EunSung.TeamForge
                 }
             }
 
+            Diag("shifted");
             var ownPending = _pendingOperation != null && _pendingOperation.OperationId == message.operationId;
             if (!ValidatePrimitiveReceipt(message, ownPending, out var receiptError))
             {
@@ -302,6 +313,7 @@ namespace EunSung.TeamForge
                 changed.Add(state);
             }
 
+            Diag("rows");
             var playEdit = !ownPending && DeferPlayEdit(message, changed);
             if (!playEdit && IsPlayScene && (!ownPending || _pendingOperation.AuthorityBeforeLocalMutation))
             {
@@ -341,6 +353,7 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            Diag("receipts");
             var duplicatePrimitive = message.componentTopologyChanged && !ownPending &&
                 IsAuthoritativelyApplied(message.sceneId, message.serverRevision);
             // Keep recording remote authority while the Scene is closed or
@@ -397,6 +410,7 @@ namespace EunSung.TeamForge
                 }
             }
 
+            Diag("applied");
             if (!duplicatePrimitive) AcceptApplied(message, changed, ownPending, playEdit, isWritten: !deferWrite);
         }
 
@@ -436,6 +450,7 @@ namespace EunSung.TeamForge
                 // Deleted here while its creation was on its way.
                 else if (ownPending && message.kind == "create_object") LocalObjectByKey[Key(state.SceneId, state.ObjectId)] = null;
             }
+            Diag("upserted");
             if (!ownPending && isWritten) ArrangeHeldGroups(placed);
             // A shared value can refer to an object that is here only now.
             if (message.kind == "create_object") RetryWaitingComponentEdits();
@@ -455,13 +470,16 @@ namespace EunSung.TeamForge
                 }
                 else TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(deletedObjectId);
             }
+            Diag("deleted");
             ConfirmNativePrimitiveOrigin(message, changed);
             ConfirmSharedRenames(changed);
             ConfirmSharedReparents(changed);
             ConfirmSharedSiblingOrders();
 
+            Diag("confirmed");
             TeamForgeAuthorityView.ObserveRevision(message.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(changed, message.sceneId, message.deletedObjectIds);
+            Diag("transforms");
             // Moved since its creation was sent.
             if (ownPending && message.kind == "create_object")
                 foreach (var state in changed)
@@ -486,6 +504,7 @@ namespace EunSung.TeamForge
                     completed.SceneId,
                     completed.ObjectId);
             }
+            Diag("finished");
             SetOrdinaryStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
             if (!_scanScheduled && ownPending && LastLook.CanGoOn(message, isRenewal)) LastLook.GoesOn = true;
             else if (ownPending || !isWritten || !LastLook.WaitsAfterTeammate()) _scanScheduled = true;
