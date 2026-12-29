@@ -64,6 +64,7 @@ namespace EunSung.TeamForge
             public List<string> toRead = new List<string>();
             public List<string> toCompare = new List<string>();
             public List<string> saved = new List<string>();
+            public List<string> writtenOutside = new List<string>();
         }
 
         internal static Kept Keep()
@@ -72,6 +73,7 @@ namespace EunSung.TeamForge
             kept.known.AddRange(Known);
             foreach (var file in Shared) foreach (var part in file.Value) kept.shared.Add($"{file.Key} {part.Key} {part.Value}");
             kept.toRead.AddRange(Unread);
+            kept.writtenOutside.AddRange(WrittenOutside);
             foreach (var pair in ToCompare) (pair.Value ? kept.saved : kept.toCompare).Add(pair.Key);
             return kept;
         }
@@ -90,6 +92,7 @@ namespace EunSung.TeamForge
             foreach (var guid in kept.toRead) Read(guid);
             foreach (var guid in kept.toCompare) ToCompare[guid] = false;
             foreach (var guid in kept.saved) ToCompare[guid] = true;
+            if (kept.writtenOutside != null) WrittenOutside.UnionWith(kept.writtenOutside);
         }
 
         private static bool IsFile(string path) => path.EndsWith(Extension, StringComparison.OrdinalIgnoreCase) && path.StartsWith("Assets/", StringComparison.Ordinal);
@@ -129,6 +132,10 @@ namespace EunSung.TeamForge
             Unread.Remove(guid);
             SetShared(guid, PartsOf(text));
         }
+
+        // Not in its file as everyone has that.
+        internal static bool IsNew(string reference) => Known.Contains(reference.Substring(0, 32)) &&
+            !(Shared.TryGetValue(reference.Substring(0, 32), out var parts) && parts.ContainsKey(reference.Substring(33)));
 
         internal static void NoteImported(string guid, string path, bool isWrittenOutside)
         {

@@ -49,8 +49,13 @@ namespace EunSung.TeamForge
             for (var index = 0; index < kept.seen.Count; index++) Seen[kept.seen[index]] = new DateTime(kept.seenTicks[index], DateTimeKind.Utc);
         }
 
+        // Unity can write the new name into it, and nothing else.
+        internal static void NoteMoved(string guid) => Written[guid] = DateTime.UtcNow;
+
         internal static void NoteWritten(string guid)
         {
+            // A new Scene has none yet.
+            if (guid.Length != 32) return;
             Written[guid] = DateTime.UtcNow;
             TeamForgeAssetEditService.NoteSaved(guid);
         }
@@ -59,9 +64,10 @@ namespace EunSung.TeamForge
         internal static bool IsOutside(string guid, string path, DateTime startedUtc)
         {
             var time = File.GetLastWriteTimeUtc(path);
+            var isOwn = Written.Remove(guid, out var written) && time < written.AddMinutes(SaveMinutes);
             if (time <= startedUtc || (Seen.TryGetValue(guid, out var seen) && seen == time)) return false;
             Seen[guid] = time;
-            return !(Written.Remove(guid, out var written) && time < written.AddMinutes(SaveMinutes));
+            return !isOwn;
         }
 
         private sealed class Saves : AssetModificationProcessor
