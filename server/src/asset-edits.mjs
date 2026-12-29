@@ -9,7 +9,7 @@ import { validateEnvelope, validateText } from "./protocol.mjs";
 // Scene, so its values may refer to other assets only. A property that an
 // Editor took out again, such as an override of a Material Variant, is "gone".
 
-const MAXIMUM_ASSETS = 1_024;
+const MAXIMUM_ASSETS = 4_096;
 // A list of a thousand items has some thousand values, and one put in front changes them all.
 const MAXIMUM_ASSET_BYTES = 524_288;
 const LIST_BYTES = 49_152;

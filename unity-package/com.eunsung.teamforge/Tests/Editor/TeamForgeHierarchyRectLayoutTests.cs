@@ -53,7 +53,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void WritingAPosePlacesAUiObjectByItsLayoutAndAPlainOneByPosition()
+        public void WritingAPosePlacesAUiObjectByItsLayoutAndMakesAPlainOneUi()
         {
             var canvas = new GameObject("Canvas", typeof(RectTransform));
             var button = new GameObject("Button", typeof(RectTransform));
@@ -70,8 +70,15 @@ namespace EunSung.TeamForge.Tests
                     "the sender's Game-view position is not copied over the layout");
 
                 pose.WritePose(plain.transform);
-                Assert.That(plain.transform.localPosition, Is.EqualTo(pose.LocalPosition));
+                Assert.That(TeamForgeTransformState.Capture(plain.transform).SameAuthoredLayout(pose), Is.True);
                 Assert.That(plain.transform.localScale, Is.EqualTo(pose.LocalScale));
+                // Also when it is at the same place already, and with what is in it.
+                Object.DestroyImmediate(plain);
+                plain = new GameObject("Plain");
+                new GameObject("Child").transform.SetParent(plain.transform);
+                Assert.That(TeamForgeTransformState.ApplyRemote(plain, TeamForgeTransformState.Capture(plain.transform).WithNewLayout()), Is.True);
+                Assert.That(plain.transform, Is.InstanceOf<RectTransform>());
+                Assert.That(plain.transform.childCount, Is.EqualTo(1));
             }
             finally
             {

@@ -38,6 +38,8 @@ namespace EunSung.TeamForge
             internal static bool IsIdle => Waiting.Count == 0 && Moved.Count == 0 && !Array.Exists(Sending, target => target.Object != null);
         }
 
+        internal static bool HasMovesToSend => !KeptPoses.IsIdle;
+
         private static bool IsSendingKeptPose => Array.IndexOf(KeptPoses.Sending, _focus) >= 0;
 
         private static void EndKeptPoses()
@@ -89,14 +91,15 @@ namespace EunSung.TeamForge
             if (TryRecoveryScope(out var scope) && !_transformRecovery.Remove(
                     TeamForgeTransformRecoveryStore.TargetKey(scope.Key, shared.SceneId, shared.ObjectId), out var error))
                 TeamForgeDiagnostics.Warning(error);
-            KeptPoses.Waiting[ObjectKey(shared.SceneId, shared.ObjectId)] = (target, shared.Transform.Clone());
+            var pose = TeamForgeHierarchySyncService.SharedPoseFor(shared, target);
+            KeptPoses.Waiting[ObjectKey(shared.SceneId, shared.ObjectId)] = (target, pose);
             if (!(TargetFor(target) is { } selected)) return;
             using (FocusOn(selected))
             {
                 _focus.KeptPose = true;
-                _lastObservedState = shared.Transform.Clone();
-                _lastConfirmedState = shared.Transform.Clone();
-                _stateAtLockRequest = shared.Transform.Clone();
+                _lastObservedState = pose.Clone();
+                _lastConfirmedState = pose.Clone();
+                _stateAtLockRequest = pose.Clone();
             }
         }
 
@@ -105,7 +108,7 @@ namespace EunSung.TeamForge
         internal static void ShareMovedSince(TeamForgeHierarchyState shared, GameObject target)
         {
             if (target == null || shared.Transform == null || !Authority.TransformSyncAvailable || TargetFor(target) != null ||
-                shared.Transform.ApproximatelyEquals(OwnPose(target, shared.Transform))) return;
+                (TeamForgeHierarchySyncService.SharedPoseFor(shared, target) is { } pose && pose.ApproximatelyEquals(OwnPose(target, pose)))) return;
             ShareKeptPose(shared, target);
         }
 
@@ -213,6 +216,13 @@ namespace EunSung.TeamForge
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
                         if (TeamForgeHierarchySyncService.ObjectOf(change) is Transform moved) KeptPoses.Moved.Add(moved.gameObject);
                         break;
+                    case ObjectChangeKind.ChangeGameObjectStructure:
+                        // Its first UI Component gives it a layout, and not always the same one:
+                        // that of an object with a Sprite Renderer has its size.
+                        stream.GetChangeGameObjectStructureEvent(index, out var structure);
+                        if (TeamForgeHierarchySyncService.ObjectOf(structure) is GameObject { transform: RectTransform layout } && layout.drivenByObject == null)
+                            KeptPoses.Moved.Add(layout.gameObject);
+                        break;
                     case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
                         // A Prefab instance was reverted, for example. What a layout places
                         // is placed by the layout of each Editor.
@@ -246,9 +256,10 @@ namespace EunSung.TeamForge
             // An answer on its way can be this very move. One to another parent takes the pose along.
             if (HasPendingTransformForObject(shared.SceneId, shared.ObjectId) || TargetFor(shared.SceneId, shared.ObjectId) is { } busy && TargetFor(target) != busy ||
                 TeamForgeHierarchySyncService.IsReconciliationPendingFor(shared.SceneId, shared.ObjectId, target)) return false;
-            var pose = OwnPose(target, shared.Transform);
+            var before = TeamForgeHierarchySyncService.SharedPoseFor(shared, target);
+            var pose = OwnPose(target, before);
             // What needs a decision keeps its draft.
-            if (shared.Transform.ApproximatelyEquals(pose) || ProtectedConflictKeys.Contains(key) ||
+            if (before.ApproximatelyEquals(pose) || ProtectedConflictKeys.Contains(key) ||
                 RecoverableTransformConflicts.IsKeepingLocal(shared.SceneId, shared.ObjectId) || HasRecoveryReview(shared.SceneId, shared.ObjectId)) return true;
             if (TargetFor(target) is { } tracked)
             {
@@ -257,13 +268,13 @@ namespace EunSung.TeamForge
                     if (!_syncBlocked && _lastObservedState != null && _lastObservedState.ApproximatelyEquals(pose) &&
                         !(RecoveryShared.TryGetValue(key, out var reviewed) && reviewed.PreservedReviewEdit != null))
                     {
-                        _lastObservedState = shared.Transform.Clone();
-                        _lastConfirmedState = shared.Transform.Clone();
-                        _stateAtLockRequest = shared.Transform.Clone();
+                        _lastObservedState = before.Clone();
+                        _lastConfirmedState = before.Clone();
+                        _stateAtLockRequest = before.Clone();
                     }
             }
             // Tracking said why a selected one is not shared.
-            else if (isTooLarge || !Selection.Contains(target)) KeptPoses.Waiting[key] = (target, shared.Transform.Clone());
+            else if (isTooLarge || !Selection.Contains(target)) KeptPoses.Waiting[key] = (target, before);
             return true;
         }
 
@@ -304,13 +315,21 @@ namespace EunSung.TeamForge
                     KeptPoses.Waiting.Remove(pair.Key);
                     continue;
                 }
+                // It, or what it is in, was put there a moment ago and has no name for teammates yet.
+                if (ResolveTransformSelectionIdentity(target).Rejection is TeamForgeTransformSelectionRejection.ObjectIdentityUnavailable or
+                    TeamForgeTransformSelectionRejection.ParentIdentityUnavailable)
+                {
+                    if (TeamForgeHierarchySyncService.SharedPoseOf(sceneId, objectId) == null) KeptPoses.Waiting.Remove(pair.Key);
+                    continue;
+                }
                 var sending = free[free.Count - 1];
                 free.RemoveAt(free.Count - 1);
                 sending.KeptUntil = now + KeptPoses.SendingSeconds;
                 room--;
                 using (FocusOn(sending)) BeginTrackingTarget(target, true);
                 if (KeptPoses.Waiting.Remove(pair.Key)) // Refused, so not taken.
-                    TeamForgeAssetEditService.Notice("move " + pair.Key, $"The move of '{target.name}' was not shared: {sending.Status}");
+                    TeamForgeAssetEditService.Notice("move " + pair.Key, $"The move of '{target.name}' was not shared: {sending.Status}",
+                        $"'{target.name}'을(를) 옮긴 것은 공유되지 않았습니다. 다시 옮기면 공유됩니다.");
             }
         }
 

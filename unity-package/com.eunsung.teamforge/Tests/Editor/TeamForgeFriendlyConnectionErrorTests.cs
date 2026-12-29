@@ -53,6 +53,16 @@ namespace EunSung.TeamForge.Tests
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error, true), Does.Contain(korean));
         }
 
+        [Test]
+        public void ARefusalInsideAConnectFailureIsWhatCounts()
+        {
+            var refused = new System.Net.WebSockets.WebSocketException("Unable to connect to the remote server",
+                new System.Exception("The server returned status code '401' when status code '101' was expected."));
+            Assert.That(TeamForgeQuickStartUtility.IsUnauthorized(TeamForgeQuickStartUtility.ConnectFailureOf(refused)), Is.True);
+            var absent = new System.Net.WebSockets.WebSocketException("Unable to connect to the remote server", new System.Exception("Connection refused"));
+            Assert.That(TeamForgeQuickStartUtility.ConnectFailureOf(absent), Is.EqualTo("Unable to connect to the remote server"));
+        }
+
         [TestCase("Could not open Assets/host_stopped.unity.")]
         [TestCase("Remote close: EndpointUnavailable")]
         public void DoesNotTurnOtherDetailsIntoAStoppedHost(string error) =>

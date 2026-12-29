@@ -26,11 +26,13 @@ public static class LauncherPaths
         // Windows can resolve UserProfile even when Documents is unavailable.
         // Use the same short profile location as the path-budget fallback, but
         // never invent a location from the process's working directory.
-        var defaultProjectsRoot = string.IsNullOrEmpty(legacyProjectsRoot) &&
+        // The same goes for a Documents folder that OneDrive keeps: Windows shows that as a link, where
+        // no Project is received, so a Guest could not get past the invitation with the default.
+        var defaultProjectsRoot = (string.IsNullOrEmpty(legacyProjectsRoot) || IsBehindLink(legacyProjectsRoot)) &&
             !string.IsNullOrWhiteSpace(profile) && Path.IsPathFullyQualified(profile)
                 ? shortProfileRoot
                 : legacyProjectsRoot;
-        if (!string.IsNullOrEmpty(legacyProjectsRoot) && !Directory.Exists(legacyProjectsRoot) && !string.IsNullOrEmpty(shortProfileRoot))
+        if (!string.IsNullOrEmpty(legacyProjectsRoot) && defaultProjectsRoot == legacyProjectsRoot && !Directory.Exists(legacyProjectsRoot) && !string.IsNullOrEmpty(shortProfileRoot))
         {
             var legacyBudget = UnityPathBudgetPolicy.Assess(legacyProjectsRoot, "00000000-0000-4000-8000-000000000000");
             var shortBudget = UnityPathBudgetPolicy.Assess(shortProfileRoot, "00000000-0000-4000-8000-000000000000");
@@ -43,6 +45,23 @@ public static class LauncherPaths
             defaultProjectsRoot,
             stateDirectory,
             string.IsNullOrEmpty(stateDirectory) ? string.Empty : Path.Combine(stateDirectory, "state.json"));
+    }
+
+    private static bool IsBehindLink(string path)
+    {
+        try
+        {
+            PathSafety.RequireNoReparsePointsOnExistingPath(path);
+            return false;
+        }
+        catch (InvalidDataException)
+        {
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 }
 

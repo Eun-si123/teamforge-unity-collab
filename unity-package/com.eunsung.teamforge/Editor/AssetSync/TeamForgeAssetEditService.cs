@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 using Values = System.Collections.Generic.Dictionary<string, EunSung.TeamForge.TeamForgePropertyValue>;
 
@@ -16,7 +18,7 @@ namespace EunSung.TeamForge
     // order. A teammate's value is not part of this user's Undo, and the file
     // is written when the user saves the Project.
     [InitializeOnLoad]
-    internal static class TeamForgeAssetEditService
+    internal static partial class TeamForgeAssetEditService
     {
         private const double IntervalSeconds = 0.1;
         private const double EnvironmentIntervalSeconds = 0.25;
@@ -28,11 +30,15 @@ namespace EunSung.TeamForge
             // What everyone has, as far as this Editor knows. Null until seen.
             internal Values Shared;
             internal bool Changed;
+            // What its file has while something in it is not saved.
+            internal Values OnDisk;
             // Added to its file since, or taken out of it, which its type then says.
             internal bool IsMade;
             internal string Gone;
             // Sizes of lists with which the Coordinator did not take the last edit.
             internal Values OutdatedSizes;
+            // Of an Environment as Unity was closed.
+            internal string SceneHash;
         }
 
         private sealed class Sent
@@ -64,8 +70,9 @@ namespace EunSung.TeamForge
         private static Sent _unanswered;
         private static double _notBefore;
         private static double _nextEnvironmentCheck;
-        private static Object _environment;
-        private static string _environmentReference;
+        // By local file id: the settings of the active Scene.
+        private static readonly Dictionary<string, (Object Asset, string Reference)> OfScene =
+            new Dictionary<string, (Object, string)>(StringComparer.Ordinal);
 
         static TeamForgeAssetEditService()
         {
@@ -83,7 +90,9 @@ namespace EunSung.TeamForge
                 foreach (var reference in TeamForgeProjectSettings.References) NoteUnseen(reference);
             };
             EditorApplication.update += Update;
+            EditorSceneManager.sceneClosing += (scene, _) => ForgetUnsavedEnvironment(scene);
             AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
+            EditorApplication.quitting += KeepForRestart;
             RestoreAfterReload();
         }
 
@@ -93,8 +102,10 @@ namespace EunSung.TeamForge
         private sealed class Kept
         {
             public string session;
+            public bool isRestarted;
             public List<KeptEntry> entries = new List<KeptEntry>();
             public List<string> notices = new List<string>();
+            public List<TeamForgeDifferences.Item> differences = new List<TeamForgeDifferences.Item>();
             public List<TeamForgeComponentValueDto> lists = new List<TeamForgeComponentValueDto>();
             public TeamForgeNewAssets.Kept files;
             public string unanswered;
@@ -109,17 +120,66 @@ namespace EunSung.TeamForge
             public bool isKnown;
             public bool isMade;
             public string gone;
+            public string sceneHash;
             public List<TeamForgeComponentValueDto> shared = new List<TeamForgeComponentValueDto>();
+            public bool isUnsaved;
+            public List<TeamForgeComponentValueDto> onDisk = new List<TeamForgeComponentValueDto>();
         }
 
         private const string KeptKey = "TeamForge.AssetEdits.Kept";
+        private const string KeptFile = "Library/TeamForge/shared-assets.json";
+        // Unity was closed since this was the Session.
+        private static bool _isRestarted;
 
         private static void KeepForReload()
         {
+            if (_session.Length != 0) SessionState.SetString(KeptKey, JsonUtility.ToJson(Keep(_isRestarted)));
+        }
+
+        // The same for when Unity is opened again.
+        private static void KeepForRestart()
+        {
             if (_session.Length == 0) return;
+            try
+            {
+                // Or the files would be older than what is written down here.
+                foreach (var entry in Entries.Values)
+                {
+                    if (entry.Asset == null || !EditorUtility.IsDirty(entry.Asset) || !EditorUtility.IsPersistent(entry.Asset)) continue;
+                    AssetDatabase.SaveAssets();
+                    break;
+                }
+                for (var index = 0; index < SceneManager.sceneCount; index++) ForgetUnsavedEnvironment(SceneManager.GetSceneAt(index));
+                foreach (var pair in Entries) if (TeamForgeSceneEnvironment.IsReference(pair.Key)) pair.Value.SceneHash ??= HashOfScene(pair.Key);
+                var kept = Keep(true);
+                Directory.CreateDirectory(Path.GetDirectoryName(KeptFile));
+                File.WriteAllText(KeptFile, JsonUtility.ToJson(kept));
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                TeamForgeDiagnostics.Warning($"What was shared of the Project could not be written down: {exception.Message}");
+            }
+        }
+
+        private static string ReadKeptFile()
+        {
+            try { return File.Exists(KeptFile) ? File.ReadAllText(KeptFile) : string.Empty; }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return string.Empty; }
+        }
+
+        // It holds until teammates' changes come in: when Unity ends in another way after that, the files are newer.
+        private static void ForgetKeptFile()
+        {
+            try { if (File.Exists(KeptFile)) File.Delete(KeptFile); }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+        }
+
+        private static Kept Keep(bool isRestarted)
+        {
             if (_inFlight != null) MarkChanged(_inFlight.Reference);
-            var kept = new Kept { session = _session, files = TeamForgeNewAssets.Keep(), lists = TeamForgeSharedList.Keep() };
+            var kept = new Kept { session = _session, isRestarted = isRestarted, files = TeamForgeNewAssets.Keep(), lists = TeamForgeSharedList.Keep() };
             kept.notices.AddRange(Notices);
+            kept.differences = TeamForgeDifferences.Keep();
             if ((_inFlight ?? _unanswered) is { } sent)
             {
                 kept.unanswered = sent.Reference;
@@ -129,39 +189,62 @@ namespace EunSung.TeamForge
             {
                 if (pair.Value.Shared == null && !pair.Value.Changed) continue;
                 var entry = new KeptEntry { reference = pair.Key, changed = pair.Value.Changed, isKnown = pair.Value.Shared != null,
-                    isMade = pair.Value.IsMade, gone = pair.Value.Gone };
-                if (entry.isKnown) foreach (var value in pair.Value.Shared)
-                    entry.shared.Add(new TeamForgeComponentValueDto { path = value.Key, kind = value.Value.Kind, value = value.Value.Text });
+                    isMade = pair.Value.IsMade, gone = pair.Value.Gone, sceneHash = pair.Value.SceneHash, isUnsaved = pair.Value.OnDisk != null };
+                if (entry.isKnown) foreach (var value in pair.Value.Shared) entry.shared.Add(DtoOf(value.Key, value.Value));
+                if (entry.isUnsaved) foreach (var value in pair.Value.OnDisk) entry.onDisk.Add(DtoOf(value.Key, value.Value));
                 kept.entries.Add(entry);
             }
-            SessionState.SetString(KeptKey, JsonUtility.ToJson(kept));
+            return kept;
         }
 
         private static void RestoreAfterReload()
         {
             var text = SessionState.GetString(KeptKey, string.Empty);
             SessionState.EraseString(KeptKey);
+            if (text.Length == 0) text = ReadKeptFile();
             if (text.Length == 0 || !(JsonUtility.FromJson<Kept>(text) is { } kept) || string.IsNullOrEmpty(kept.session)) return;
             _session = kept.session;
+            _isRestarted = kept.isRestarted;
             Notices.UnionWith(kept.notices);
+            TeamForgeDifferences.Restore(kept.differences);
             if (!string.IsNullOrEmpty(kept.unanswered)) _unanswered = new Sent { Reference = kept.unanswered, Values = ByPath(kept.unansweredValues) };
             TeamForgeSharedList.Restore(kept.lists);
             TeamForgeNewAssets.Restore(kept.files);
             foreach (var entry in kept.entries)
             {
-                var values = new Values(StringComparer.Ordinal);
-                foreach (var value in entry.shared) values[value.path] = new TeamForgePropertyValue(value.kind, value.value);
+                Values ValuesOf(List<TeamForgeComponentValueDto> list)
+                {
+                    var values = new Values(StringComparer.Ordinal);
+                    foreach (var value in list) values[value.path] = new TeamForgePropertyValue(value.kind, value.value);
+                    return values;
+                }
                 // The asset is found when it is needed.
-                Entries[entry.reference] = new Entry { Shared = entry.isKnown ? values : null, Changed = entry.changed, IsMade = entry.isMade,
-                    Gone = string.IsNullOrEmpty(entry.gone) ? null : entry.gone };
+                Entries[entry.reference] = new Entry { Shared = entry.isKnown ? ValuesOf(entry.shared) : null, Changed = entry.changed, IsMade = entry.isMade,
+                    OnDisk = entry.isUnsaved ? ValuesOf(entry.onDisk) : null,
+                    Gone = string.IsNullOrEmpty(entry.gone) ? null : entry.gone, SceneHash = string.IsNullOrEmpty(entry.sceneHash) ? null : entry.sceneHash };
                 _anyChanged |= entry.changed;
             }
         }
 
         internal static bool IsReady => _ready;
+        // What teammates have is known here, so what was saved since can be told from it. Unity was closed in the usual way.
+        internal static bool Knows(string projectId, string sessionId) => _session.Contains("\n" + projectId + "\n" + sessionId + "\n");
         internal static bool HasUnsent => _anyChanged || _inFlight != null;
 
         private static bool IsPlaying => EditorApplication.isPlayingOrWillChangePlaymode;
+
+        // For the report of a test that waited in vain.
+        internal static string Pending
+        {
+            get
+            {
+                var changed = new List<string>();
+                foreach (var pair in Entries) if (pair.Value.Changed) changed.Add(pair.Key);
+                var waiting = new List<string>();
+                foreach (var edit in Waiting.Values) waiting.Add(edit.asset + " " + string.Join(", ", Array.ConvertAll(edit.values, value => value.path + " " + value.value)));
+                return $"ready {_ready}, playing {IsPlaying}, on its way {_inFlight?.Reference}, changed {string.Join(", ", changed)}, waiting {string.Join("; ", waiting)}, told {string.Join(", ", Notices)}";
+            }
+        }
 
         private static void FollowConnection()
         {
@@ -179,19 +262,25 @@ namespace EunSung.TeamForge
             TeamForgeNewAssets.Lost();
             if (connection.Length == 0) return;
             var settings = TeamForgeConnectionService.Settings;
-            var session = settings.ServerAddress + "\n" + settings.ProjectId + "\n" + settings.SessionId;
-            if (session == _session) return;
+            var session = TeamForgeConnectionService.SessionIdentity;
+            // By then the same Host can have another address.
+            var isSame = TeamForgeConnectionService.IsSameSession(session, _session) ||
+                (_isRestarted && Knows(settings.ProjectId, settings.SessionId));
+            _session = session;
+            _isRestarted = false;
+            ForgetKeptFile();
+            if (isSame) return;
             Entries.Clear();
             _unanswered = null;
             Waiting.Clear();
             Environments.Clear();
             Notices.Clear();
+            TeamForgeDifferences.Clear();
             TeamForgeLayerNames.Clear();
             TeamForgeSharedList.Clear();
-            _environment = null;
+            OfScene.Clear();
             TeamForgeNewAssets.Clear();
             _anyChanged = false;
-            _session = session;
         }
 
         private static void MarkChanged(string reference)
@@ -215,12 +304,20 @@ namespace EunSung.TeamForge
 #endif
                 if (!TeamForgeAssetEdits.IsShareable(asset)) NoteBaseline(AssetDatabase.GetAssetPath(asset), DateTime.MinValue);
                 if (!TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) continue;
+                // Without a connection, only a change to what this Editor saw before can be told from what
+                // teammates did meanwhile. A tool changes one that nobody selected, and its file has what it was.
+                if (_connection.Length == 0) EntryOf(reference, asset).Shared ??= TeamForgeAssetEdits.ReadSaved(asset);
                 var entry = EntryOf(reference, asset);
-                // Without a connection, only a change to what this Editor saw
-                // before can be told from what teammates did meanwhile.
+                if (!entry.Changed) NoteOnDisk(entry, entry.Shared);
                 if (entry.Shared != null || _connection.Length != 0) MarkChanged(reference);
+                else Notice(reference, $"What was changed in '{asset.name}' without a connection is not shared, because TeamForge had not read it before. " +
+                    "Teammates get it with the next Project Baseline.",
+                    $"연결이 끊긴 동안 '{asset.name}'에서 바꾼 것은 공유되지 않습니다. TeamForge가 바꾸기 전 값을 읽지 못했습니다. Host가 Project를 다시 올리면 전달됩니다.");
             }
         }
+
+        private static TeamForgeComponentValueDto DtoOf(string path, TeamForgePropertyValue value) =>
+            new TeamForgeComponentValueDto { path = path, kind = value.Kind, value = value.Text };
 
         // Data that painting a Terrain or a bake writes: too large to send while
         // it changes, and nothing in the Scene shows that teammates lack it.
@@ -230,15 +327,17 @@ namespace EunSung.TeamForge
         internal static void NoteBaseline(string path, DateTime changedSince)
         {
             if (_connection.Length == 0 || string.IsNullOrEmpty(path) || Notices.Contains(path) ||
-                !(AssetDatabase.GetMainAssetTypeAtPath(path) is { } type) || !BaselineTypes.Contains(type.Name) ||
+                !BaselineTypes.Contains(TeamForgeMediaAssets.TypeNameOf(path)) ||
                 // Unity also imports a file again that nobody changed.
                 (changedSince != DateTime.MinValue && File.GetLastWriteTimeUtc(path) <= changedSince)) return;
             if (TeamForgeConnectionService.AssetMediaAvailable && TeamForgeMediaAssets.IsData(path))
             {
-                if (changedSince == DateTime.MinValue) Notice(path, $"'{path}' goes to teammates each time you save the Project.");
+                if (changedSince == DateTime.MinValue && Notices.Add(path)) TeamForgeDiagnostics.Warning(TeamForgeEditorLanguage.UseKorean()
+                    ? $"'{path}'은(는) Project를 저장할 때마다 팀원에게 갑니다." : $"'{path}' goes to teammates each time you save the Project.");
                 return;
             }
-            Notice(path, $"'{path}' is not sent to teammates while you change it. They get it with the next Project Baseline.");
+            Notice(path, $"'{path}' is not sent to teammates while you change it. They get it with the next Project Baseline.",
+                $"'{path}'은(는) 바꾸는 동안 팀원에게 가지 않습니다. Host가 Project를 다시 올리면 전달됩니다.");
         }
 
         private static Entry EntryOf(string reference, Object asset)
@@ -252,7 +351,8 @@ namespace EunSung.TeamForge
         // shows an asset, or a Renderer's Materials, only when selected.
         private static void ObserveSelected()
         {
-            if (!_ready) return;
+            // Without a connection, what is here is still what everyone had when it ended.
+            if (!_ready && (_session.Length == 0 || _connection.Length != 0)) return;
             var left = MaximumObserved;
             foreach (var selected in Selection.objects)
             {
@@ -274,22 +374,49 @@ namespace EunSung.TeamForge
         // Unity does not say that an Environment changed, so it is compared.
         private static void NoteEnvironment()
         {
+            foreach (var id in TeamForgeSceneEnvironment.LocalFileIds) NoteEnvironment(id);
+        }
+
+        private static void NoteEnvironment(string localFileId)
+        {
             string reference = null;
-            var environment = IsPlaying ? null : TeamForgeSceneEnvironment.Current(out reference);
-            if (environment != _environment || reference != _environmentReference)
+            var environment = IsPlaying ? null : TeamForgeSceneEnvironment.Current(localFileId, out reference);
+            OfScene.TryGetValue(localFileId, out var before);
+            if (environment != before.Asset || reference != before.Reference ||
+                (environment != null && Entries.TryGetValue(reference, out var restored) && restored.Asset == null))
             {
-                _environment = environment;
-                _environmentReference = reference;
+                OfScene[localFileId] = (environment, reference);
                 if (environment == null) return;
-                // Before scripts were compiled, it was the same one.
-                if (Entries.TryGetValue(reference, out var known) && known.Asset is null) known.Asset = environment;
+                // Before scripts were compiled, or its Scene was saved and closed, it was the same one.
+                Entries.TryGetValue(reference, out var known);
+                if (known != null && known.Asset == null && (known.SceneHash == null || known.SceneHash == HashOfScene(reference)))
+                {
+                    known.Asset = environment;
+                    known.SceneHash = null;
+                    _anyChanged |= known.Changed;
+                }
                 else if (known == null || known.Asset != environment)
                     Entries[reference] = new Entry { Asset = environment, Shared = TeamForgeAssetEdits.Read(environment) };
-                if (Environments.TryGetValue(reference, out var changed)) Apply(changed, false);
+                if (_connection.Length != 0 && Environments.TryGetValue(reference, out var changed)) Apply(changed, true);
             }
             if (environment == null || !Entries.TryGetValue(reference, out var entry) || entry.Changed || entry.Shared == null ||
                 _inFlight?.Reference == reference) return;
             NoteDifference(reference, entry);
+        }
+
+        // When it is another one after Unity was closed, someone replaced the file, and that is nobody's edit.
+        private static string HashOfScene(string reference)
+        {
+            var path = AssetDatabase.GUIDToAssetPath(reference.Substring(0, 32));
+            if (path.Length == 0 || !File.Exists(path)) return string.Empty;
+            using (var file = File.OpenRead(path)) return TeamForgeMediaFiles.Sha256Of(file);
+        }
+
+        // One closed without saving has what its file says when it is opened again.
+        private static void ForgetUnsavedEnvironment(Scene scene)
+        {
+            if (!scene.isDirty) return;
+            foreach (var id in TeamForgeSceneEnvironment.LocalFileIds) Entries.Remove(AssetDatabase.AssetPathToGUID(scene.path) + id);
         }
 
         // Nor that a Layer got a name, or that another setting changed.
@@ -328,7 +455,9 @@ namespace EunSung.TeamForge
 
         private static void NoteDifference(string reference, Entry entry)
         {
-            foreach (var pair in TeamForgeAssetEdits.Read(entry.Asset))
+            // With more values than can be shared the user is told instead.
+            if (!(TeamForgeAssetEdits.Read(entry.Asset) is { } now)) MarkChanged(reference);
+            else foreach (var pair in now)
                 if (!entry.Shared.TryGetValue(pair.Key, out var shared) || !shared.Equals(pair.Value))
                 {
                     MarkChanged(reference);
@@ -344,7 +473,8 @@ namespace EunSung.TeamForge
             TeamForgeSharedScripts.Update();
             TeamForgeSharedDeletes.Refresh();
             TeamForgeSharedPackages.Refresh();
-            if (_ready && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
+            // Also without a connection: the Scene can be closed, or a game run, before there is one again.
+            if ((_ready || (_connection.Length == 0 && _session.Length != 0)) && !IsPlaying && EditorApplication.timeSinceStartup >= _nextEnvironmentCheck)
             {
                 _nextEnvironmentCheck = EditorApplication.timeSinceStartup + EnvironmentIntervalSeconds;
                 NoteEnvironment();
@@ -361,6 +491,8 @@ namespace EunSung.TeamForge
             foreach (var pair in Entries)
             {
                 if (!pair.Value.Changed || (made && !pair.Value.IsMade)) continue;
+                // The values are in its Scene, so they go once that is open again.
+                if (pair.Value.Asset == null && TeamForgeSceneEnvironment.IsReference(pair.Key)) continue;
                 pair.Value.Changed = false;
                 if (TrySend(pair.Key, pair.Value)) return true;
             }
@@ -416,9 +548,11 @@ namespace EunSung.TeamForge
             {
                 entry.Shared = now;
                 entry.IsMade = false;
-                Notice(reference, $"'{entry.Asset.name}' has more values than TeamForge can share while it is edited. Share the file instead.");
+                Notice(reference, $"'{entry.Asset.name}' has more values than TeamForge can share while it is edited. Share the file instead.",
+                    $"'{entry.Asset.name}'은(는) 값이 너무 많아 고치는 동안 공유할 수 없습니다. 파일을 직접 전달하세요.");
                 return false;
             }
+            foreach (var value in values) TeamForgeSharedDeletes.NoteUse(value.value);
             if (!TeamForgeConnectionService.SendAssetEdit(message))
             {
                 entry.Changed = true;
@@ -493,13 +627,16 @@ namespace EunSung.TeamForge
                 if (snapshot == null || snapshot.more) return;
                 _unanswered = null;
                 _ready = true;
+                TeamForgeNewAssets.ForgetUnanswered();
                 if (TeamForgeConnectionService.AssetFilesAvailable) TeamForgeNewAssets.Start();
                 ObserveSelected();
                 return;
             }
             var applied = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
             if (applied == null) return;
-            if (_inFlight != null && applied.requestId == _inFlight.RequestId && applied.connectionId == _connection)
+            if (applied.asset == TeamForgeSharedFolders.Reference)
+                Apply(new TeamForgeAssetEditDto { asset = applied.asset, assetType = applied.assetType, values = applied.values }, false, applied.connectionId == _connection);
+            else if (_inFlight != null && applied.requestId == _inFlight.RequestId && applied.connectionId == _connection)
             {
                 SettleTaken(_inFlight);
                 _inFlight = null;
@@ -519,7 +656,8 @@ namespace EunSung.TeamForge
             }
             // The edit stays in this Project; it is not sent again by itself.
             var name = Entries.TryGetValue(_inFlight.Reference, out var entry) && entry.Asset != null ? entry.Asset.name : _inFlight.Reference;
-            Notice("refused " + _inFlight.Reference, $"What you changed in '{name}' is not shared: {error.message} Teammates get it with the next Project Baseline.");
+            Notice("refused " + _inFlight.Reference, $"What you changed in '{name}' is not shared: {error.message} Teammates get it with the next Project Baseline.",
+                $"'{name}'에서 바꾼 것은 공유되지 않습니다. Session이 받지 않았습니다({error.code}). Host가 Project를 다시 올리면 전달됩니다.");
             Settle(_inFlight);
             _inFlight = null;
         }
@@ -564,8 +702,8 @@ namespace EunSung.TeamForge
                 entry.OutdatedSizes = null;
                 foreach (var value in sent.Values.Values) TeamForgeListAdditions.ForgetPastEnd(entry.Shared, value);
                 foreach (var value in sent.Values.Values) Put(entry.Shared, value);
-                if (entry.Asset is RenderSettings)
-                    Merge(Environments, sent.Reference, TeamForgeComponentProperties.TypeNameOf(typeof(RenderSettings)), sent.Values.Values);
+                if (TeamForgeSceneEnvironment.Is(entry.Asset))
+                    Merge(Environments, sent.Reference, TeamForgeComponentProperties.TypeNameOf(entry.Asset.GetType()), sent.Values.Values);
             }
             if (sent.Reference == TeamForgeLayerNames.Reference) TeamForgeLayerNames.NoteShared(sent.Values.Values);
             TeamForgeSharedList.NoteShared(sent.Reference, sent.Values.Values);
@@ -596,11 +734,16 @@ namespace EunSung.TeamForge
             foreach (var made in TeamForgeSharedParts.Make(wanted)) Entries.Remove(made);
         }
 
-        private static void Apply(TeamForgeAssetEditDto edit, bool snapshot)
+        private static void Apply(TeamForgeAssetEditDto edit, bool snapshot, bool isOwn = false)
         {
             if (!TeamForgeAssetEdits.AreValid(edit))
             {
                 TeamForgeDiagnostics.Warning("Rejected invalid asset values.");
+                return;
+            }
+            if (edit.asset == TeamForgeSharedFolders.Reference)
+            {
+                TeamForgeSharedFolders.OnShared(edit, isOwn);
                 return;
             }
             var values = edit.values;
@@ -639,8 +782,9 @@ namespace EunSung.TeamForge
                 // What was changed here since the last look is an edit as well.
                 NoteEnvironment();
                 // Applied once its Scene is the active one.
-                if (edit.asset != _environmentReference || _environment == null) return;
-                asset = _environment;
+                asset = null;
+                foreach (var one in OfScene.Values) if (one.Reference == edit.asset) asset = one.Asset;
+                if (asset == null) return;
             }
             else if (IsPlaying || !TryLoad(edit.asset, out asset) || asset == null)
             {
@@ -654,7 +798,8 @@ namespace EunSung.TeamForge
                 ? TeamForgeAssetEdits.Read(asset) : null;
             if (now == null)
             {
-                Notice(edit.asset, $"A teammate changed '{asset.name}', which is a different or read-only asset in your Project. Your copy was kept.");
+                Notice("theirs " + edit.asset, $"A teammate changed '{asset.name}', which is a different or read-only asset in your Project. Your copy was kept.",
+                    $"팀원이 '{asset.name}'을(를) 바꿨지만, 내 프로젝트의 것은 다른 asset이거나 읽기 전용이라 그대로 뒀습니다.");
                 return;
             }
 
@@ -679,7 +824,7 @@ namespace EunSung.TeamForge
                 {
                     if (!now.TryGetValue(value.path, out var mine))
                     {
-                        Notice(value.path, TeamForgeSharedList.WhyNotShared(value.path));
+                        Notice(value.path, TeamForgeSharedList.WhyNotShared(value.path, false), TeamForgeSharedList.WhyNotShared(value.path, true));
                         continue;
                     }
                     // What each of two people did to the list counts, whoever was later.
@@ -722,6 +867,8 @@ namespace EunSung.TeamForge
             Dictionary<string, string> refused;
             // Undoing an older edit of it would bring back what it replaced.
             Undo.ClearUndo(entry.Asset);
+            // Unity can change one as it reads the file, such as a render queue that the Shader does not allow.
+            if (entry.OnDisk == null) NoteOnDisk(entry, EditorUtility.IsDirty(entry.Asset) ? TeamForgeAssetEdits.ReadSaved(entry.Asset) : before);
             using (TeamForgeRemoteApplyScope.Enter()) refused = TeamForgeAssetEdits.Write(entry.Asset, values);
             var after = TeamForgeAssetEdits.Read(entry.Asset);
             if (entry.Shared != null && after != null)
@@ -739,10 +886,12 @@ namespace EunSung.TeamForge
                 // Those have a notice of their own.
                 if (!TeamForgeLayerNames.Is(entry.Asset)) foreach (var pair in refused)
                 {
-                    Notice(edit.asset, $"A teammate's change of '{entry.Asset.name}' could not be applied: {pair.Key} {pair.Value}.");
+                    Notice("theirs " + edit.asset, $"A teammate's change of '{entry.Asset.name}' could not be applied: {pair.Key} {pair.Value}.",
+                        $"팀원이 '{entry.Asset.name}'에서 바꾼 '{pair.Key}' 값을 넣지 못했습니다.");
                     break;
                 }
             }
+            else if (!Waiting.ContainsKey(edit.asset) && Notices.Remove("theirs " + edit.asset)) TeamForgeDifferences.Remove("theirs " + edit.asset);
             SceneView.RepaintAll();
         }
 
@@ -774,9 +923,9 @@ namespace EunSung.TeamForge
         }
 
         // Once in a Session.
-        internal static void Notice(string reference, string message)
+        internal static void Notice(string reference, string english, string korean, string listedAs = null)
         {
-            if (Notices.Add(reference)) TeamForgeDiagnostics.Warning(message);
+            if (Notices.Add(reference)) TeamForgeDifferences.Warn(listedAs ?? reference, english, korean);
         }
 
         private static Dictionary<string, TeamForgeComponentValueDto> ByPath(IEnumerable<TeamForgeComponentValueDto> values)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -26,18 +27,25 @@ namespace EunSung.TeamForge
         // More at once is another branch, or a new order of the whole Project.
         private const int MaximumAtOnce = 1000;
         private const double CheckSeconds = 0.5;
+        // Whoever deleted it takes that back when a newer version was on its way to them.
+        private const double OfferAfterSeconds = 1.0;
 
-        // By GUID: what someone deleted, as the Session has it.
-        private static readonly Dictionary<string, TeamForgeAssetDeleteDto> Deleted = new Dictionary<string, TeamForgeAssetDeleteDto>(StringComparer.Ordinal);
+        // By GUID: what someone deleted, as the Session has it, and when that came.
+        private static readonly Dictionary<string, (TeamForgeAssetDeleteDto File, double At)> Deleted = new Dictionary<string, (TeamForgeAssetDeleteDto, double)>(StringComparer.Ordinal);
         // By GUID: the path one had, or nothing when it is back.
         private static readonly Dictionary<string, string> ToSend = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly List<TeamForgeAssetDeleteDto> InFlight = new List<TeamForgeAssetDeleteDto>();
         private static string _requestId;
         // Deleted in this Project, by whoever uses it.
         private static readonly HashSet<string> Gone = new HashSet<string>(StringComparer.Ordinal);
+        // Of these, those that teammates were not told of, because they were too many.
+        private static readonly HashSet<string> Quiet = new HashSet<string>(StringComparer.Ordinal);
         // The user wants to go on with these.
         private static readonly HashSet<string> KeptHere = new HashSet<string>(StringComparer.Ordinal);
         private static readonly HashSet<string> Told = new HashSet<string>(StringComparer.Ordinal);
+        // Those that this user went on to use, and that went to everyone again.
+        private static readonly HashSet<string> Used = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly Regex AnyGuid = new Regex("(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", RegexOptions.CultureInvariant);
         private static double _nextCheck;
 
         internal static IReadOnlyList<Offer> Offers { get; private set; } = Array.Empty<Offer>();
@@ -48,6 +56,7 @@ namespace EunSung.TeamForge
             Lost();
             ToSend.Clear();
             Gone.Clear();
+            Quiet.Clear();
             KeptHere.Clear();
             Told.Clear();
         }
@@ -57,6 +66,7 @@ namespace EunSung.TeamForge
         {
             Queue();
             Deleted.Clear();
+            Used.Clear();
         }
 
         private static void Queue()
@@ -72,6 +82,7 @@ namespace EunSung.TeamForge
             public List<string> toSend = new List<string>();
             public List<string> paths = new List<string>();
             public List<string> gone = new List<string>();
+            public List<string> quiet = new List<string>();
             public List<string> keptHere = new List<string>();
             public List<string> told = new List<string>();
         }
@@ -83,6 +94,7 @@ namespace EunSung.TeamForge
             kept.toSend.AddRange(ToSend.Keys);
             kept.paths.AddRange(ToSend.Values);
             kept.gone.AddRange(Gone);
+            kept.quiet.AddRange(Quiet);
             kept.keptHere.AddRange(KeptHere);
             kept.told.AddRange(Told);
             return kept;
@@ -93,12 +105,13 @@ namespace EunSung.TeamForge
             if (kept == null) return;
             for (var index = 0; index < kept.toSend.Count; index++) ToSend[kept.toSend[index]] = kept.paths[index];
             Gone.UnionWith(kept.gone);
+            if (kept.quiet != null) Quiet.UnionWith(kept.quiet);
             KeptHere.UnionWith(kept.keptHere);
             Told.UnionWith(kept.told);
         }
 
-        // Mirrors server/src/asset-deletes.mjs. The Project Baseline names its Scene by path, so no Scene.
-        internal static bool IsDeletedPath(string path) => TeamForgeAssetMoves.IsMovedPath(path);
+        // Mirrors server/src/asset-deletes.mjs. Whoever joins next needs the Scene of the Project Baseline, so no Scene.
+        internal static bool IsDeletedPath(string path) => TeamForgeAssetMoves.IsMovedPath(path) && !TeamForgeNewAssets.IsScene(path);
 
         // By GUID and the path each had, without those that only this Project had.
         internal static void Note(List<(string Guid, string Path)> gone)
@@ -106,7 +119,9 @@ namespace EunSung.TeamForge
             foreach (var (guid, _) in gone) Gone.Add(guid);
             if (gone.Count > MaximumAtOnce)
             {
-                TeamForgeAssetEditService.Notice("many deleted", $"{gone.Count} files were deleted together in your Project only. Teammates keep them until the next Project Baseline.");
+                foreach (var (guid, _) in gone) Quiet.Add(guid);
+                TeamForgeAssetEditService.Notice("many deleted", $"{gone.Count} files were deleted together in your Project only. Teammates keep them until the next Project Baseline.",
+                    $"파일 {gone.Count}개를 한꺼번에 지워서 내 프로젝트에서만 지워졌습니다. 팀원에게는 Host가 Project를 다시 올릴 때까지 남아 있습니다.");
                 return;
             }
             // Also one that a teammate deleted first.
@@ -115,17 +130,39 @@ namespace EunSung.TeamForge
                 else ToSend[guid] = path;
         }
 
-        // Undone in the file system, or by version control.
-        internal static void NoteBack(string guid)
+        // Undone in the file system, or by version control. False for one that no teammate heard of.
+        internal static bool NoteBack(string guid)
         {
-            if (Gone.Remove(guid)) ToSend[guid] = string.Empty;
+            if (!Gone.Remove(guid) | Quiet.Remove(guid)) return false;
+            ToSend[guid] = string.Empty;
+            return true;
+        }
+
+        // What goes to teammates names a file that one of them deleted, and they need it again for that.
+        internal static void NoteUse(string text)
+        {
+            if (Deleted.Count == 0 || string.IsNullOrEmpty(text)) return;
+            foreach (Match match in AnyGuid.Matches(text)) if (Deleted.ContainsKey(match.Value)) NoteUseOf(AssetDatabase.GUIDToAssetPath(match.Value));
+        }
+
+        // The same for an asset with all that it is made of.
+        internal static void NoteUseOf(string path)
+        {
+            if (Deleted.Count == 0 || string.IsNullOrEmpty(path)) return;
+            foreach (var used in AssetDatabase.GetDependencies(path, true))
+                if (AssetDatabase.AssetPathToGUID(used) is var guid && Deleted.ContainsKey(guid) && TeamForgeNewAssets.IsHere(guid) && !IsOnItsWay(guid) && Used.Add(guid))
+                    TeamForgeNewAssets.ShareAgain(guid);
         }
 
         // Someone shared the file itself again.
         internal static void Returned(string guid)
         {
             Gone.Remove(guid);
+            Quiet.Remove(guid);
             Forget(guid);
+            // My deletion was of what it was before, and nobody is to delete this one.
+            ToSend.Remove(guid);
+            if (InFlight.Exists(sent => sent.asset == guid && sent.path.Length != 0)) ToSend[guid] = string.Empty;
         }
 
         // Deleted here, and nobody shared it again since.
@@ -136,6 +173,7 @@ namespace EunSung.TeamForge
             Deleted.Remove(guid);
             KeptHere.Remove(guid);
             Told.Remove(guid);
+            Used.Remove(guid);
         }
 
         // Once this Session's assets are known.
@@ -152,8 +190,11 @@ namespace EunSung.TeamForge
             foreach (var pair in ToSend)
             {
                 if (deletes.Count == MaximumInMessage) break;
+                // The file itself says that it is back, and whoever deleted theirs gets it with that.
+                if (pair.Value.Length == 0 && IsOnItsWay(pair.Key)) continue;
                 deletes.Add(new TeamForgeAssetDeleteDto { asset = pair.Key, path = pair.Value });
             }
+            if (deletes.Count == 0) return;
             var message = new AssetDeletesMessage
             {
                 type = "asset_deletes",
@@ -189,7 +230,8 @@ namespace EunSung.TeamForge
             InFlight.Clear();
             _requestId = null;
             if (path != null) TeamForgeAssetEditService.Notice("deletes refused", $"Teammates are not told that '{path}' was deleted: " +
-                (error.code == "asset_deletes_limit" ? "this Session cannot hold more deleted files." : "the Coordinator did not take it."));
+                (error.code == "asset_deletes_limit" ? "this Session cannot hold more deleted files." : "the Coordinator did not take it."),
+                $"'{path}'을(를) 지운 것은 팀원에게 알리지 못했습니다. " + (error.code == "asset_deletes_limit" ? "이 Session에서 알릴 수 있는 수를 넘었습니다." : "Session이 받지 않았습니다."));
         }
 
         private static void Receive(TeamForgeAssetDeleteDto file)
@@ -197,16 +239,17 @@ namespace EunSung.TeamForge
             if (!TeamForgeMediaFiles.IsGuid(file?.asset) || file.path == null || (file.path.Length != 0 && !IsDeletedPath(file.path)))
                 TeamForgeDiagnostics.Warning("Rejected an invalid deletion of an asset.");
             else if (file.path.Length == 0) Forget(file.asset);
-            else Deleted[file.asset] = file;
+            else Deleted[file.asset] = (file, EditorApplication.timeSinceStartup);
         }
 
         internal static void Refresh()
         {
-            if (EditorApplication.timeSinceStartup < _nextCheck) return;
-            _nextCheck = EditorApplication.timeSinceStartup + CheckSeconds;
+            var now = EditorApplication.timeSinceStartup;
+            if (now < _nextCheck) return;
+            _nextCheck = now + CheckSeconds;
             var offers = new List<Offer>();
-            foreach (var file in Deleted.Values)
-                if (!KeptHere.Contains(file.asset) && TeamForgeNewAssets.IsHere(file.asset) && AssetDatabase.GUIDToAssetPath(file.asset) is var path && IsDeletedPath(path))
+            foreach (var (file, at) in Deleted.Values)
+                if (now >= at + OfferAfterSeconds && !KeptHere.Contains(file.asset) && TeamForgeNewAssets.IsHere(file.asset) && !IsOnItsWay(file.asset) && AssetDatabase.GUIDToAssetPath(file.asset) is var path && IsDeletedPath(path))
                     offers.Add(new Offer { Asset = file.asset, Path = path, By = file.by ?? string.Empty });
             offers.Sort((one, other) => string.CompareOrdinal(one.Path, other.Path));
             if (IsSame(offers)) return;
@@ -217,6 +260,9 @@ namespace EunSung.TeamForge
             if (!isAnyNew) return;
             TeamForgeTeammateNews.Tell(Summary(offers, TeamForgeEditorLanguage.UseKorean()));
         }
+
+        // Changed here since. Once that is shared, everyone has the file again.
+        private static bool IsOnItsWay(string guid) => TeamForgeNewAssets.IsOnItsWay(guid) || TeamForgeMediaAssets.IsOnItsWay(guid);
 
         internal static string Summary(IReadOnlyList<Offer> offers, bool isKorean)
         {
@@ -242,8 +288,8 @@ namespace EunSung.TeamForge
             var paths = new List<string>();
             var held = new List<string>();
             foreach (var offer in offers)
-                if (Deleted.ContainsKey(offer.Asset) && AssetDatabase.GUIDToAssetPath(offer.Asset) == offer.Path && TeamForgeNewAssets.IsHere(offer.Asset))
-                    (TeamForgeNewAssets.IsBeingEdited(offer.Asset, offer.Path) ? held : paths).Add(offer.Path);
+                if (Deleted.ContainsKey(offer.Asset) && AssetDatabase.GUIDToAssetPath(offer.Asset) == offer.Path && TeamForgeNewAssets.IsHere(offer.Asset) && !IsOnItsWay(offer.Asset))
+                    (HasUnsavedChanges(offer.Asset, offer.Path) ? held : paths).Add(offer.Path);
             var failed = new List<string>();
             if (paths.Count != 0 && isToTrash) AssetDatabase.MoveAssetsToTrash(paths.ToArray(), failed);
             else if (paths.Count != 0) AssetDatabase.DeleteAssets(paths.ToArray(), failed);
@@ -252,6 +298,16 @@ namespace EunSung.TeamForge
             if (failed.Count != 0) TeamForgeDiagnostics.Warning($"Unity could not delete: {string.Join(", ", failed)}");
             _nextCheck = 0;
             Refresh();
+        }
+
+        // Deletion is not limited to whole-file assets: an unsaved Material,
+        // ScriptableObject, subasset or importer change must also be preserved.
+        internal static bool HasUnsavedChanges(string guid, string path)
+        {
+            if (TeamForgeNewAssets.IsDirtyPrefabStage(guid)) return true;
+            if (Array.Exists(AssetDatabase.LoadAllAssetsAtPath(path), asset => asset != null && EditorUtility.IsDirty(asset))) return true;
+            var importer = AssetImporter.GetAtPath(path);
+            return importer != null && EditorUtility.IsDirty(importer);
         }
 
         private static bool IsSame(List<Offer> offers)

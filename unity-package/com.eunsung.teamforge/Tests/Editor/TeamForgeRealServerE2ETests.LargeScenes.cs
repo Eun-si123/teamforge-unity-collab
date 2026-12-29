@@ -57,7 +57,8 @@ namespace EunSung.TeamForge.Tests
                 Debug.Log($"[Measured] {teammate.Rows.Count - existing} of {pasted} pasted objects arrived after {watch.Elapsed.TotalSeconds:F1} s and {(int)looks.GetValue(null) - before} looks.");
                 Assert.That(teammate.Rows, Has.Count.EqualTo(existing + pasted));
                 Assert.That((int)looks.GetValue(null) - before, Is.LessThan(pasted / 2));
-                Assert.That(teammate.Rows[SharedRow(last.gameObject).ObjectId].localPosition.x, Is.EqualTo(7f));
+                // The teammate can have it before the answer is handled here.
+                yield return Until(() => SharedRow(last.gameObject) is { } moved && teammate.Rows[moved.ObjectId].localPosition.x == 7f, "where the last of them is now");
 
                 // And the other way. Not timed: this teammate hears an answer only once in an Editor frame.
                 watch.Restart();
@@ -72,6 +73,8 @@ namespace EunSung.TeamForge.Tests
                 }
                 yield return Until(() => GameObject.Find("Theirs 49") != null, "the teammate's objects");
                 Debug.Log($"[Measured] 50 objects of a teammate arrived after {(int)looks.GetValue(null) - before} looks.");
+                // Every few seconds, however many come.
+                Assert.That((int)looks.GetValue(null) - before, Is.LessThan(10));
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }

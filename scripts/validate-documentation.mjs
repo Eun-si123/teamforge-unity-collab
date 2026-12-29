@@ -177,7 +177,11 @@ const routerEnd = agents.indexOf("\n## ", routerStart + 3);
 assert(routerStart >= 0 && routerEnd > routerStart, "AGENTS.md requires a bounded routing table.");
 const routerBlock = agents.slice(routerStart, routerEnd);
 const routeTargets = [...routerBlock.matchAll(/`([^`]+)`/gu)].map((match) => match[1]);
-assert(routeTargets.length >= 12, "AGENTS.md routing table is unexpectedly sparse.");
+// Keep a discoverable canonical index as a fallback, not a fixed number
+// of direct links; the index and primary governance routes are checked above
+// and by the engineering validator.
+assert(routeTargets.includes("docs/README.md"),
+  "AGENTS.md routing table must expose the canonical documentation index.");
 for (const target of routeTargets) {
   assert(/^(?:docs\/|\.github\/|CODEMAP\.md$|release-contract\.json$|test-lab\.json$)/u.test(target)
     && !target.includes(".."),

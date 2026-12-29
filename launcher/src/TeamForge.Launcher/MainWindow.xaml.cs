@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using TeamForge.Launcher.Core;
+using static TeamForge.Launcher.Core.LauncherLanguage;
 
 namespace TeamForge.Launcher;
 
@@ -58,6 +59,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        LauncherTexts.Apply(this);
         _userPaths = LauncherPaths.ForCurrentUser();
         _stateStore = new LauncherStateStore(_userPaths);
         var state = _stateStore.Load();
@@ -73,13 +75,13 @@ public partial class MainWindow : Window
 
         if (!OperatingSystem.IsWindows() || RuntimeInformation.OSArchitecture != Architecture.X64)
         {
-            SetFailure("This TeamForge Launcher package supports Windows x64 only.", "unsupported_platform", RuntimeInformation.OSDescription);
+            SetFailure(Of("This TeamForge Launcher package supports Windows x64 only."), "unsupported_platform", RuntimeInformation.OSDescription);
             return;
         }
 
         if (string.IsNullOrEmpty(_userPaths.StateDirectory))
         {
-            SetFailure("Windows did not provide a safe local TeamForge data folder.", "local_state_unavailable", "Environment.SpecialFolder.LocalApplicationData was empty.");
+            SetFailure(Of("Windows did not provide a safe local TeamForge data folder."), "local_state_unavailable", "Environment.SpecialFolder.LocalApplicationData was empty.");
             return;
         }
 
@@ -101,7 +103,7 @@ public partial class MainWindow : Window
             if (_closing) return;
             _diagnosticContext = _diagnosticContext with { RuntimeVerificationStage = exception.Stage };
             SetFailure(
-                "TeamForge Runtime is damaged.",
+                Of("TeamForge Runtime is damaged."),
                 "runtime_integrity_failed",
                 exception.Message);
         }
@@ -109,7 +111,7 @@ public partial class MainWindow : Window
         {
             if (_closing) return;
             SetFailure(
-                "TeamForge's private runtime is missing, damaged, or incompatible. Reinstall this TeamForge Launcher package.",
+                Of("TeamForge's private runtime is missing, damaged, or incompatible. Reinstall this TeamForge Launcher package."),
                 "runtime_integrity_failed",
                 exception.Message);
         }
@@ -133,7 +135,7 @@ public partial class MainWindow : Window
             // A verified executable can still be moved or refused by Windows.
             // The OS message may contain the user's full extraction path.
             if (!_closing)
-                SetFailure("Windows could not start the bundled TeamForge Runtime.", "runtime_start_failed",
+                SetFailure(Of("Windows could not start the bundled TeamForge Runtime."), "runtime_start_failed",
                     $"Bundled Runtime process start failed (Windows error {exception.NativeErrorCode}).");
             return;
         }
@@ -152,7 +154,7 @@ public partial class MainWindow : Window
         if (_closing) return;
         if (!RuntimeHealthContract.IsReady(health, "0.5.1"))
         {
-            SetFailure("TeamForge's bundled runtime did not report ready.", "runtime_protocol_error",
+            SetFailure(Of("TeamForge's bundled runtime did not report ready."), "runtime_protocol_error",
                 "The bundled Guest bridge health reply did not match the Launcher contract.");
             return;
         }
@@ -168,7 +170,7 @@ public partial class MainWindow : Window
         };
         _runtimeReady = true;
         ReceiveProgress.IsIndeterminate = false;
-        StatusText.Text = "Ready. Paste the invite from your host.";
+        StatusText.Text = Of("Ready. Paste the invite from your host.");
         AppendDiagnostic("runtime_verification_passed");
         UpdateButtons();
     }
@@ -191,7 +193,7 @@ public partial class MainWindow : Window
         unityOperation?.Cancel();
         _runtimeReady = false;
         ((UIElement)Content).IsEnabled = false;
-        StatusText.Text = "Closing TeamForge…";
+        StatusText.Text = Of("Closing TeamForge…");
         ClearPendingAccessCode(clearUserInput: true);
         UpdateButtons();
         try
@@ -226,7 +228,7 @@ public partial class MainWindow : Window
         if (InviteTextBox.Text.Contains(GuestShareEnvelope.Format, StringComparison.Ordinal))
         {
             InviteTextBox.Clear();
-            StatusText.Text = "Sensitive share detected. Use 'Paste invite + code…' instead of the invite text box.";
+            StatusText.Text = Of("Sensitive share detected. Use 'Paste invite + code…' instead of the invite text box.");
             return;
         }
 
@@ -246,8 +248,8 @@ public partial class MainWindow : Window
         ReceiveProgress.Value = 0;
         ReceiveProgress.IsIndeterminate = false;
         StatusText.Text = string.IsNullOrWhiteSpace(InviteTextBox.Text)
-            ? "Ready. Paste the invite from your host."
-            : "Invite not yet verified. Preview it or receive the project.";
+            ? Of("Ready. Paste the invite from your host.")
+            : Of("Invite not yet verified. Preview it or receive the project.");
     }
 
     private void RememberCodeForRetries_Unchecked(object sender, RoutedEventArgs e)
@@ -262,8 +264,8 @@ public partial class MainWindow : Window
         var context = _unityProjectContext;
         var dialog = new OpenFileDialog
         {
-            Title = "Open TeamForge invite",
-            Filter = "TeamForge invite (*.json;*.teamforge)|*.json;*.teamforge|All files (*.*)|*.*",
+            Title = Of("Open TeamForge invite"),
+            Filter = Of("TeamForge invite (*.json;*.teamforge)|*.json;*.teamforge|All files (*.*)|*.*"),
             CheckFileExists = true,
             Multiselect = false,
         };
@@ -288,30 +290,28 @@ public partial class MainWindow : Window
             // in the textbox would fire Invite_Changed and discard both.
             if (text.Contains(GuestShareEnvelope.Format, StringComparison.Ordinal))
             {
-                StatusText.Text = "Sensitive share detected. For a trusted share, use 'Paste invite + code…' instead.";
+                StatusText.Text = Of("Sensitive share detected. For a trusted share, use 'Paste invite + code…' instead.");
                 return;
             }
 
             InviteTextBox.Text = text;
-            StatusText.Text = "Invite loaded. Preview it before receiving the project.";
+            StatusText.Text = Of("Invite loaded. Preview it before receiving the project.");
         }
         catch (DecoderFallbackException)
         {
-            ShowFailure("That invite file could not be read as text. Save it as UTF-8 or ask the Host for a new invite.",
+            ShowFailure(Of("That invite file could not be read as text. Save it as UTF-8 or ask the Host for a new invite."),
                 "invite_file_invalid", "Invite file text encoding was not readable.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            ShowFailure("That invite file could not be opened safely.", "invite_file_invalid", exception.Message);
+            ShowFailure(Of("That invite file could not be opened safely."), "invite_file_invalid", exception.Message);
         }
     }
 
     private void ImportGuestShare_Click(object sender, RoutedEventArgs e) =>
         ImportGuestShare(Clipboard.GetText, () => MessageBox.Show(this,
-            "This optional share includes a REUSABLE server access code in plaintext, not a single-use/expiring capability. " +
-            "Only import it if you trust the Host and the private channel used to receive it. " +
-            "The signed Project invite will still be verified independently. Continue?",
-            "Import sensitive TeamForge share?", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
+            Of("This optional share includes a REUSABLE server access code in plaintext, not a single-use/expiring capability. Only import it if you trust the Host and the private channel used to receive it. The signed Project invite will still be verified independently. Continue?"),
+            Of("Import sensitive TeamForge share?"), MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
 
     internal void ImportGuestShare(Func<string> readClipboard, Func<bool> confirmImport)
     {
@@ -328,13 +328,13 @@ public partial class MainWindow : Window
         catch (ExternalException)
         {
             // Clipboard access failed; we never saw an invite to reject.
-            StatusText.Text = "Windows could not read the clipboard. Try ‘Paste invite + code…’ again.";
+            StatusText.Text = Of("Windows could not read the clipboard. Try ‘Paste invite + code…’ again.");
             AppendDiagnostic("shared_invite_clipboard_read_failed");
             return;
         }
         catch (InvalidDataException)
         {
-            ShowFailure("No valid TeamForge shared invite package was found on the clipboard.",
+            ShowFailure(Of("No valid TeamForge shared invite package was found on the clipboard."),
                 "shared_invite_invalid", "Clipboard share rejected. Ask the Host for a new share.");
             return;
         }
@@ -353,7 +353,7 @@ public partial class MainWindow : Window
         AccessCodeBox.Hide();
         AccessCodeBox.Password = package.AccessCode;
         PreviewBorder.Visibility = Visibility.Collapsed;
-        StatusText.Text = "Shared invite loaded. Review its verified Publisher before receiving.";
+        StatusText.Text = Of("Shared invite loaded. Review its verified Publisher before receiving.");
         ClearFailure();
         UpdateButtons();
     }
@@ -382,7 +382,7 @@ public partial class MainWindow : Window
             _verifiedServerHost = ReadString(result, "serverHost");
             PreviewSummaryText.Text = FormatInvitePreview(result);
             PreviewBorder.Visibility = Visibility.Visible;
-            StatusText.Text = "Invite verified. Review the publisher when TeamForge asks, then receive the project.";
+            StatusText.Text = Of("Invite verified. Review the publisher when TeamForge asks, then receive the project.");
             ClearFailure();
             AppendDiagnostic("invite_preview_verified");
         }
@@ -394,7 +394,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             if (IsCurrentPreview(operation))
-                ShowFailure("This invite could not be verified safely.", "invite_invalid", exception.Message);
+                ShowFailure(Of("This invite could not be verified safely."), "invite_invalid", exception.Message);
         }
         finally
         {
@@ -516,7 +516,7 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "Choose a separate, existing copy of this Project",
+            Title = Of("Choose a separate, existing copy of this Project"),
             AddToRecent = false,
             Multiselect = false,
         };
@@ -542,7 +542,7 @@ public partial class MainWindow : Window
         catch (Exception exception) when (exception is COMException or Win32Exception or InvalidOperationException)
         {
             if (Current())
-                ShowFailure("The folder picker could not open. Try again, or receive without using a copy.",
+                ShowFailure(Of("The folder picker could not open. Try again, or receive without using a copy."),
                     "matching_copy_picker_unavailable", "The Windows folder picker did not return a selection.");
             return;
         }
@@ -610,8 +610,8 @@ public partial class MainWindow : Window
             values.Remove("authenticationToken");
             values.Remove("selectedMatchingCopy");
             StatusText.Text = selectedMatchingCopy is null
-                ? "Receiving the approved project…"
-                : "Checking the selected copy and receiving the approved project…";
+                ? Of("Receiving the approved project…")
+                : Of("Checking the selected copy and receiving the approved project…");
             _diagnosticContext = _diagnosticContext with { Operation = "project_receive", TransferState = "receiving" };
             UpdateButtons();
             var result = await receiveTask;
@@ -626,11 +626,11 @@ public partial class MainWindow : Window
                 if (_invalidTrustChallenge)
                 {
                     if (exception.Code == "guest_cancelled")
-                        FinishInvalidTrustReceive("trust_receive_cancelled", "Receive cancelled after invalid publisher trust. Verify project state before retrying.");
+                        FinishInvalidTrustReceive("trust_receive_cancelled", Of("Receive cancelled after invalid publisher trust. Verify project state before retrying."));
                     else if (exception.Code == "guest_activation_failed")
-                        FinishInvalidTrustReceive("trust_receive_activation_failed", "Project activation failed after invalid publisher trust. Verify project state before retrying.");
+                        FinishInvalidTrustReceive("trust_receive_activation_failed", Of("Project activation failed after invalid publisher trust. Verify project state before retrying."));
                     else
-                        FinishInvalidTrustReceive("trust_receive_terminal_error", "Receive ended with an error after invalid publisher trust. Verify project state before retrying.");
+                        FinishInvalidTrustReceive("trust_receive_terminal_error", Of("Receive ended with an error after invalid publisher trust. Verify project state before retrying."));
                     return;
                 }
                 var wasCancelling = _cancellingReceive;
@@ -646,10 +646,10 @@ public partial class MainWindow : Window
                         StableErrorCode = "none",
                         DetailedErrorMessage = string.Empty,
                     };
-                    StatusText.Text = "Receive cancelled. Verified progress is preserved for next time.";
+                    StatusText.Text = Of("Receive cancelled. Verified progress is preserved for next time.");
                 }
                 else if (wasCancelling)
-                    ShowFailure("Receive stopped during cancellation. Verify project state before retrying.",
+                    ShowFailure(Of("Receive stopped during cancellation. Verify project state before retrying."),
                         "receive_interrupted", "The runtime receive ended while cancellation was pending.");
                 else ShowBridgeFailure(exception);
             }
@@ -666,15 +666,15 @@ public partial class MainWindow : Window
                 if (_invalidTrustChallenge)
                 {
                     FinishInvalidTrustReceive("trust_receive_terminal_error",
-                        "Receive ended with an error after invalid publisher trust. Verify project state before retrying.");
+                        Of("Receive ended with an error after invalid publisher trust. Verify project state before retrying."));
                     return;
                 }
                 var wasCancelling = _cancellingReceive;
                 SetReceiving(false);
                 if (wasCancelling)
-                    ShowFailure("Receive stopped during cancellation. Verify project state before retrying.",
+                    ShowFailure(Of("Receive stopped during cancellation. Verify project state before retrying."),
                         "receive_interrupted", "The local receive ended while cancellation was pending.");
-                else ShowFailure("TeamForge stopped before activating the project.", "guest_activation_failed", exception.Message);
+                else ShowFailure(Of("TeamForge stopped before activating the project."), "guest_activation_failed", exception.Message);
             }
             finally
             {
@@ -694,7 +694,7 @@ public partial class MainWindow : Window
         if (_invalidTrustChallenge)
         {
             FinishInvalidTrustReceive("trust_receive_unexpected_completion",
-                "Runtime reported completion after invalid publisher trust. No automatic opening. Verify project state.");
+                Of("Runtime reported completion after invalid publisher trust. No automatic opening. Verify project state."));
             return;
         }
         var project = await _unityLaunchOperations.ValidateActive(managedRoot, _userPaths.StateDirectory, result, CancellationToken.None);
@@ -702,7 +702,7 @@ public partial class MainWindow : Window
         if (_invalidTrustChallenge)
         {
             FinishInvalidTrustReceive("trust_receive_unexpected_completion",
-                "Runtime reported completion after invalid publisher trust. No automatic opening. Verify project state.");
+                Of("Runtime reported completion after invalid publisher trust. No automatic opening. Verify project state."));
             return;
         }
         _readyResult = result.Clone();
@@ -719,14 +719,14 @@ public partial class MainWindow : Window
             TransferState = "complete",
             PreviousVerifiedActiveAvailable = true,
         };
-        ReadySummaryText.Text = $"Revision {project.BaselineRevision} requires Unity {project.UnityVersion}.";
+        ReadySummaryText.Text = T($"Revision {project.BaselineRevision} requires Unity {project.UnityVersion}.", $"{project.BaselineRevision}번 버전 · Unity {project.UnityVersion} 필요");
         ReadyFolderText.Text = project.ActivePath;
         SetChosenUnityEditor(null);
         ReadyBorder.Visibility = Visibility.Visible;
         ClearFailure();
         var openAutomatically = !_cancellingReceive;
-        StatusText.Text = openAutomatically ? "Project received and verified. Opening the exact Unity version…"
-            : "Project received and verified. Automatic Unity opening was cancelled; you can open it when ready.";
+        StatusText.Text = openAutomatically ? Of("Project received and verified. Opening the exact Unity version…")
+            : Of("Project received and verified. Automatic Unity opening was cancelled; you can open it when ready.");
         AppendDiagnostic($"guest_active_verified: unity={project.UnityVersion}");
         SetReceiving(false);
         if (openAutomatically) await TryOpenUnityAsync();
@@ -761,7 +761,7 @@ public partial class MainWindow : Window
             ClearPendingAccessCode();
             _diagnosticContext = _diagnosticContext with { TransferState = "cancelled" };
             SetReceiving(false);
-            StatusText.Text = "Receive cancelled before transfer started. Verified progress is preserved.";
+            StatusText.Text = Of("Receive cancelled before transfer started. Verified progress is preserved.");
             inspection.Cancel();
             return;
         }
@@ -778,8 +778,8 @@ public partial class MainWindow : Window
             ClearPendingAccessCode();
             _diagnosticContext = _diagnosticContext with { TransferState = "cancelling" };
             StatusText.Text = _invalidTrustChallenge
-                ? "Invalid publisher trust. Requesting cancellation; receive has not stopped yet."
-                : "Cancelling receive. Verified progress will be preserved…";
+                ? Of("Invalid publisher trust. Requesting cancellation; receive has not stopped yet.")
+                : Of("Cancelling receive. Verified progress will be preserved…");
         }
         else
         {
@@ -787,7 +787,7 @@ public partial class MainWindow : Window
             _awaitingReceiveControlPhase = expectedPhase;
             var pausing = command == "pause";
             _diagnosticContext = _diagnosticContext with { TransferState = pausing ? "pausing" : "resuming" };
-            StatusText.Text = pausing ? "Pausing receive. Waiting for verified progress to settle…" : "Resuming receive…";
+            StatusText.Text = pausing ? Of("Pausing receive. Waiting for verified progress to settle…") : Of("Resuming receive…");
         }
         UpdateButtons();
         try
@@ -801,8 +801,8 @@ public partial class MainWindow : Window
                     acknowledgement.TryGetProperty("accepted", out var trustAccepted) &&
                     trustAccepted.ValueKind == JsonValueKind.True;
                 ReportInvalidTrustControl(acceptedTrustCancel ? "trust_cancel_acknowledged" : "trust_cancel_unconfirmed",
-                    acceptedTrustCancel ? "Invalid publisher trust. Cancellation acknowledged; waiting for receive to end."
-                        : "Invalid publisher trust. Cancellation not confirmed; verify project state.");
+                    acceptedTrustCancel ? Of("Invalid publisher trust. Cancellation acknowledged; waiting for receive to end.")
+                        : Of("Invalid publisher trust. Cancellation not confirmed; verify project state."));
                 return;
             }
             if (cancel && acknowledgement.ValueKind == JsonValueKind.Object &&
@@ -814,7 +814,7 @@ public partial class MainWindow : Window
                 // must not suppress the resulting verified Project handoff.
                 _cancellingReceive = false;
                 _diagnosticContext = _diagnosticContext with { TransferState = "finalizing" };
-                StatusText.Text = "Project activation is already committing. Cancellation was not accepted; completing the verified receive…";
+                StatusText.Text = Of("Project activation is already committing. Cancellation was not accepted; completing the verified receive…");
                 return;
             }
             if (cancel)
@@ -822,8 +822,8 @@ public partial class MainWindow : Window
                 if (acknowledgement.ValueKind == JsonValueKind.Object &&
                     acknowledgement.TryGetProperty("accepted", out var cancelAccepted) &&
                     cancelAccepted.ValueKind == JsonValueKind.True)
-                    StatusText.Text = "Cancellation acknowledged. Waiting for receive to stop…";
-                else ShowFailure("TeamForge could not confirm cancellation safely.",
+                    StatusText.Text = Of("Cancellation acknowledged. Waiting for receive to stop…");
+                else ShowFailure(Of("TeamForge could not confirm cancellation safely."),
                     "receive_control_failed", "The runtime did not confirm the cancellation request.");
             }
             // An ACK only accepts the request. Keep waiting until the runtime
@@ -832,7 +832,7 @@ public partial class MainWindow : Window
                 !acknowledgement.TryGetProperty("accepted", out var controlAccepted) ||
                 controlAccepted.ValueKind != JsonValueKind.True) &&
                 RetireUnconfirmedControlPhase(expectedPhase))
-                ShowFailure("TeamForge did not accept the pause/resume request.",
+                ShowFailure(Of("TeamForge did not accept the pause/resume request."),
                     "receive_control_failed", "The runtime did not accept the receive control request.");
         }
         catch (BridgeException exception)
@@ -842,8 +842,8 @@ public partial class MainWindow : Window
                 // Cancel retired the working code before the child ACK. Never
                 // echo an untrusted ACK code/message/detail after retirement.
                 if (cancel && _invalidTrustChallenge)
-                    ReportInvalidTrustControl("trust_cancel_failed", "Invalid publisher trust. Cancellation failed; verify project state.");
-                else if (cancel) ShowFailure("TeamForge could not confirm cancellation safely.",
+                    ReportInvalidTrustControl("trust_cancel_failed", Of("Invalid publisher trust. Cancellation failed; verify project state."));
+                else if (cancel) ShowFailure(Of("TeamForge could not confirm cancellation safely."),
                     "receive_control_failed", "The runtime rejected the cancellation request.");
                 else ShowBridgeFailure(exception);
             }
@@ -853,8 +853,8 @@ public partial class MainWindow : Window
             if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive && RetireUnconfirmedControlPhase(expectedPhase)))
             {
                 if (cancel && _invalidTrustChallenge)
-                    ReportInvalidTrustControl("trust_cancel_timeout", "Invalid publisher trust. Cancellation timed out; verify project state.");
-                else ShowFailure(cancel ? "TeamForge did not confirm cancellation yet." : "TeamForge did not confirm the pause/resume command.",
+                    ReportInvalidTrustControl("trust_cancel_timeout", Of("Invalid publisher trust. Cancellation timed out; verify project state."));
+                else ShowFailure(cancel ? Of("TeamForge did not confirm cancellation yet.") : Of("TeamForge did not confirm the pause/resume command."),
                     "control_timeout", "The runtime control request timed out.");
             }
         }
@@ -863,8 +863,8 @@ public partial class MainWindow : Window
             if (IsCurrentReceive(epoch) && (cancel || !_cancellingReceive && RetireUnconfirmedControlPhase(expectedPhase)))
             {
                 if (cancel && _invalidTrustChallenge)
-                    ReportInvalidTrustControl("trust_cancel_failed", "Invalid publisher trust. Cancellation channel failed; verify project state.");
-                else ShowFailure("TeamForge could not confirm the receive control request.", "receive_control_failed",
+                    ReportInvalidTrustControl("trust_cancel_failed", Of("Invalid publisher trust. Cancellation channel failed; verify project state."));
+                else ShowFailure(Of("TeamForge could not confirm the receive control request."), "receive_control_failed",
                     cancel ? "The runtime control channel failed during cancellation." : exception.Message);
             }
         }
@@ -899,7 +899,7 @@ public partial class MainWindow : Window
         var context = _unityProjectContext;
         var dialog = new OpenFolderDialog
         {
-            Title = "Choose a TeamForge projects folder",
+            Title = Of("Choose a TeamForge projects folder"),
             Multiselect = false,
             InitialDirectory = Directory.Exists(DestinationTextBox.Text) ? DestinationTextBox.Text : _userPaths.DefaultProjectsRoot,
         };
@@ -926,7 +926,7 @@ public partial class MainWindow : Window
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            ShowFailure("Choose a regular local folder for TeamForge projects.", "destination_invalid", exception.Message);
+            ShowFailure(Of("Choose a regular local folder for TeamForge projects."), "destination_invalid", exception.Message);
         }
     }
 
@@ -945,7 +945,7 @@ public partial class MainWindow : Window
         _existingVerifiedProject = null;
         InviteTextBox.Clear();
         InviteTextBox.Focus();
-        StatusText.Text = "Paste the new signed Collaboration Invite from your Host.";
+        StatusText.Text = Of("Paste the new signed Collaboration Invite from your Host.");
         ClearFailure();
     }
 
@@ -955,7 +955,7 @@ public partial class MainWindow : Window
         AdvancedExpander.IsExpanded = true;
         AccessCodeBox.Clear();
         AccessCodeBox.Focus();
-        StatusText.Text = "Enter the access code again, then retry. It will remain only in memory.";
+        StatusText.Text = Of("Enter the access code again, then retry. It will remain only in memory.");
     }
 
     private void UseLatestProjectRecovery_Click(object sender, RoutedEventArgs e)
@@ -983,11 +983,11 @@ public partial class MainWindow : Window
         }
         catch (ExternalException)
         {
-            StatusText.Text = "Could not copy diagnostics. Retry or save a support bundle instead.";
+            StatusText.Text = Of("Could not copy diagnostics. Retry or save a support bundle instead.");
             AppendDiagnostic("diagnostics_clipboard_write_failed");
             return;
         }
-        StatusText.Text = "Diagnostics copied. Access codes and credentials were redacted.";
+        StatusText.Text = Of("Diagnostics copied. Access codes and credentials were redacted.");
     }
 
     private void Bridge_EventReceived(object? sender, BridgeEventArgs e)
@@ -1031,7 +1031,7 @@ public partial class MainWindow : Window
                 if (_awaitingReceiveControlPhase is null)
                 {
                     StatusText.Text = DiagnosticHistory.Redact(
-                        ReadString(e.Message, "message") ?? stateName, _pendingAccessCode, AccessCodeBox.Password);
+                        ReadString(e.Message, "message") ?? Of(stateName), _pendingAccessCode, AccessCodeBox.Password);
                     _diagnosticContext = _diagnosticContext with { Operation = stateName, TransferState = stateName };
                 }
                 AppendDiagnostic($"guest_state: {stateName}");
@@ -1049,8 +1049,8 @@ public partial class MainWindow : Window
                 _paused = name == "paused";
                 if (_paused) SetProjectUpdateReview(null);
                 _diagnosticContext = _diagnosticContext with { TransferState = _paused ? "paused" : "receiving" };
-                PauseButton.Content = _paused ? "Resume" : "Pause";
-                StatusText.Text = _paused ? "Receiving paused. Verified progress is preserved." : "Receiving resumed.";
+                PauseButton.Content = _paused ? Of("Resume") : Of("Pause");
+                StatusText.Text = _paused ? Of("Receiving paused. Verified progress is preserved.") : Of("Receiving resumed.");
                 UpdateButtons();
                 break;
             case "diagnostic":
@@ -1099,7 +1099,7 @@ public partial class MainWindow : Window
             if (!IsCurrentReceive(epoch) || _cancellingReceive) return;
             _invalidTrustChallenge = true;
             ShowFailure(
-                "TeamForge received an invalid publisher trust challenge. Cancellation is not yet confirmed.",
+                Of("TeamForge received an invalid publisher trust challenge. Cancellation is not yet confirmed."),
                 "trust_challenge_invalid",
                 exception.Message);
             await SendReceiveControlAsync(cancel: true);
@@ -1176,7 +1176,16 @@ public partial class MainWindow : Window
 
     private string RequireManagedRoot()
     {
-        return DestinationPolicy.ValidateManagedRoot(DestinationTextBox.Text, AppContext.BaseDirectory);
+        try
+        {
+            return DestinationPolicy.ValidateManagedRoot(DestinationTextBox.Text, AppContext.BaseDirectory);
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Local validation happens before the bridge sees the invite or starts a receive.
+            throw new BridgeException("destination_invalid", "Choose a different TeamForge Projects folder.",
+                "Choose a Projects folder.", exception.Message);
+        }
     }
 
     private void SetReceiving(bool receiving)
@@ -1184,7 +1193,7 @@ public partial class MainWindow : Window
         if (receiving)
         {
             RetirePreview();
-            StatusText.Text = "Checking the invite and destination folder…";
+            StatusText.Text = Of("Checking the invite and destination folder…");
             _diagnosticContext = _diagnosticContext with { Operation = "invite_inspection", TransferState = "inspecting" };
         }
         Interlocked.Increment(ref _receiveEpoch);
@@ -1198,7 +1207,7 @@ public partial class MainWindow : Window
         _cancelCommandPending = false;
         _cancellingReceive = false;
         _invalidTrustChallenge = false;
-        PauseButton.Content = "Pause";
+        PauseButton.Content = Of("Pause");
         // A full download or file count is not a completed activation.
         ReceiveProgress.Value = !receiving && _readyProject is not null ? 100 : 0;
         ReceiveProgress.IsIndeterminate = receiving;
@@ -1233,7 +1242,7 @@ public partial class MainWindow : Window
         var project = _offerExistingRecovery ? _existingVerifiedProject : null;
         var available = project is not null;
         ExistingProjectSummaryText.Text = project is null ? string.Empty
-            : $"Offline copy · Revision {project.BaselineRevision} · Unity {project.UnityVersion}{Environment.NewLine}{project.ActivePath}";
+            : T($"Offline copy · Revision {project.BaselineRevision}", $"전에 받은 것 · {project.BaselineRevision}번 버전") + $" · Unity {project.UnityVersion}{Environment.NewLine}{project.ActivePath}";
         ExistingProjectSummaryText.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         OpenExistingProjectButton.IsEnabled = available && !_closing && !_receiving && _unityOperation is null;
@@ -1276,16 +1285,17 @@ public partial class MainWindow : Window
     private static string FormatInvitePreview(JsonElement result)
     {
         var project = ReadString(result, "projectId") ?? ReadString(result, "projectName") ?? "TeamForge project";
-        var uuid = ReadString(result, "projectUuid") ?? "unknown";
-        var revision = ReadNumberText(result, "baselineRevision") ?? "unknown";
-        var publisher = ReadString(result, "publisherFingerprint") ?? ReadString(result, "publisherKeyId") ?? "shown at trust confirmation";
-        var serverHost = ReadString(result, "serverHost") ?? "unknown";
+        var uuid = ReadString(result, "projectUuid") ?? Of("unknown");
+        var revision = ReadNumberText(result, "baselineRevision") ?? Of("unknown");
+        var publisher = ReadString(result, "publisherFingerprint") ?? ReadString(result, "publisherKeyId") ?? T("shown at trust confirmation", "받을 때 보여 드립니다");
+        var serverHost = ReadString(result, "serverHost") ?? Of("unknown");
         if (publisher.Length > 20)
         {
             publisher = publisher[..20] + "…";
         }
 
-        return $"Project: {project}\nProject UUID: {uuid}\nApproved Baseline: revision {revision}\nHost: {DisplayBounded(serverHost, 256)}\nPublisher: {publisher}";
+        return T($"Project: {project}\nProject UUID: {uuid}\nApproved Baseline: revision {revision}\nHost: {DisplayBounded(serverHost, 256)}\nPublisher: {publisher}",
+            $"Project: {project}\nProject UUID: {uuid}\nProject 버전: {revision}번\n호스트: {DisplayBounded(serverHost, 256)}\n보낸 사람의 지문: {publisher}");
     }
 
     private static void RequireRealtimeSession(JsonElement result)
@@ -1307,7 +1317,10 @@ public partial class MainWindow : Window
         {
             ApplyBridgeDiagnostics(diagnostics);
         }
-        ShowFailure(exception.UserMessage, exception.Code, exception.AdvancedDetail);
+        if (exception.Code == "access_code_incorrect" && _pendingAccessCode is null)
+            ShowFailure(Of("This Host needs an access code."), "access_code_missing", exception.AdvancedDetail);
+        // One that has no Korean gives way to the title, which has.
+        else ShowFailure(OfRuntime(exception.UserMessage, string.Empty), exception.Code, exception.AdvancedDetail);
     }
 
     private void SetFailure(string userMessage, string code, string advancedDetail)
@@ -1331,10 +1344,12 @@ public partial class MainWindow : Window
         var presentation = RecoveryUx.Resolve(safeCode, _diagnosticContext);
         FailureTitleText.Text = presentation.Title;
         FailureMessageText.Text = presentation.Message;
-        FailureCodeText.Text = $"Code: {safeCode}";
+        FailureCodeText.Text = T("Code", "코드") + $": {safeCode}";
         FailureBorder.Visibility = Visibility.Visible;
         SetRecoveryActionVisibility(presentation.Actions);
-        StatusText.Text = string.IsNullOrWhiteSpace(safeMessage) ? presentation.Title : safeMessage;
+        // Folder recovery uses the stable code, even if an older Runtime reports a generic path-length message.
+        StatusText.Text = presentation.Actions.Contains(RecoveryActionKind.ChooseProjectsFolder) || string.IsNullOrWhiteSpace(safeMessage)
+            ? presentation.Title : Of(safeMessage);
         AppendDiagnostic($"{safeCode}: {advancedDetail}");
     }
 
@@ -1400,13 +1415,16 @@ public partial class MainWindow : Window
         PasteNewInviteButton.Visibility = selected.Contains(RecoveryActionKind.PasteNewInvite) ? Visibility.Visible : Visibility.Collapsed;
         EnterAccessCodeButton.Visibility = selected.Contains(RecoveryActionKind.EnterAccessCodeAgain) ? Visibility.Visible : Visibility.Collapsed;
         var reviewAgain = selected.Contains(RecoveryActionKind.ReviewProjectUpdateAgain);
-        UseLatestProjectButton.Content = reviewAgain ? "Review update again" : "Use latest project";
+        UseLatestProjectButton.Content = reviewAgain ? Of("Review update again") : Of("Use latest project");
         UseLatestProjectButton.Visibility = reviewAgain || selected.Contains(RecoveryActionKind.UseLatestProject)
             ? Visibility.Visible : Visibility.Collapsed;
         _offerExistingRecovery = selected.Contains(RecoveryActionKind.OpenExistingVerifiedProject);
         UpdateExistingRecoveryAction();
         ChooseUnityRecoveryButton.Visibility = selected.Contains(RecoveryActionKind.ChooseUnityExecutable) ? Visibility.Visible : Visibility.Collapsed;
-        ChooseShorterLocationButton.Visibility = selected.Contains(RecoveryActionKind.ChooseShorterProjectLocation) ? Visibility.Visible : Visibility.Collapsed;
+        var chooseProjectsFolder = selected.Contains(RecoveryActionKind.ChooseProjectsFolder);
+        ChooseShorterLocationButton.Content = chooseProjectsFolder ? Of("Choose a Projects folder") : Of("Choose a shorter project location");
+        ChooseShorterLocationButton.Visibility = chooseProjectsFolder || selected.Contains(RecoveryActionKind.ChooseShorterProjectLocation)
+            ? Visibility.Visible : Visibility.Collapsed;
         CopyDiagnosticsRecoveryButton.Visibility = Visibility.Visible;
     }
 

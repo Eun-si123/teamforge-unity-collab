@@ -55,11 +55,6 @@ namespace EunSung.TeamForge
             return true;
         }
 
-        public static bool TryJoinFromClipboard(out string error)
-        {
-            return TryJoinCode(EditorGUIUtility.systemCopyBuffer, true, out error);
-        }
-
         public static bool TryJoinCode(string code, bool allowOpenExpectedScene, out string error)
         {
             return TryJoinCode(code, allowOpenExpectedScene, out error, out _);
@@ -196,6 +191,19 @@ namespace EunSung.TeamForge
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         internal const string HostStopped = "host_stopped";
+        internal const string AccessCodeRetired = "access_code_retired";
+
+        // The outer message only says that no connection came about, also when the
+        // Host answered and refused it. What it answered is in one of the inner ones.
+        internal static string ConnectFailureOf(Exception exception)
+        {
+            for (var inner = exception; inner != null; inner = inner.InnerException)
+                if (IsAnswerOfAHost(inner.Message)) return inner.Message;
+            return exception.Message;
+        }
+
+        internal static bool IsUnauthorized(string error) => HttpUnauthorizedStatus.IsMatch(error ?? string.Empty) ||
+            string.Equals((error ?? string.Empty).Trim().TrimEnd('.'), "unauthorized", StringComparison.OrdinalIgnoreCase);
 
         internal static bool SaysHostStopped(string reason) =>
             (reason ?? string.Empty).StartsWith("Remote close: ", StringComparison.Ordinal) && reason.EndsWith(" " + HostStopped, StringComparison.Ordinal);
@@ -216,8 +224,14 @@ namespace EunSung.TeamForge
             if (value == HostStopped || SaysHostStopped(value))
             {
                 return korean
-                    ? "호스트가 협업을 끝냈습니다. 씬을 저장하세요. 호스트가 같은 세션을 다시 시작하면 자동으로 이어집니다."
-                    : "The Host ended the collaboration. Save your Scene. If the Host continues the same Session, this Editor rejoins by itself.";
+                    ? "호스트가 협업을 끝냈습니다. 씬을 저장하세요. 호스트가 같은 세션을 다시 시작하면 자동으로 이어집니다. 호스트가 새 초대를 보내면 이 Unity를 닫고 TeamForge Launcher에서 여세요."
+                    : "The Host ended the collaboration. Save your Scene. If the Host continues the same Session, this Editor rejoins by itself. If the Host sends you a new invitation, close this Unity and open it in the TeamForge Launcher.";
+            }
+            if (value == AccessCodeRetired)
+            {
+                return korean
+                    ? "세션에서 나갈 때 접속 코드도 이 Editor에서 지워졌습니다. '수동 연결 설정'에 서버 액세스 코드를 넣고 연결하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
+                    : "The access code left this Editor together with the Session. Enter the Server access code in Manual connection settings and connect, or save, close this Unity and open the Host's invitation again in the TeamForge Launcher.";
             }
             if (value.StartsWith("Server error session_replaced:", StringComparison.Ordinal))
             {
@@ -248,10 +262,11 @@ namespace EunSung.TeamForge
             {
                 return "This Editor is not on the same saved Scene baseline as the session. Use the host Project copy/sync before joining.";
             }
-            if (HttpUnauthorizedStatus.IsMatch(value) ||
-                string.Equals(value.Trim().TrimEnd('.'), "unauthorized", StringComparison.OrdinalIgnoreCase))
+            if (IsUnauthorized(value))
             {
-                return "Authentication failed. Open Advanced and check the local Bearer token.";
+                return korean
+                    ? "호스트가 접속 코드를 받아들이지 않았습니다. '수동 연결 설정'에서 서버 액세스 코드를 확인하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
+                    : "Authentication failed. The Host did not accept the access code. Check the Server access code in Manual connection settings, or save, close this Unity and open the Host's invitation again in the TeamForge Launcher.";
             }
             return value;
         }

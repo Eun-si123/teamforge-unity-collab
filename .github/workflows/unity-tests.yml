@@ -91,9 +91,9 @@ jobs:
     if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-latest
     # Cold startup/import took over 23 minutes in the experimental lane,
-    # and the LTS lane also approached 30 minutes. Reserve time for unchanged
-    # evidence gates and artifact upload after the Editor has finished.
-    timeout-minutes: 40
+    # and the lane with URP and HDRP now needs up to 40. Reserve time for
+    # unchanged evidence gates and artifact upload after the Editor has finished.
+    timeout-minutes: 60
     # Every run in this repository uses the same few Unity license seats, so
     # those of all branches take turns. Nothing that waits is canceled.
     concurrency:
@@ -120,6 +120,16 @@ jobs:
 
       - name: Prepare disposable Unity runner disk
         run: bash scripts/prepare-unity-runner.sh
+
+      # Unity 6000.6 wants 1 GB of it for each Editor. The test runner always asks
+      # Docker for 1025 MB, so a second Editor in the container ended at its start.
+      - name: Give two Editors in one container enough shared memory
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/two-editors"
+          printf '#!/usr/bin/env bash\nexec %q "${@/1025m/2200m}"\n' "$(command -v docker)" > "$RUNNER_TEMP/two-editors/docker"
+          chmod +x "$RUNNER_TEMP/two-editors/docker"
+          echo "$RUNNER_TEMP/two-editors" >> "$GITHUB_PATH"
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

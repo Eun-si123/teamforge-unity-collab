@@ -168,10 +168,19 @@ namespace EunSung.TeamForge
             if (before == null) return;
             foreach (var pair in now)
             {
+                if (pair.Value.Length == 0)
+                {
+                    // An empty manifest entry means a direct dependency from
+                    // a local source, not removal. Cancel pending announcements
+                    // of the earlier registry version, including lost receipts.
+                    ToSend.Remove(pair.Key);
+                    InFlight.Remove(pair.Key);
+                }
                 if (before.TryGetValue(pair.Key, out var version) && version == pair.Value) continue;
                 if (pair.Value.Length != 0) ToSend.Add(pair.Key);
                 else TeamForgeAssetEditService.Notice("package " + pair.Key, $"Teammates are not told of the package '{pair.Key}', because it comes from a folder, a file or an address. " +
-                    "They install it themselves, or get it with the next Project Baseline.");
+                    "They install it themselves, or get it with the next Project Baseline.",
+                    $"패키지 '{pair.Key}'은(는) 팀원에게 알리지 않습니다. 폴더, 파일이나 주소에서 온 것입니다. 팀원이 직접 설치하거나 Host가 Project를 다시 올리면 전달됩니다.");
             }
             foreach (var pair in before) if (pair.Value.Length != 0 && !now.ContainsKey(pair.Key)) ToSend.Add(pair.Key);
             // What the user took from a teammate.
@@ -228,11 +237,13 @@ namespace EunSung.TeamForge
         internal static void OnRefused(ProtocolErrorMessage error)
         {
             if (error?.requestId == null || error.requestId != _requestId) return;
-            var name = InFlight[0];
+            var name = InFlight.Count == 0 ? null : InFlight[0];
             InFlight.Clear();
             _requestId = null;
+            if (name == null) return;
             TeamForgeAssetEditService.Notice("packages refused", $"Teammates are not told of the package '{name}': " +
-                (error.code == "asset_packages_limit" ? "this Session cannot hold more packages." : "the Coordinator did not take it."));
+                (error.code == "asset_packages_limit" ? "this Session cannot hold more packages." : "the Coordinator did not take it."),
+                $"패키지 '{name}'은(는) 팀원에게 알리지 못했습니다. " + (error.code == "asset_packages_limit" ? "이 Session에서 알릴 수 있는 수를 넘었습니다." : "Session이 받지 않았습니다."));
         }
 
         // Checked again although the Coordinator did: Unity gets it as a request to install something.

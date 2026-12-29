@@ -5,7 +5,7 @@ using Values = System.Collections.Generic.Dictionary<string, EunSung.TeamForge.T
 
 namespace EunSung.TeamForge
 {
-    // Two people who changed one list, in a Session where the last value of
+    // Two people who changed one list of an asset or a Component, in a Session where the last value of
     // each property counts (#1143): what one of them added to its end would
     // take the place of the other's. It happens while one of them is in Play
     // Mode, compiles a script or has no connection, or both change it at the
@@ -50,7 +50,8 @@ namespace EunSung.TeamForge
         private void Add(string list, TeamForgeComponentValueDto size, IReadOnlyList<TeamForgeComponentValueDto> theirs, Values mine, Values shared)
         {
             if (!shared.TryGetValue(size.path, out var was) || !mine.TryGetValue(size.path, out var here) ||
-                !TryCount(was.Text, out var before) || !TryCount(here.Text, out var count) || !TryCount(size.value, out var theirCount)) return;
+                !TryCount(was.Text, out var before) || !TryCount(here.Text, out var count) || !TryCount(size.value, out var theirCount) ||
+                (count <= before && theirCount <= before)) return;
             // Only what differs comes from a teammate.
             var after = new Values(StringComparer.Ordinal);
             foreach (var pair in shared) if (IndexIn(list, pair.Key, out _) >= 0) after[pair.Key] = pair.Value;

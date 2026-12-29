@@ -177,6 +177,15 @@ namespace EunSung.TeamForge
             AnchoredPosition.Equals(other.AnchoredPosition) && AnchorMin.Equals(other.AnchorMin) &&
             AnchorMax.Equals(other.AnchorMax) && Pivot.Equals(other.Pivot) && SizeDelta.Equals(other.SizeDelta);
 
+        internal TeamForgeTransformState WithNewLayout()
+        {
+            var pose = Clone();
+            var middle = new Vector2(0.5f, 0.5f);
+            (pose.HasRectLayout, pose.AnchoredPosition, pose.AnchorMin, pose.AnchorMax, pose.Pivot, pose.SizeDelta) =
+                (true, LocalPosition, middle, middle, middle, new Vector2(100f, 100f));
+            return pose;
+        }
+
         public TeamForgeTransformState Clone()
         {
             return (TeamForgeTransformState)MemberwiseClone();
@@ -223,6 +232,12 @@ namespace EunSung.TeamForge
                 return false;
             }
 
+            if (state.HasRectLayout && !exactReviewedLayout && !(target.transform is RectTransform))
+                using (TeamForgeRemoteApplyScope.Enter())
+                {
+                    ClearLocalUndo(target);
+                    AsUi(target.transform);
+                }
             var current = Capture(target.transform);
             var reviewedLayout = exactReviewedLayout && state.HasRectLayout;
             if (reviewedLayout && (current == null || !current.HasRectLayout ||
@@ -288,11 +303,18 @@ namespace EunSung.TeamForge
         /// </summary>
         internal void WritePose(Transform transform)
         {
+            if (HasRectLayout) transform = AsUi(transform);
             if (HasRectLayout && transform is RectTransform rect) WriteRectLayout(rect, this);
             else transform.localPosition = LocalPosition;
             transform.localRotation = LocalRotation;
             transform.localScale = LocalScale;
         }
+
+        // It stays UI where it was made, also after the UI Component is gone that made it so.
+        // Nothing but its layout tells others then. A Prefab instance is as its Prefab is.
+        private static Transform AsUi(Transform transform) =>
+            transform is RectTransform || PrefabUtility.IsPartOfPrefabInstance(transform) ? transform
+                : transform.gameObject.AddComponent<RectTransform>() is { } ui && ui != null ? ui : transform;
 
         private static void WriteRectLayout(RectTransform rect, TeamForgeTransformState state)
         {
@@ -460,8 +482,6 @@ namespace EunSung.TeamForge
         private readonly Dictionary<string, Dictionary<string, string>> _objectsByScene =
             new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
 
-        public int SceneCount => _objectsByScene.Count;
-
         public bool RegisterCleanSceneIfMissing(Scene scene, out string error)
         {
             if (scene.IsValid() && !string.IsNullOrWhiteSpace(scene.path))
@@ -483,7 +503,7 @@ namespace EunSung.TeamForge
                 error = "Scene must be loaded and saved before its collaboration baseline is captured.";
                 return false;
             }
-            if (scene.isDirty)
+            if (TeamForgeSceneEdits.CanBeIn(scene))
             {
                 error = "Scene has unsaved changes; reload or save and reopen it before joining Transform Sync.";
                 return false;

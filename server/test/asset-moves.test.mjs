@@ -13,9 +13,9 @@ const message = (moves, changes = {}) => ({ type: "asset_moves", protocolVersion
 
 test("an asset is only moved to a place under Assets that every computer has (#1143)", () => {
   assert.equal(validateAssetMoves(message([move(1), move(2, "Assets/\uC18C\uB9AC/a.PNG"), move(3, "")])), null);
-  for (const path of ["Assets/a.fbx", "Assets/a.prefab", "Assets/a.shadergraph", "Assets/a b/c.txt", "Assets/a.spriteatlasv2", "Assets/a.shader", "Assets/a.hlsl", "Assets/a.cs", "Assets/a.asmdef"])
+  for (const path of ["Assets/a.fbx", "Assets/a.prefab", "Assets/a.shadergraph", "Assets/a b/c.txt", "Assets/a.spriteatlasv2", "Assets/a.shader", "Assets/a.hlsl", "Assets/a.cs", "Assets/a.asmdef", "Assets/a.unity"])
     assert.equal(isMovedPath(path), true, path);
-  for (const path of ["Assets", "Assets/a", "Assets/a.dll", "Assets/a.rsp", "Assets/a.unity",
+  for (const path of ["Assets", "Assets/a", "Assets/a.dll", "Assets/a.rsp",
     "Assets/a.mat.meta", "Assets/../a.mat", "Assets/./a.mat", "Assets//a.mat", "/Assets/a.mat", "C:/Assets/a.mat", "Assets/a\\..\\b.mat", "Packages/a.mat",
     "ProjectSettings/a.asset", "assets/a.mat", "Assets/.git/a.mat", "Assets/a~/a.mat", "Assets/con/a.mat", "Assets/nul.mat", "Assets/a /b.mat", "Assets/a./b.mat",
     "Assets/e\u0301.mat", "Assets/secrets/a.mat", "Assets/a\0.mat", `Assets/${"x".repeat(200)}.mat`, null, 1])

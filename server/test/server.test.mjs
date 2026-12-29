@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { WebSocket } from "ws";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
@@ -517,6 +518,10 @@ test("optional bearer token rejects unauthorized upgrades", async () => {
   try {
     const statusCode = await rejectedUpgradeStatus(url);
     assert.equal(statusCode, 401);
+    // An Editor whose WebSocket hides that asks again without one.
+    const asked = async (token) => (await fetch(url.replace("ws:", "http:"), { headers: { Authorization: `Bearer ${token}` } })).status;
+    assert.equal(await asked("another"), 401);
+    assert.equal(await asked("test-secret"), 426);
 
     const authorizedSocket = await openWebSocket(url, {
       headers: { Authorization: "Bearer test-secret" },
@@ -524,6 +529,32 @@ test("optional bearer token rejects unauthorized upgrades", async () => {
     await closeWebSocket(authorizedSocket);
   } finally {
     await authenticatedServer.stop();
+  }
+});
+
+test("a client that is gone before it reads its refusal does not end the Host", async () => {
+  const guarded = createTeamForgeServer({ host: "127.0.0.1", port: 0, authToken: "test-secret", logger: silentLogger });
+  const { port, wsPath } = await guarded.start();
+  const errors = [];
+  const note = (error) => errors.push(error);
+  process.on("uncaughtException", note);
+  try {
+    const ask = (path) => new Promise((resolve) => {
+      const socket = connect(port, "127.0.0.1", () => {
+        socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+          `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.alloc(16).toString("base64")}\r\n\r\n`, () => socket.resetAndDestroy());
+      });
+      socket.on("error", () => {});
+      socket.on("close", resolve);
+    });
+    for (let round = 0; round < 60; round += 1) {
+      await Promise.all(Array.from({ length: 25 }, (_, index) => ask(index % 2 ? wsPath : "/elsewhere")));
+    }
+    assert.deepEqual(errors, []);
+    assert.equal(await rejectedUpgradeStatus(`ws://127.0.0.1:${port}${wsPath}`), 401);
+  } finally {
+    process.off("uncaughtException", note);
+    await guarded.stop();
   }
 });
 
@@ -1881,6 +1912,14 @@ test("changed values of any Component merge by property and reach a late Editor 
     assert.deepEqual((await nextOfType(late.inbox, "hierarchy_snapshot")).objects[0].componentEdits, edits(speed("2"), title("Boss")));
     const old = await open("editor-old", {});
     assert.equal((await nextOfType(old.inbox, "error")).code, "component_edits_upgrade_required");
+
+    // Both made the list longer: whoever is later has to look at what it is now.
+    const items = (count, ...names) => [{ path: "items.Array.size", kind: "integer", value: String(count) },
+      ...names.map((value, index) => ({ path: `items.Array.data[${count - names.length + index}]`, kind: "text", value }))];
+    const first = await send(a, "first-item", both.serverRevision, edits(...items(1, "key")));
+    assert.equal(first.type, "hierarchy_applied");
+    assert.equal((await send(b, "other-item", both.serverRevision, edits(...items(1, "map")))).reason, "stale_revision");
+    assert.equal((await send(b, "item-again", first.serverRevision, edits(...items(2, "map")))).type, "hierarchy_applied");
   } finally {
     for (const socket of editors) await closeWebSocket(socket);
   }

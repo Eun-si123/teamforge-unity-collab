@@ -23,8 +23,6 @@ namespace EunSung.TeamForge
             "OFF — server source challenge not requested.";
         internal bool Pending => _issueId.Length > 0 || _echoId.Length > 0;
         internal string SceneId => _sceneId;
-        internal string SceneSha => _sceneSha;
-        internal string MetaSha => _metaSha;
         internal TeamForgeWp6PreviewSourceGate.ProjectPin Project => _project;
 
         private static bool Hash(string value, int length)

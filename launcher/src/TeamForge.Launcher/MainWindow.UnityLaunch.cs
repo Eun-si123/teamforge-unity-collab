@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using TeamForge.Launcher.Core;
+using static TeamForge.Launcher.Core.LauncherLanguage;
 
 namespace TeamForge.Launcher;
 
@@ -21,12 +22,12 @@ public partial class MainWindow
         var requiredUnityVersion = _readyProject?.UnityVersion ?? _existingVerifiedProject?.UnityVersion;
         if (string.IsNullOrWhiteSpace(requiredUnityVersion))
         {
-            StatusText.Text = "Receive the verified project before selecting Unity.";
+            StatusText.Text = Of("Receive the verified project before selecting Unity.");
             return;
         }
         var dialog = new OpenFileDialog
         {
-            Title = $"Select Unity {requiredUnityVersion}",
+            Title = T($"Select Unity {requiredUnityVersion}", $"Unity {requiredUnityVersion} 선택"),
             Filter = "Unity Editor (Unity.exe)|Unity.exe",
             CheckFileExists = true,
             Multiselect = false,
@@ -40,8 +41,8 @@ public partial class MainWindow
         _explicitlyVerifiedEditor = editor;
         UnityEditorTextBox.Text = editor?.ExecutablePath ?? string.Empty;
         ReadyEditorText.Text = _readyProject is null ? string.Empty : editor is null
-            ? "TeamForge will check the default Unity Hub location. To use another installation, select Unity.exe."
-            : $"Verified Editor  ·  {editor.ExecutablePath}";
+            ? Of("TeamForge will check the default Unity Hub location. To use another installation, select Unity.exe.")
+            : T("Verified Editor", "확인한 Unity") + $"  ·  {editor.ExecutablePath}";
     }
 
     private async Task VerifyChosenUnityEditorAsync(string editorPath, string requiredUnityVersion)
@@ -50,11 +51,11 @@ public partial class MainWindow
         if (operation is null) return;
         try
         {
-            StatusText.Text = $"Verifying Unity {requiredUnityVersion}…";
+            StatusText.Text = T($"Verifying Unity {requiredUnityVersion}…", $"Unity {requiredUnityVersion}이(가) 맞는지 확인하는 중…");
             var editor = await _unityLaunchOperations.VerifyEditor(editorPath, requiredUnityVersion, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             SetChosenUnityEditor(editor);
-            StatusText.Text = "Exact Unity Editor verified. You can open the project now.";
+            StatusText.Text = Of("Exact Unity Editor verified. You can open the project now.");
             _diagnosticContext = _diagnosticContext with { UnityVersion = requiredUnityVersion, Operation = "unity_editor_verified" };
             AppendDiagnostic($"unity_editor_verified: {requiredUnityVersion}");
             ClearFailure();
@@ -63,7 +64,7 @@ public partial class MainWindow
                 // The verified Editor resolves only the executable problem.
                 // The previous Active still needs an explicit offline open.
                 _offerExistingRecovery = true;
-                StatusText.Text = "Exact Unity Editor verified. Open the existing verified project without joining the failed session.";
+                StatusText.Text = Of("Exact Unity Editor verified. Open the existing verified project without joining the failed session.");
                 UpdateExistingRecoveryAction();
             }
         }
@@ -82,18 +83,27 @@ public partial class MainWindow
     private static (string Message, string Code) DescribeManualEditorVerificationFailure(
         Exception exception, string requiredUnityVersion) => exception switch
     {
-        TimeoutException => ($"Unity {requiredUnityVersion} could not be verified in time.", "unity_version_probe_timeout"),
+        TimeoutException => (T($"Unity {requiredUnityVersion} could not be verified in time.", $"Unity {requiredUnityVersion}인지 제때 확인하지 못했습니다."), "unity_version_probe_timeout"),
         UnauthorizedAccessException or Win32Exception { NativeErrorCode: 5 } =>
-            ("Windows denied access to the selected Unity Editor. Choose an accessible Unity.exe.", "unity_executable_unavailable"),
+            (Of("Windows denied access to the selected Unity Editor. Choose an accessible Unity.exe."), "unity_executable_unavailable"),
         IOException or Win32Exception or InvalidOperationException =>
-            ("Windows could not open or inspect the selected Unity Editor. Choose an accessible Unity.exe and try again.",
+            (Of("Windows could not open or inspect the selected Unity Editor. Choose an accessible Unity.exe and try again."),
                 "unity_executable_unavailable"),
-        _ => ($"The selected executable could not be verified as Unity {requiredUnityVersion}. Choose its exact Unity.exe.",
+        _ => (T($"The selected executable could not be verified as Unity {requiredUnityVersion}. Choose its exact Unity.exe.",
+            $"고른 파일은 Unity {requiredUnityVersion}이(가) 아닌 것 같습니다. 그 버전의 Unity.exe를 고르세요."),
             "unity_version_mismatch"),
     };
 
     private async void OpenUnity_Click(object sender, RoutedEventArgs e) => await TryOpenUnityAsync();
     private async void OpenExistingProjectRecovery_Click(object sender, RoutedEventArgs e) => await TryOpenExistingProjectAsync();
+
+    // Unity itself would refuse, after the access code and the received project were given away.
+    private bool IsAlreadyOpen(string activePath)
+    {
+        if (!UnityLaunchPolicy.IsOpenInUnity(activePath)) return false;
+        ShowFailure(Of("Close the Unity that has this project open first."), "project_already_open", "Temp/UnityLockfile is in use.");
+        return true;
+    }
 
     private async Task TryOpenExistingProjectAsync()
     {
@@ -101,7 +111,7 @@ public partial class MainWindow
         var source = _existingVerifiedProject;
         if (source is null)
         {
-            ShowFailure("No previously verified project is available to open.", "existing_active_unavailable",
+            ShowFailure(Of("No previously verified project is available to open."), "existing_active_unavailable",
                 "The last inspected managed root did not expose a validated current Active.");
             return;
         }
@@ -110,18 +120,20 @@ public partial class MainWindow
         var selectedEditor = _explicitlyVerifiedEditor;
         try
         {
-            StatusText.Text = "Checking the existing local project before opening Unity…";
+            StatusText.Text = Of("Checking the existing local project before opening Unity…");
             var existing = await _unityLaunchOperations.ValidateExisting(source, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
+            if (IsAlreadyOpen(existing.ActivePath)) return;
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(existing.UnityVersion, operation, existingProject: true);
             if (!IsCurrentUnityOperation(operation) || editor is null) return;
-            StatusText.Text = "Preparing the existing project without joining the session…";
+            StatusText.Text = Of("Preparing the existing project without joining the session…");
             var preparedPath = await _unityLaunchOperations.PrepareExisting(existing, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var startInfo = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, existing, preparedPath);
             using var unity = _unityLaunchOperations.StartProcess(startInfo) ?? throw new InvalidOperationException("Unity did not start.");
             ClearPendingAccessCode();
-            StatusText.Text = $"Unity {existing.UnityVersion} started for the existing verified project. Wait for Unity to finish loading. This launch does not join the failed session.";
+            StatusText.Text = T($"Unity {existing.UnityVersion} started for the existing verified project. Wait for Unity to finish loading. This launch does not join the failed session.",
+                $"Unity {existing.UnityVersion}을(를) 켰습니다. 이미 받은 Project가 다 열릴 때까지 기다리세요. 세션에는 참가하지 않습니다.");
             _diagnosticContext = _diagnosticContext with { Operation = "existing_active_opened", StableErrorCode = "none" };
             AppendDiagnostic("existing_verified_active_open_started");
             ClearFailure();
@@ -151,13 +163,14 @@ public partial class MainWindow
         var started = false;
         try
         {
-            StatusText.Text = "Checking the received project before opening Unity…";
+            StatusText.Text = Of("Checking the received project before opening Unity…");
             sourceProject = await _unityLaunchOperations.ValidateActive(
                 source.ProjectsRoot, _userPaths.StateDirectory, result.Value, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
+            if (IsAlreadyOpen(sourceProject.ActivePath)) return;
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(sourceProject.UnityVersion, operation, existingProject: false);
             if (!IsCurrentUnityOperation(operation) || editor is null) return;
-            StatusText.Text = "Preparing the received project for Unity…";
+            StatusText.Text = Of("Preparing the received project for Unity…");
             launchProject = await _unityLaunchOperations.RefreshHandoff(sourceProject, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var preparedPath = await _unityLaunchOperations.PrepareActive(launchProject, operation.Token);
@@ -172,7 +185,8 @@ public partial class MainWindow
             var openedVersion = sourceProject.UnityVersion;
             ClearPendingAccessCode();
             InvalidateReadyProject();
-            StatusText.Text = $"Unity {openedVersion} started for the verified project. Wait for Unity to finish loading, then check the collaboration connection in TeamForge Home.";
+            StatusText.Text = T($"Unity {openedVersion} started for the verified project. Wait for Unity to finish loading, then check the collaboration connection in TeamForge Home.",
+                $"Unity {openedVersion}을(를) 켰습니다. 다 불러올 때까지 기다린 뒤, TeamForge 창에서 협업이 연결됐는지 확인하세요.");
             _diagnosticContext = _diagnosticContext with { Operation = "unity_open_started", StableErrorCode = "none" };
             AppendDiagnostic("unity_open_started");
             ClearFailure();
@@ -205,7 +219,7 @@ public partial class MainWindow
                 ActiveRevision = offline?.BaselineRevision ?? 0,
                 UnityVersion = sourceProject.UnityVersion,
             };
-            ShowFailure("This project is no longer the current version. Receive it again to join online.",
+            ShowFailure(Of("This project is no longer the current version. Receive it again to join online."),
                 "guest_online_project_superseded", exception.Message);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
@@ -248,7 +262,7 @@ public partial class MainWindow
                         var safeDetail = DiagnosticHistory.Redact(exception.Message, _pendingAccessCode, AccessCodeBox.Password);
                         ClearPendingAccessCode();
                         InvalidateReadyProject();
-                        ShowFailure("Unity handoff cleanup could not complete safely. Receive the project again.",
+                        ShowFailure(Of("Unity handoff cleanup could not complete safely. Receive the project again."),
                             "unity_open_failed", safeDetail);
                     }
                     finally
@@ -268,7 +282,7 @@ public partial class MainWindow
     {
         try
         {
-            StatusText.Text = $"Checking for Unity {version}…";
+            StatusText.Text = T($"Checking for Unity {version}…", $"Unity {version}을(를) 찾는 중…");
             var editor = await _unityLaunchOperations.FindEditor(version, operation.Token);
             if (editor is null && IsCurrentUnityOperation(operation)) ShowMissingUnityEditor(version);
             return editor;
@@ -281,7 +295,8 @@ public partial class MainWindow
             // and offer manual choice instead of treating this as a failed launch.
             _diagnosticContext = _diagnosticContext with { UnityVersion = version };
             var project = existingProject ? "existing verified project" : "received project";
-            ShowFailure($"The standard Unity Editor could not be verified. Choose its exact Unity.exe to open the {project}.",
+            ShowFailure(T($"The standard Unity Editor could not be verified. Choose its exact Unity.exe to open the {project}.",
+                "설치된 Unity를 확인하지 못했습니다. 맞는 버전의 Unity.exe를 직접 골라 Project를 여세요."),
                 "unity_executable_unavailable", exception.Message);
             return null;
         }
@@ -290,7 +305,7 @@ public partial class MainWindow
     private void ShowMissingUnityEditor(string version)
     {
         _diagnosticContext = _diagnosticContext with { UnityVersion = version };
-        ShowFailure("Unity version is not installed or cannot be found.", "unity_editor_missing",
+        ShowFailure(Of("Unity version is not installed or cannot be found."), "unity_editor_missing",
             $"Expected Unity executable: {UnityLaunchPolicy.FindStandardEditor(version)}");
         AppendDiagnostic($"unity_editor_missing: {version}");
     }

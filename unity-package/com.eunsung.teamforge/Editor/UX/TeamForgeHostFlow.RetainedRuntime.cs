@@ -70,7 +70,6 @@ namespace EunSung.TeamForge
         private static string _retainedAccessCode;
 
         internal static bool RetainedRuntimeReattachPending => _retainedRuntimeReattachPending;
-        internal static bool RetainedRuntimeStopRequired => _retainedRuntimeStopRequired;
         internal static bool HasRetainedRuntimeControl => _control != null && _control.IsAlive;
 
         internal static bool TryBindOwnedPlayReturn(out string runtime, out string route)
@@ -478,6 +477,7 @@ namespace EunSung.TeamForge
                 : record.ownershipState;
             _healthIdentity = "protocol_v1_coordinator_and_direct_seed_ready";
             _consecutiveHealthFailures = 0;
+            _detailBeforeHealthFailed = null;
             _nextHealthCheckAt = EditorApplication.timeSinceStartup + HostHealthIntervalSeconds;
             _runningLanServerAddress = record.serverAddress;
             _runningLanListenHost = record.coordinatorListenHost;

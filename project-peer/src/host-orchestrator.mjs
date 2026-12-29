@@ -2,13 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename } from "node:fs/promises";
 import { createServer, isIP } from "node:net";
 import path from "node:path";
-import { parseSessionJoinCode } from "./bootstrap-invite.mjs";
+import { parseSessionJoinCode, withSceneBaseline } from "./bootstrap-invite.mjs";
 import { enforceNoOpPublishPolicy } from "./cli-policy.mjs";
 import { validateDescriptor } from "./descriptor.mjs";
 import { TeamForgePeerError } from "./errors.mjs";
 import { loadLaunchSettings } from "./launch-settings.mjs";
 import { assertPublicationManifestFits } from "./publication-metadata.mjs";
 import { uniqueManifestChunks } from "./manifest.mjs";
+import { assertGuestsCanOpen } from "./managed-project.mjs";
 import { normalizeOrchestratorFailure, ORCHESTRATOR_API_VERSION } from "./orchestrator-contract.mjs";
 import {
   createPublishReviewFingerprint,
@@ -392,6 +393,7 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     expectedOwnerKeyId: previousPublication?.descriptor.ownerKeyId ?? "",
     retainSourceCheck: previousPublication !== null,
   });
+  await assertGuestsCanOpen(launch.sourceProjectRoot, publication.embeddedPackages);
   const review = engine.summarizePublicationChanges(
     publication.manifest,
     previousPublication?.manifest ?? null,
@@ -403,6 +405,7 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     enforceNoOpPublishPolicy({ "force-new-revision": forceNewRevision || undefined }, review);
   }
   review.reuseExistingBaseline = Boolean(reuseExistingBaseline);
+  review.omitted = publication.omitted;
   const selectedPublication = reuseExistingBaseline ? previousPublication : publication;
   review.requiresCompactGuest = reuseExistingBaseline
     ? assertPublicationManifestFits(selectedPublication.manifest) : publication.requiresCompactGuest;
@@ -430,6 +433,10 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     forceNoOpPublish: forceNewRevision && !review.firstPublish && !hasChanges,
   };
 }
+
+// A Seed reads and checks a Project of many gigabytes again before it is ready.
+// The Editor waits ten minutes for the whole start.
+const SEED_START_MILLISECONDS = 9 * 60_000;
 
 function coordinatorOptions(settings, authToken, controlAddress = settings.serverAddress) {
   return {
@@ -571,6 +578,17 @@ async function assertRealtimeSceneMatchesPublication(realtimeJoinCode, publicati
   return session;
 }
 
+// A Session that goes on has the Project files it started from, and Guests get
+// those. The open Scene can be another one by now, or have been saved since.
+async function joinCodeOfPublication(realtimeJoinCode, { manifest, store }) {
+  const open = parseSessionJoinCode(realtimeJoinCode).sceneBaseline?.scenePath;
+  const scenes = manifest.files.filter((file) => file.path.startsWith("Assets/") && file.path.endsWith(".unity"));
+  const scene = scenes.find((file) => file.path === open) ?? scenes[0];
+  if (!scene) return realtimeJoinCode;
+  const sceneGuid = await readSignedSceneMetaGuid({ manifest, store, scenePath: scene.path });
+  return withSceneBaseline(realtimeJoinCode, { scenePath: scene.path, sceneGuid, sha256: scene.fileHash });
+}
+
 export class TeamForgeHostOrchestrator {
   #transition = null;
   #requiresStop = false;
@@ -682,7 +700,7 @@ export class TeamForgeHostOrchestrator {
     const operationId = randomUUID();
     const blocked = this.#transitionFailure(operationId, "commitHost", true);
     if (blocked) return blocked;
-    const plan = this.plans.get(planId);
+    let plan = this.plans.get(planId);
     if (!plan || plan.fingerprint !== reviewFingerprint || confirmation !== "PUBLISH") {
       return failureResult(operationId, "commitHost", {
         code: "publish_cancelled",
@@ -707,16 +725,22 @@ export class TeamForgeHostOrchestrator {
           "Unity Host Ready requires a fresh realtime session code for the signed Collaboration Invite.",
         );
       }
+      if (typeof continueSessionId !== "string" || continueSessionId.length > 128 || /[\u0000-\u001f\u007f]/u.test(continueSessionId) ||
+          (continueSessionId && !plan.previousPublication)) {
+        throw new TeamForgePeerError("invalid_cli_option", "Only a Project that was published can continue its last Session.");
+      }
+      // It goes on where it ended, from the files it started from. What was saved
+      // since is shared by the Host's Editor, as after a lost connection.
+      const continuesChanged = Boolean(continueSessionId.trim()) && plan.mode === "publish";
+      if (continuesChanged) {
+        plan = { ...plan, mode: "existing_baseline", publication: plan.previousPublication };
+        if (realtimeJoinCode !== undefined) realtimeJoinCode = await joinCodeOfPublication(realtimeJoinCode, plan.publication);
+      }
       if (realtimeJoinCode !== undefined) {
         await assertRealtimeSceneMatchesPublication(realtimeJoinCode, plan.publication);
       }
       stage = "prepare_host_endpoint";
       let selectedSeedPort = normalizePreferredSeedPort(preferredSeedPort);
-      // The files are those of the last Session, so it can go on where it ended.
-      if (typeof continueSessionId !== "string" || continueSessionId.length > 128 || /[\u0000-\u001f\u007f]/u.test(continueSessionId) ||
-          (continueSessionId && plan.mode !== "existing_baseline")) {
-        throw new TeamForgePeerError("invalid_cli_option", "Only an unchanged Project can continue its last Session.");
-      }
       const settings = continueSessionId.trim()
         ? { ...plan.launch.settings, sessionId: continueSessionId.trim() } : plan.launch.settings;
       const authToken = String(process.env[settings.authenticationTokenEnvironmentVariable] ?? "");
@@ -798,6 +822,7 @@ export class TeamForgeHostOrchestrator {
             host: endpoint.host,
             port,
             timeoutMilliseconds: 120_000,
+            startMilliseconds: SEED_START_MILLISECONDS,
             environment: { TEAMFORGE_AUTH_TOKEN: authToken },
           }));
         selectedSeedPort = handle.endpoint.port;
@@ -820,6 +845,7 @@ export class TeamForgeHostOrchestrator {
             host: endpoint.host,
             port,
             timeoutMilliseconds: 120_000,
+            startMilliseconds: SEED_START_MILLISECONDS,
           }));
         selectedSeedPort = handle.endpoint.port;
         return handle;
@@ -852,8 +878,8 @@ export class TeamForgeHostOrchestrator {
 
       stage = "verify_existing_baseline";
       if (plan.mode === "existing_baseline") {
-        const refreshed = await buildLocalPlan(plan.launch);
-        if (refreshed.mode !== "existing_baseline" || refreshed.fingerprint !== plan.fingerprint) {
+        const refreshed = continuesChanged ? null : await buildLocalPlan(plan.launch);
+        if (refreshed && (refreshed.mode !== "existing_baseline" || refreshed.fingerprint !== plan.fingerprint)) {
           throw new TeamForgePeerError(
             "source_changed",
             "Source changed after the existing Baseline review; re-review is required.",

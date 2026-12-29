@@ -25,7 +25,7 @@ async function fixture(t, { autoPong = true, rateLimitPerSecond = 60, heartbeatT
     socket.send(JSON.stringify(message));
     return JSON.parse((await reply)[0]);
   }
-  return { clock, socket, exchange };
+  return { clock, socket, exchange, url: `ws://127.0.0.1:${endpoint.port}${endpoint.wsPath}` };
 }
 
 test("a forward clock correction keeps a healthy Editor connected and its wire timestamps in Unix time", { timeout: 3000 }, async t => {
@@ -66,4 +66,38 @@ test("connection rate windows roll over on elapsed time after a backward correct
   clock.wall -= 3_600_000;
   clock.elapsed += 1000;
   assert.equal((await exchange(ping)).type, "pong");
+});
+
+test("a slow connection gets the time that a large Scene takes, and no more", { timeout: 5000 }, async t => {
+  const { clock, socket, exchange, url } = await fixture(t);
+  const member = { ...hello, userId: "maker", userColor: "#64B5F6", supportsPresence: true, supportsTransformSync: true,
+    supportsHierarchySync: true, supportsMessageParts: true, maxReceivedMessageBytes: 65_536 };
+  assert.equal((await exchange(member)).type, "hello_ack");
+  const objects = Array.from({ length: 200 }, (_, index) => ({ objectId: `object-${index}`, name: "Rock".padEnd(120, "."), parentObjectId: "", siblingIndex: index,
+    localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } }));
+  const seeded = new Promise(resolve => socket.on("message", data => /hierarchy_seed_accepted/u.test(data) && resolve()));
+  socket.send(JSON.stringify({ type: "hierarchy_seed", protocolVersion: 1, requestId: "seed", userId: "maker", sceneId: "scene", baseRevision: 0, objects }));
+  await seeded;
+
+  const slow = new WebSocket(url, { autoPong: false });
+  t.after(() => slow.terminate());
+  await once(slow, "open", { signal: t.signal });
+  let bytes = 0;
+  const arrived = new Promise(resolve => slow.on("message", data => {
+    const message = JSON.parse(data);
+    if (message.type !== "message_part") return;
+    bytes += data.length;
+    if (message.partIndex === message.partCount - 1) resolve();
+  }));
+  let isClosed = false;
+  slow.on("close", () => isClosed = true);
+  slow.send(JSON.stringify({ ...member, userId: "slow" }));
+  await arrived;
+  assert.ok(bytes > 65_536, `${bytes}`);
+  clock.elapsed += 500 + 65_536 / 50;
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(isClosed, false);
+  const closed = once(slow, "close", { signal: t.signal });
+  clock.elapsed += bytes / 50;
+  await closed;
 });

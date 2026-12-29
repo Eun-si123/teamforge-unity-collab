@@ -53,6 +53,7 @@ internal static class Program
             ("real App promotion survives splash retirement and Unity activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
             ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
+            ("the window is in Korean on a Korean Windows, and in English else", MainWindowInKorean),
             ("saved-work revision picker requires an explicit selection", SavedWorkRevisionChoiceDialog),
             ("saved-work review offers only explicit folder actions", SavedWorkReviewFolderDialog),
             ("saved-work cancellation reports refusal without assuming the outcome", () => ShutdownTests.SavedWorkCancellationFeedback(Pump)),
@@ -76,6 +77,7 @@ internal static class Program
             ("diagnostics save writes a redacted bundle to a new name", DiagnosticsSaveTests.NewDestinationWritesRedactedBundle),
             ("diagnostics save reports real Windows ACL denial and allows retry", DiagnosticsSaveTests.WindowsWriteDenialKeepsGuidanceAndAllowsRetry),
             ("diagnostics save reports fixed guidance for a refused destination", DiagnosticsSaveTests.RejectedDestinationKeepsFixedGuidance),
+            ("Guest chooses a different destination without treating a Git folder as too long", MainWindowDestinationRecovery),
             ("declined Publisher approval exposes explicit Launcher recovery without update approval", MainWindowDeclinedPublisherRecovery),
             ("MainWindow same-invite working-copy retirement keeps selected retry input", MainWindowRetainsRetry),
             ("MainWindow retention opt-out clears pending and input copies", MainWindowOptOut),
@@ -125,6 +127,7 @@ internal static class Program
             ("unready startup leaves receive unavailable", () => ShutdownTests.UnreadyStartup(Pump)),
             ("rejected bridge envelopes never retain pending requests", () => ShutdownTests.RejectedEnvelopes(Pump)),
             ("healthy preview publishes once and suppresses duplicate input", () => PreviewTests.Healthy(Pump)),
+            ("invalid saved Projects root is recovered before preview or receive", () => PreviewTests.InvalidSavedDestination(Pump)),
             ("current inspection validation publishes its recovery project", () => PreviewTests.CurrentValidation(Pump)),
             ("invite replacement fences an already completed old preview", () => PreviewTests.ReplacedInvite(Pump, false)),
             ("invite replacement fences an already completed old preview failure", () => PreviewTests.ReplacedInvite(Pump, true)),
@@ -335,6 +338,42 @@ internal static class Program
             Require(host.Input.Password.Length == 8192, "Rejected replacement must preserve valid prior input.");
             RequireMasked(host.Input);
         }
+    }
+
+    private static void MainWindowDestinationRecovery()
+    {
+        WithMainWindow(window =>
+        {
+            var button = (Button)window.FindName("ChooseShorterLocationButton");
+            foreach (var (code, label) in new[]
+            {
+                ("destination_contains_unmanaged_content", "Choose a Projects folder"),
+                ("project_destination_name_too_long", "Choose a shorter project location"),
+                ("destination_is_project_directory", "Choose a Projects folder"),
+                ("destination_invalid", "Choose a Projects folder"),
+                ("unsafe_guest_destination", "Choose a Projects folder"),
+                ("invalid_guest_destination", "Choose a Projects folder"),
+                ("destination_overlaps_runtime", "Choose a Projects folder"),
+                ("path_length_risk", "Choose a shorter project location"),
+            })
+            {
+                Invoke(window, "ShowFailure", "Project path is too long or unsafe.", code, "");
+                Require(button.Visibility == Visibility.Visible && Equals(button.Content, label),
+                    $"Expected folder picker recovery for {code}; path length is a separate problem.");
+                var status = ((TextBlock)window.FindName("StatusText")).Text;
+                var failureTitle = ((TextBlock)window.FindName("FailureTitleText")).Text;
+                Require(label == "Choose a Projects folder" ? status == failureTitle : status == "Project path is too long or unsafe.",
+                    $"Expected the stable folder guidance to replace the generic Runtime message for {code}.");
+                Require(((Button)window.FindName("RetryButton")).Visibility == Visibility.Collapsed,
+                    "Do not encourage retrying into the same refused folder.");
+            }
+            Invoke(window, "ShowFailure", "", "session_replaced", "");
+            Require(button.Visibility == Visibility.Collapsed, "Do not retain a previous folder action for a replaced session.");
+            Require(((Button)window.FindName("PasteNewInviteButton")).Visibility == Visibility.Visible,
+                "The independent first-session recovery must still request a new signed invite.");
+            Invoke(window, "ShowFailure", "", "access_code_incorrect", "");
+            Require(button.Visibility == Visibility.Collapsed, "Do not retain the previous folder action.");
+        });
     }
 
     private static void MainWindowDeclinedPublisherRecovery()
@@ -647,6 +686,40 @@ internal static class Program
             finally { withFiles.Close(); }
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static void MainWindowInKorean()
+    {
+        string English() { var found = string.Empty; WithMainWindow(window => found = string.Join("\n", Texts(window))); return found; }
+        var before = English();
+        Require(before.Contains("Join a TeamForge project") && !before.Any(letter => letter is >= '가' and <= '힣'), "English stays as it was.");
+        LauncherLanguage.KoreanForTests = true;
+        try
+        {
+            WithMainWindow(window =>
+            {
+                var left = Texts(window).Where(text => text.Any(char.IsAsciiLetter) && !text.Any(letter => letter is >= '가' and <= '힣') && text != "TeamForge").ToArray();
+                Require(left.Length == 0, "Still in English: " + string.Join(" | ", left));
+                Invoke(window, "ShowFailure", LauncherLanguage.OfRuntime("A message of tomorrow.", string.Empty), "host_unreachable", "detail");
+                Require(((TextBlock)window.FindName("StatusText")).Text == "호스트에 접속할 수 없습니다", "A message without Korean gives way to the title.");
+                Require(((TextBlock)window.FindName("FailureCodeText")).Text == "코드: host_unreachable", "The code is as it was.");
+                Require(((TextBox)window.FindName("DiagnosticsTextBox")).Text.Contains("host_unreachable: detail"), "Diagnostics are as they were.");
+            });
+        }
+        finally { LauncherLanguage.KoreanForTests = null; }
+        Require(English() == before, "And English again.");
+    }
+
+    // What the layout itself shows. Folders and what was typed are not of it.
+    private static IEnumerable<string> Texts(DependencyObject root)
+    {
+        if (root is Window window) yield return window.Title;
+        if (root is TextBlock { Text.Length: > 0 } text) yield return text.Text;
+        if (root is HeaderedContentControl { Header: string header }) yield return header;
+        if (root is ContentControl { Content: string content }) yield return content;
+        if (root is FrameworkElement { ToolTip: string tip }) yield return tip;
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach (var found in Texts(child)) yield return found;
     }
 
     private static void MainWindowStartupProgress()

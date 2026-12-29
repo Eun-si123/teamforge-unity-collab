@@ -48,7 +48,7 @@ namespace EunSung.TeamForge
             var objectKey = ObjectKey(sceneId, objectId);
             var wasProtected = ProtectedConflictKeys.Remove(objectKey);
             RecoverableTransformConflicts.Remove(sceneId, objectId);
-            if (!ApplyAuthoritativeTransform(shared, state, false, null))
+            if (!ApplyAuthoritativeTransform(shared, TeamForgeHierarchySyncService.SharedPoseFor(state, Selection.activeGameObject), false, null))
             {
                 // The object no longer matches the shared state's identity or
                 // parent, so it stays blocked like any other protected conflict.
@@ -133,10 +133,38 @@ namespace EunSung.TeamForge
                     out var shared) &&
                 TryValidateApplied(shared, out var state, out _))
             {
-                _lastConfirmedState = state.Clone();
-                _lastObservedState = state.Clone();
+                _lastConfirmedState = TeamForgeHierarchySyncService.SharedPoseFor(state, _selectedObject);
+                _lastObservedState = _lastConfirmedState.Clone();
             }
             RecoverableTransformConflicts.Remove(_selectedSceneId, _selectedObjectId);
+        }
+
+        // What is put into another parent takes its pose along, and that is the shared one from
+        // then on. If it is the one here, as after this user's own move, nothing is left to decide.
+        private static void ObserveMovedConflict(TeamForgeHierarchyState state)
+        {
+            var (sceneId, objectId) = (state.SceneId, state.ObjectId);
+            if (state.Transform == null ||
+                !(RecoverableTransformConflicts.IsUnsavedLocal(sceneId, objectId) || RecoverableTransformConflicts.IsKeepingLocal(sceneId, objectId)) ||
+                !RecoverableTransformConflicts.TryGetDeferredAuthoritativeTransform(sceneId, objectId, out var before) ||
+                state.HierarchyRevision <= before.serverRevision ||
+                (TeamForgeTransformState.TryFromMessage(before, out var pose, out _) && pose.ApproximatelyEquals(state.Transform))) return;
+            if (TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var target) && target != null &&
+                TeamForgeHierarchySyncService.SharedPoseFor(state, target) is { } shared && shared.ApproximatelyEquals(OwnPose(target, shared)))
+            {
+                RecoverableTransformConflicts.Remove(sceneId, objectId);
+                ReleaseOwnedPlaySnapshotProtection(sceneId, objectId);
+                if (ProtectedConflictKeys.Remove(ObjectKey(sceneId, objectId))) SnapshotConflictCount = Math.Max(0, SnapshotConflictCount - 1);
+                return;
+            }
+            RecoverableTransformConflicts.DeferAuthoritativeTransform(new TransformAppliedMessage
+            {
+                type = before.type, protocolVersion = before.protocolVersion, requestId = before.requestId,
+                operationId = before.operationId, userId = before.userId, sceneId = sceneId, objectId = objectId,
+                baseRevision = state.HierarchyRevision - 1, serverRevision = state.HierarchyRevision, serverTimestampUnixMs = before.serverTimestampUnixMs,
+                localPosition = state.Transform.PositionDto(), localRotation = state.Transform.RotationDto(), localScale = state.Transform.ScaleDto(),
+                hasRectLayout = state.Transform.HasRectLayout, rectLayout = state.Transform.HasRectLayout ? state.Transform.RectLayoutDto() : null,
+            });
         }
 
         private static bool TryGetConflictChoiceKey(

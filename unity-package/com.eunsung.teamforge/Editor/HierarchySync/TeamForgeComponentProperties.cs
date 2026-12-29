@@ -60,10 +60,7 @@ namespace EunSung.TeamForge
             component != null && (component.hideFlags & HideFlags.DontSaveInEditor) == 0 && IsShareableOn(component.gameObject, component.GetType());
 
         internal static bool IsShareableOn(GameObject target, Type type) => typeof(Component).IsAssignableFrom(type) && !type.IsAbstract &&
-            !Array.Exists(SharedAnotherWay, other => other.IsAssignableFrom(type)) && !TeamForgeHierarchySyncService.IsSharedApart(target, type);
-
-        private static readonly Type[] SharedAnotherWay =
-            { typeof(Transform), typeof(Rigidbody), typeof(AudioSource) };
+            !typeof(Transform).IsAssignableFrom(type) && !TeamForgeHierarchySyncService.IsSharedApart(target, type);
 
         // Which of several Components of one type this is.
         internal static void Place(Component component, out int index, out int count)
@@ -104,7 +101,7 @@ namespace EunSung.TeamForge
         {
             var values = new Dictionary<string, TeamForgePropertyValue>(StringComparer.Ordinal);
             var isTilemap = TeamForgeTilemapValues.Is(component);
-            var isComposite = component.GetType().FullName == "UnityEngine.CompositeCollider2D";
+            var hasDerived = isTilemap || component is Light || TeamForgeProBuilder.HasMesh(component) || component.GetType().FullName == "UnityEngine.CompositeCollider2D";
             using (var serialized = new SerializedObject(component))
             {
                 // Hidden values too: a custom Inspector edits them, as Unity's
@@ -118,7 +115,7 @@ namespace EunSung.TeamForge
                 while (property.Next(enter))
                 {
                     enter = false;
-                    if (property.depth == 0 && (isTilemap || isComposite) && IsDerived(component, property.propertyPath)) continue;
+                    if (property.depth == 0 && hasDerived && IsDerived(component, property.propertyPath)) continue;
                     if (property.depth == 0 && (IsInternal(property.propertyPath) ||
                         (!materials && property.propertyPath == "m_Materials" && component is Renderer) ||
                         (managedReferences && property.propertyPath == "references"))) continue;
@@ -153,9 +150,13 @@ namespace EunSung.TeamForge
         }
 
         // What every Editor makes itself of the rest: the cells of a Tilemap by
-        // number, and the outline of the Colliders that a composite one is made of.
+        // number, the outline of the Colliders that a composite one is made of, the
+        // Mesh of a ProBuilder shape, and
+        // what baking left on a Light, which comes with the baked lighting.
         internal static bool IsDerived(Object component, string path) =>
             TeamForgeTilemapValues.Is(component) ? TeamForgeTilemapValues.IsDerived(RootOf(path))
+                : component is Light ? RootOf(path) == "m_BakingOutput"
+                : TeamForgeProBuilder.HasMesh(component) ? TeamForgeProBuilder.IsDerived(RootOf(path))
                 : component.GetType().FullName == "UnityEngine.CompositeCollider2D" && RootOf(path) is "m_ColliderPaths" or "m_CompositePaths";
 
         private static bool HasParts(SerializedProperty property)
@@ -235,6 +236,9 @@ namespace EunSung.TeamForge
 
         // "", "asset:<GUID>:<file id>", "object:<shared id>" or
         // "component:<shared id>|<index>|<type>".
+        // A reference to something that is gone.
+        internal const string Missing = "missing";
+
         private static string ReferenceTo(SerializedProperty property, GameObject owner, Func<GameObject, string> sharedIdOf, out bool isLocal)
         {
             isLocal = false;
@@ -242,7 +246,7 @@ namespace EunSung.TeamForge
             if (value == null)
             {
                 isLocal = TeamForgeAssetReference.IsMissing(property);
-                return isLocal ? "missing" : string.Empty;
+                return isLocal ? Missing : string.Empty;
             }
             if (EditorUtility.IsPersistent(value))
             {
@@ -266,7 +270,10 @@ namespace EunSung.TeamForge
         // Writes values a teammate changed. What cannot be written here stays
         // as it is and is returned by path with the reason.
         internal static Dictionary<string, string> Write(Object component, IReadOnlyList<TeamForgeComponentValueDto> values,
-            Func<string, GameObject> objectOf)
+            Func<string, GameObject> objectOf) => Write(component, values, objectOf, out _);
+
+        internal static Dictionary<string, string> Write(Object component, IReadOnlyList<TeamForgeComponentValueDto> values,
+            Func<string, GameObject> objectOf, out bool changed)
         {
             var refused = new Dictionary<string, string>(StringComparer.Ordinal);
             using (var serialized = new SerializedObject(component))
@@ -280,6 +287,13 @@ namespace EunSung.TeamForge
                 foreach (var value in ordered)
                 {
                     if (TeamForgeTilemapValues.IsCells(value.path) && TeamForgeTilemapValues.Is(component)) continue;
+                    // Capture treats oversized lists as local. An older, smaller
+                    // peer snapshot must not resize them or change their elements.
+                    if (IsInLocalArray(serialized, value.path))
+                    {
+                        refused[value.path] = "belongs to a list too large to share; your local values were kept";
+                        continue;
+                    }
                     var reason = "belongs to an object that is not here";
                     if (!missing.Exists(type => TeamForgeManagedReferences.IsPartOf(type, value.path) || TeamForgeManagedReferences.IsSameAs(value, type)) && TryWrite(serialized, value, objectOf, out reason)) continue;
                     refused[value.path] = reason;
@@ -287,12 +301,85 @@ namespace EunSung.TeamForge
                     missing.Add(value.path);
                     if (added.Contains(value)) TeamForgeManagedReferences.Empty(serialized, value.path);
                 }
-                serialized.ApplyModifiedPropertiesWithoutUndo();
+                changed = serialized.ApplyModifiedPropertiesWithoutUndo();
             }
             if (TeamForgeTilemapValues.Is(component))
                 foreach (var value in values)
-                    if (TeamForgeTilemapValues.IsCells(value.path) && !TeamForgeTilemapValues.TryWrite(component, value, out var reason)) refused[value.path] = reason;
+                {
+                    if (!TeamForgeTilemapValues.IsCells(value.path)) continue;
+                    if (!TeamForgeTilemapValues.TryWrite(component, value, out var reason, out var tileChanged)) refused[value.path] = reason;
+                    changed |= tileChanged;
+                }
             return refused;
+        }
+
+        internal static bool IsInLocalArray(SerializedObject serialized, string path)
+        {
+            const string segment = ".Array.";
+            for (var at = path.IndexOf(segment, StringComparison.Ordinal); at >= 0;
+                at = path.IndexOf(segment, at + segment.Length, StringComparison.Ordinal))
+            {
+                using var array = serialized.FindProperty(path.Substring(0, at));
+                if (array != null && array.isArray && array.propertyType != SerializedPropertyType.String && array.arraySize > MaximumArraySize)
+                    return true;
+            }
+            return false;
+        }
+
+        // Only inspect the suffix a shrink would discard. Ordinary numeric arrays
+        // need no traversal, and an oversized nested array need not be enumerated.
+        private static bool CanDiscardTail(SerializedProperty array, int keep, out string reason)
+        {
+            reason = null;
+            if (keep >= array.arraySize) return true;
+            using var cursor = array.GetArrayElementAtIndex(keep);
+            if (cursor.propertyType != SerializedPropertyType.Generic && cursor.propertyType != SerializedPropertyType.ManagedReference)
+                return true;
+            return CanDiscardRange(cursor, cursor.depth, null, out reason);
+        }
+
+        internal static bool CanReplaceManaged(SerializedProperty property, out string reason)
+        {
+            reason = null;
+            using var cursor = property.Copy();
+            var firstChildDepth = cursor.depth + 1;
+            var rootId = cursor.managedReferenceId;
+            if (!cursor.Next(true) || cursor.depth < firstChildDepth) return true;
+            return CanDiscardRange(cursor, firstChildDepth, new HashSet<long> {rootId}, out reason);
+        }
+
+        private static bool CanDiscardRange(SerializedProperty cursor, int depth, HashSet<long> visited, out string reason)
+        {
+            reason = null;
+            var remaining = MaximumValues;
+            do
+            {
+                if (--remaining < 0)
+                {
+                    reason = "would remove more nested values than can be verified; the list was kept";
+                    return false;
+                }
+                var kind = cursor.propertyType;
+                var enter = kind == SerializedPropertyType.Generic;
+                if (kind == SerializedPropertyType.ManagedReference)
+                    enter = (visited ??= new HashSet<long>()).Add(cursor.managedReferenceId);
+                if (kind != SerializedPropertyType.String && cursor.isArray)
+                {
+                    if (cursor.arraySize > MaximumArraySize)
+                    {
+                        reason = "would remove a nested local-only list; your local values were kept";
+                        return false;
+                    }
+                    enter = false;
+                    if (cursor.arraySize != 0)
+                    {
+                        using var first = cursor.GetArrayElementAtIndex(0);
+                        enter = first.propertyType == SerializedPropertyType.Generic || first.propertyType == SerializedPropertyType.ManagedReference;
+                    }
+                }
+                if (!cursor.Next(enter)) break;
+            } while (cursor.depth >= depth);
+            return true;
         }
 
         private static int SizeRank(TeamForgeComponentValueDto value) =>
@@ -330,7 +417,13 @@ namespace EunSung.TeamForge
                     if (property.propertyType == SerializedPropertyType.ArraySize)
                     {
                         if (number < 0 || number > MaximumArraySize) return false;
-                        property.serializedObject.FindProperty(property.propertyPath.Substring(0, property.propertyPath.Length - ArraySize.Length)).arraySize = (int)number;
+                        var array = property.serializedObject.FindProperty(property.propertyPath.Substring(0, property.propertyPath.Length - ArraySize.Length));
+                        if (!CanDiscardTail(array, (int)number, out var keepReason))
+                        {
+                            reason = keepReason;
+                            return false;
+                        }
+                        array.arraySize = (int)number;
                     }
                     else if (property.propertyType == SerializedPropertyType.Integer) property.longValue = number;
                     else if (number < int.MinValue || number > uint.MaxValue) return false;

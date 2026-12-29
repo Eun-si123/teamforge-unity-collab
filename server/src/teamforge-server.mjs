@@ -74,6 +74,8 @@ const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
 const GOODBYE_MILLISECONDS = 300;
+// What a slow connection still takes: 50 KB a second.
+const SLOW_CONNECTION_BYTES_PER_MILLISECOND = 50;
 const MAX_STORED_RESULT_BYTES = 4096;
 const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves", "asset_deletes", "asset_packages"]);
 // Requests that would change shared realtime state, acquire edit authority or
@@ -136,16 +138,24 @@ function writeJson(response, statusCode, body) {
   response.end(payload);
 }
 
+// For a client that does not read its refusal.
+const REFUSAL_TIMEOUT_MS = 5000;
+
 function rejectUpgrade(socket, statusCode, reason) {
   const body = JSON.stringify({ error: reason });
-  socket.write(
+  // Node leaves the socket to whoever took the upgrade: without this, a client
+  // that is gone by now would end the whole process.
+  socket.on("error", () => socket.destroy());
+  // Closed before all of it is sent, the client sees a server that is not there.
+  socket.once("finish", () => socket.destroy());
+  socket.setTimeout(REFUSAL_TIMEOUT_MS, () => socket.destroy());
+  socket.end(
     `HTTP/1.1 ${statusCode} ${reason}\r\n` +
       "Connection: close\r\n" +
       "Content-Type: application/json; charset=utf-8\r\n" +
       `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n` +
       body,
   );
-  socket.destroy();
 }
 
 function hasValidBearerToken(request, expectedToken) {
@@ -213,6 +223,9 @@ function safeSend(socket, message, lazyPayload) {
     }
     try {
       for (const part of parts) socket.send(part);
+      // Pongs wait behind it and those before it, for as long as a slow connection needs.
+      const state = socket[CLIENT_STATE];
+      state.lastPongAt = Math.max(state.lastPongAt, performance.now()) + payloadBytes / SLOW_CONNECTION_BYTES_PER_MILLISECOND;
       return true;
     } catch {
       socket.terminate();
@@ -308,6 +321,7 @@ export function createTeamForgeServer(options = {}) {
   delete config.ownedProjectId;
   delete config.ownedSessionId;
   delete config.ownedLegacyStore;
+  delete config.maximumDurableSessions;
   delete config.resumeOwnedStore;
   delete config.generationDescriptorHash;
   delete config.privateSuccessorCut;
@@ -970,11 +984,12 @@ export function createTeamForgeServer(options = {}) {
   }
 
 
-  function handleHierarchyOperation(socket, state, message) {
+  function handleHierarchyOperation(socket, state, message, batch = undefined) {
     withDurableSource(socket,state,message,() => executeAuthorityCommand({
       type: "hierarchy_operation",
       connection: state,
       message,
+      batch,
       nowUnixMs: Date.now(),
     }));
   }
@@ -1141,12 +1156,17 @@ export function createTeamForgeServer(options = {}) {
       socket.close(1008, "rate_limited");
       return;
     }
+    // One paste can take several frames, which all start from the same revision.
+    const batch = state.hierarchyBatch ??= { revisions: new Set(), refused: new Map() };
+    const seen = message.messages.find(item => item.type === "hierarchy_operation")?.baseRevision;
+    for (const revision of batch.revisions) if (revision <= seen) batch.revisions.delete(revision);
+    for (const [objectId, revision] of batch.refused) if (revision < seen) batch.refused.delete(objectId);
     inDurableGroup(state, () => {
       for (const item of message.messages) {
         if (socket.readyState !== WebSocket.OPEN) break;
         if (!admitRealtimeRequest(socket, state, item)) continue;
-        // The batch was validated to hold only lock and Transform items.
-        messageHandlers.get(item.type)(socket, state, item);
+        // The batch was validated to hold only lock, Transform and Hierarchy items.
+        messageHandlers.get(item.type)(socket, state, item, batch);
       }
     });
   }
@@ -1579,6 +1599,7 @@ export function createTeamForgeServer(options = {}) {
     state.supportsPrefabChildScale = state.supportsPrefabSourceOrder && wants.supportsPrefabChildScale;
     state.supportsPrefabChildActive = state.supportsPrefabChildScale && state.supportsHierarchyActiveState && wants.supportsPrefabChildActive;
     state.supportsPrefabOverrides = state.supportsPrefabChildActive && wants.supportsPrefabOverrides;
+    state.supportsSiblingShifts = wants.supportsHierarchySync && wants.supportsSiblingShifts;
     state.supportsAssetEdits = wants.supportsPresence && wants.supportsAssetEdits;
     state.supportsAssetFiles = state.supportsAssetEdits && wants.supportsAssetFiles;
     state.mediaChunkBytes = mediaChunkBytes(inboundMessageBudget(config), socket[MAX_OUTBOUND_BYTES]);
@@ -1711,6 +1732,7 @@ export function createTeamForgeServer(options = {}) {
       // own message budget instead of a guess that fits every server.
       ...(state.supportsRealtimeBatch ? { realtimeBatchEnabled: true,
         maxRealtimeBatchItems: realtimeBatchItemLimit(config),
+        realtimeBatchHierarchy: state.supportsHierarchySync === true,
         maxLocksPerConnection: config.maxLocksPerConnection,
         realtimeBatchItemsPerRateUnit: REALTIME_BATCH_ITEMS_PER_RATE_UNIT,
         rateLimitPerSecond: config.rateLimitPerSecond } : {}),
@@ -1784,6 +1806,15 @@ export function createTeamForgeServer(options = {}) {
       return;
     }
 
+    // Unity's WebSocket does not say why it was refused, so an Editor asks once more without one.
+    if (requestPath(request) === config.wsPath) {
+      const refused = !hasValidBearerToken(request, config.authToken) ? [401, "Unauthorized"]
+        : clients.size >= config.maxConnections ? [503, "Service Unavailable"] : [426, "Upgrade Required"];
+      if (refused[0] === 426) response.setHeader("Upgrade", "websocket");
+      writeJson(response, refused[0], { error: refused[1] });
+      return;
+    }
+
     writeJson(response, 404, { error: "not_found" });
   });
 
@@ -1844,6 +1875,7 @@ export function createTeamForgeServer(options = {}) {
       supportsPrefabChildScale: false,
       supportsPrefabChildActive: false,
       supportsPrefabOverrides: false,
+      supportsSiblingShifts: false,
       supportsAssetEdits: false,
       supportsAssetFiles: false,
       supportsAssetMedia: false,
@@ -2012,7 +2044,7 @@ export function createTeamForgeServer(options = {}) {
     });
 
     socket.on("pong", () => {
-      state.lastPongAt = performance.now();
+      state.lastPongAt = Math.max(state.lastPongAt, performance.now());
     });
 
     socket.on("close", () => {
@@ -2076,7 +2108,7 @@ export function createTeamForgeServer(options = {}) {
         durable = new DurableSessionRuntime({filePath:durableSessionDatabasePath,managedRoot:componentProjectManagedRoot,
           authority,coordinator,components:componentCollaboration,ownedLegacyStore:options.ownedLegacyStore === true,
           existingOnly:options.resumeOwnedStore === true, generationDescriptorHash:options.generationDescriptorHash,
-          requireEmptyGeneration:privateSuccessorBlocked});
+          maxSessions:options.maximumDurableSessions, requireEmptyGeneration:privateSuccessorBlocked});
         const activate = await durable.prepareRestore();
         await bindTransport();
         if (stopping) throw stoppingError();

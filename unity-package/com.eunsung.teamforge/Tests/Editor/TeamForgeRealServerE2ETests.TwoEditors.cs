@@ -1,7 +1,9 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -10,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -240,6 +243,263 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Neither can be in the other at once: the first one at the Server counts.
+        [UnityTest]
+        public IEnumerator RealServer_TwoObjectsPutIntoEachOtherEndWithTheSameScene()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                for (var index = 0; index < 6; index++) new GameObject("Box " + index).transform.localPosition = new Vector3(index, 0f, 0f);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-each-other-a");
+                var boxes = new GameObject[6];
+                for (var index = 0; index < 6; index++) boxes[index] = GameObject.Find("Box " + index);
+                yield return Until(() => Array.TrueForAll(boxes, box => SharedRow(box) != null) && teammate.Rows.Count == 6, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(boxes[0]).SceneId;
+                var ids = Array.ConvertAll(boxes, box => SharedRow(box).ObjectId);
+
+                for (var pair = 0; pair < 6; pair += 2)
+                {
+                    // The teammate is first, at about the same time, and last.
+                    if (pair != 4) teammate.Reparent(ids[pair + 1], ids[pair]);
+                    if (pair == 0)
+                        for (var end = EditorApplication.timeSinceStartup + 0.05; EditorApplication.timeSinceStartup < end;) yield return null;
+                    Undo.SetTransformParent(boxes[pair].transform, boxes[pair + 1].transform, "Move");
+                    yield return null;
+                    if (pair == 4) teammate.Reparent(ids[pair + 1], ids[pair]);
+                    yield return live.UntilSameAsServer(boxes[0].scene);
+                    Assert.That(boxes[pair].transform.parent == boxes[pair + 1].transform, Is.Not.EqualTo(boxes[pair + 1].transform.parent == boxes[pair].transform));
+                }
+
+                // And neither is stuck afterwards.
+                teammate.Rename(ids[0], "Theirs");
+                boxes[3].name = "Mine";
+                yield return Until(() => boxes[0].name == "Theirs" && teammate.Rows[ids[3]].name == "Mine", "both to go on");
+            }
+        }
+
+        // A new group that nobody else knows is in what the teammate puts into the object in it.
+        [UnityTest]
+        public IEnumerator RealServer_AnObjectInANewGroupIsNotPutInsideItself([Values] bool isAway)
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Room");
+                new GameObject("Rock").transform.localPosition = Vector3.right;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-new-group");
+                var (room, rock) = (GameObject.Find("Room"), GameObject.Find("Rock"));
+                yield return Until(() => SharedRow(room) != null && SharedRow(rock) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(room).SceneId;
+                var (roomId, rockId) = (SharedRow(room).ObjectId, SharedRow(rock).ObjectId);
+
+                if (isAway) yield return live.Drop();
+                teammate.Reparent(roomId, rockId);
+                if (isAway) yield return Until(() => teammate.IsAnswered, "the teammate's move");
+                var group = new GameObject("Group");
+                group.transform.SetParent(room.transform, false);
+                Undo.RegisterCreatedObjectUndo(group, "Group");
+                Undo.SetTransformParent(rock.transform, group.transform, "Group");
+                if (isAway) yield return live.Connect("ci-new-group");
+                yield return live.UntilSameAsServer(room.scene);
+                Assert.That(room.transform.parent, Is.EqualTo(rock.transform));
+                Assert.That(group.transform.parent, Is.EqualTo(room.transform));
+
+                // And nobody is stuck afterwards.
+                teammate.Rename(roomId, "Hall");
+                rock.name = "Stone";
+                yield return Until(() => room.name == "Hall" && teammate.Rows[rockId].name == "Stone", "both to go on");
+            }
+        }
+
+        // The teammate moves an object and deletes the group it is being put in,
+        // and selects the Prefab instance another one is being taken out of.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsMovedWhileATeammateChangesItsParentEndsWithTheSameScene()
+        {
+            GameObject tower = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                tower = SaveTower();
+                PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
+                new GameObject("Group").transform.localPosition = new Vector3(10f, 0f, 0f);
+                new GameObject("Rock");
+                new GameObject("Flag on it").transform.SetParent(GameObject.Find("Tower 0").transform, false);
+                new GameObject("Lamp on it", typeof(TeamForgeComponentEditProbe)).transform.SetParent(GameObject.Find("Tower 0").transform, false);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-parent-a");
+                var group = GameObject.Find("Group");
+                var rock = GameObject.Find("Rock");
+                var flag = GameObject.Find("Flag on it");
+                var instance = flag.transform.parent.gameObject;
+                yield return Until(() => SharedRow(rock) != null && teammate.Rows.ContainsKey(SharedRow(rock).ObjectId), "the saved Scene to be shared");
+                var (rockId, groupId, instanceId, flagId) = (SharedRow(rock).ObjectId, SharedRow(group).ObjectId, SharedRow(instance).ObjectId, SharedRow(flag).ObjectId);
+                teammate.SceneId = SharedRow(rock).SceneId;
+
+                teammate.Move(rockId, new Vector3(-5f, 0f, 0f));
+                teammate.Delete(groupId);
+                Undo.SetTransformParent(rock.transform, group.transform, "Move");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(rock.transform.parent == null && group == null, Is.True);
+                Assert.That(rock.transform.localPosition, Is.EqualTo(new Vector3(-5f, 0f, 0f)));
+                Selection.activeGameObject = rock;
+                yield return Until(() => TeamForgeTransformSyncService.TryGetSelectedLock(out var held) &&
+                    held.ownerConnectionId == TeamForgeConnectionService.ConnectionId, "Rock to be selected for me");
+                rock.transform.localPosition = new Vector3(4f, 0f, 0f);
+                yield return Until(() => Mathf.Approximately(PositionOf(teammate.Rows[rockId]).x, 4f), "my own move to be shared again");
+                Selection.activeObject = null;
+
+                teammate.Select(instanceId);
+                Undo.SetTransformParent(flag.transform, null, "Move");
+                yield return Until(() => teammate.IsAnswered && IsLocked(instance) &&
+                    !TeamForgeHierarchySyncService.HasPendingOperation, "the teammate's selection");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                teammate.Deselect(instanceId);
+                // Back in there when it was refused, or still waiting outside.
+                if (flag.transform.parent != null) Undo.SetTransformParent(flag.transform, null, "Move");
+                yield return Until(() => teammate.Rows[flagId].parentObjectId == string.Empty, "the move to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+
+                // The Prefab changes when a Component was just removed from what is only in the instance.
+                var lamp = GameObject.Find("Lamp on it");
+                var lampId = SharedRow(lamp).ObjectId;
+                Undo.DestroyObjectImmediate(lamp.GetComponent<TeamForgeComponentEditProbe>());
+                tower.transform.GetChild(0).localScale = new Vector3(3f, 1f, 1f);
+                PrefabUtility.SavePrefabAsset(tower);
+                // The instance can also be shared anew, with a Lamp that never had it.
+                yield return Until(() => SharedRow(lamp) is { } row && (row.ObjectId != lampId ||
+                    (row.ComponentEdits is { } edits && Array.Exists(edits, TeamForgeComponentEdits.IsRemoval))), "the removal to be shared");
+                yield return live.UntilSameAsServer(rock.scene);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
+            }
+        }
+
+        // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
+        // Unity can give it the identity of the one that is still there for teammates.
+        [UnityTest]
+        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne([Values] bool isAlone)
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                if (!isAlone) new GameObject("Lamp");
+                new GameObject("Rock").transform.localRotation = Quaternion.Euler(30f, 0f, 0f);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-saved-meanwhile");
+                yield return Until(() => teammate.Rows.Count == (isAlone ? 1 : 2) && SharedRow(GameObject.Find("Rock")) != null, "the saved Scene to be shared");
+                var rock = GameObject.Find("Rock");
+                teammate.SceneId = SharedRow(rock).SceneId;
+                var rockId = SharedRow(rock).ObjectId;
+                teammate.Select(rockId);
+                yield return Until(() => teammate.IsAnswered, "the teammate's selection");
+
+                Undo.DestroyObjectImmediate(rock);
+                var leaf = new GameObject("Leaf", typeof(TeamForgeComponentEditProbe));
+                Undo.RegisterCreatedObjectUndo(leaf, "Create");
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Leaf"), "the new one");
+                Assert.That(EditorSceneManager.SaveScene(leaf.scene), Is.True);
+                leaf.name = "Fern";
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Fern"), "its new name");
+                Assert.That(teammate.Rows[rockId].name, Is.EqualTo("Rock"));
+                Assert.That(teammate.Rows.Values.Single(row => row.name == "Fern").localRotation.w, Is.EqualTo(1f));
+                Assert.That(SharedRow(leaf).ObjectId, Is.Not.EqualTo(rockId));
+                yield return Until(() => teammate.Rows.Values.Single(row => row.name == "Fern").hasComponentEdits, "its Component");
+                teammate.Deselect(rockId);
+                yield return Until(() => !teammate.Rows.ContainsKey(rockId), "the deletion");
+                yield return live.UntilSameAsServer(leaf.scene);
+                Assert.That(teammate.Rows.Values.Select(row => row.name), Is.EquivalentTo(isAlone ? new[] { "Fern" } : new[] { "Lamp", "Fern" }));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // It had the name and place of the one before it, and that one's rotation for teammates.
+        [UnityTest]
+        public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Lamp"), delayMilliseconds: 60))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-made-after");
+                yield return Until(() => live.Teammate.Rows.Count == 1 && SharedRow(GameObject.Find("Lamp")) != null, "the saved Scene to be shared");
+                for (var round = 0; round < 10; round++)
+                {
+                    var before = new GameObject("Before " + round);
+                    Undo.RegisterCreatedObjectUndo(before, "Create");
+                    before.transform.localRotation = Quaternion.Euler(30f + round, 0f, 0f);
+                    yield return Until(() => live.Teammate.Rows.Count == 2 && SharedRow(before) != null, "the first one");
+                    if (isSaved) EditorSceneManager.SaveScene(before.scene);
+                    var id = SharedRow(before).ObjectId;
+                    var entity = before.GetEntityId();
+                    Undo.DestroyObjectImmediate(before);
+                    Undo.IncrementCurrentGroup();
+                    var after = new GameObject("After " + round);
+                    Undo.RegisterCreatedObjectUndo(after, "Create");
+                    TeamForgeObjectIdentity.TryGetGlobalObjectId(after, out var saved);
+                    Assert.That(TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(after, out var given), Is.False,
+                        $"{round}: {id} is {given} again, {entity} and now {after.GetEntityId()}, {saved}");
+                    yield return Until(() => live.Teammate.IsAnswered && live.Teammate.Rows.Count == 2 && SharedRow(after) != null &&
+                        live.Teammate.Rows.Values.Any(row => row.name == after.name), "the second one");
+                    yield return live.UntilSameAsServer(after.scene);
+                    Assert.That(live.Teammate.Rows.Values.Single(row => row.name == after.name).localRotation.w, Is.EqualTo(1f));
+                    Undo.DestroyObjectImmediate(after);
+                    yield return Until(() => live.Teammate.Rows.Count == 1, "only the Lamp");
+                }
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
+        {
+            GameObject tower = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                tower = SaveTower();
+                new GameObject("Rock");
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-own-creation");
+                var rock = GameObject.Find("Rock");
+                yield return Until(() => SharedRow(rock) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                IEnumerator LoseTheAnswer(GameObject made)
+                {
+                    yield return Until(() => TeamForgeHierarchySyncService.HasPendingOperation, made.name + " to be sent");
+                    // On its way there, but not back yet.
+                    for (var end = EditorApplication.timeSinceStartup + 0.08; EditorApplication.timeSinceStartup < end;) yield return null;
+                    yield return live.Drop();
+                }
+
+                var pebble = new GameObject("Pebble");
+                yield return LoseTheAnswer(pebble);
+                UnityEngine.Object.DestroyImmediate(pebble);
+                yield return live.Connect("ci-own-creation");
+                yield return live.UntilSameAsServer(rock.scene);
+                Assert.That(teammate.Rows.Values, Has.None.Matches<TeamForgeHierarchyObjectRecord>(row => row.name == "Pebble"));
+
+                var instance = (GameObject)PrefabUtility.InstantiatePrefab(tower);
+                yield return LoseTheAnswer(instance);
+                Undo.DestroyObjectImmediate(instance.transform.Find("Middle").gameObject);
+                yield return live.Connect("ci-own-creation");
+                yield return live.UntilSameAsServer(rock.scene);
+                // Rock, the instance, Base and Top.
+                Assert.That(teammate.Rows.Count, Is.EqualTo(4));
+                Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(instance), Is.True);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
+            }
+        }
+
         // Selecting an object locks it. What the other one does to it, or in it,
         // waits until it is free, and nothing else does.
         [UnityTest]
@@ -324,6 +584,9 @@ namespace EunSung.TeamForge.Tests
                 return place;
             }
             string IdOf(GameObject target) => TeamForgeObjectIdentity.TryGetCollaborativeObjectId(target, out var id) ? id : string.Empty;
+            // What a value refers to was deleted for everyone.
+            bool IsDeleted(string value) => (value.StartsWith("object:", StringComparison.Ordinal) || value.StartsWith("component:", StringComparison.Ordinal)) &&
+                !rows.ContainsKey(value.Substring(value.IndexOf(':') + 1).Split('|')[0]);
             foreach (var target in objects)
             {
                 if (!rows.TryGetValue(IdOf(target), out var row)) return $"'{target.name}' is only here";
@@ -331,7 +594,9 @@ namespace EunSung.TeamForge.Tests
                 var place = target.transform.parent == null ? target.transform.GetSiblingIndex() : PlaceOf(target.transform);
                 if (target.name != row.name || parent != row.parentObjectId || place != row.siblingIndex)
                     return $"'{target.name}' at {place} is '{row.name}' at {row.siblingIndex}, or has another parent";
-                if (Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
+                // What a layout group places is not shared.
+                var isPlaced = target.transform is RectTransform rect && rect.drivenByObject != null;
+                if (!isPlaced && Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
                     return $"'{target.name}' is at {target.transform.localPosition}, not {PositionOf(row)}";
                 if (!row.hasComponentEdits) continue;
                 foreach (var edit in row.componentEdits)
@@ -345,7 +610,8 @@ namespace EunSung.TeamForge.Tests
                     if (component == null) return $"'{target.name}' has no {edit.count} of {edit.type}";
                     var shown = TeamForgeComponentProperties.Read(component, IdOf);
                     foreach (var value in edit.values)
-                        if (!shown.TryGetValue(value.path, out var now) || now.Text != value.value)
+                        if ((!shown.TryGetValue(value.path, out var now) || now.Text != value.value) &&
+                            !(now.Text == TeamForgeComponentProperties.Missing && IsDeleted(value.value)))
                             return $"{value.path} of '{target.name}' is {now.Text}, not {value.value}";
                 }
             }
@@ -362,12 +628,17 @@ namespace EunSung.TeamForge.Tests
             private readonly CancellationTokenSource _stop = new CancellationTokenSource();
             private readonly Dictionary<string, Action> _unanswered = new Dictionary<string, Action>();
             private readonly Dictionary<string, Vector3> _moves = new Dictionary<string, Vector3>();
+            private readonly Dictionary<string, string> _lockRequests = new Dictionary<string, string>();
             private readonly string _userId;
+            private readonly bool _readAssetSnapshots;
+            private readonly ConcurrentQueue<string> _arrived = new ConcurrentQueue<string>();
             private Task _sending = Task.CompletedTask;
 
             internal readonly Dictionary<string, TeamForgeHierarchyObjectRecord> Rows = new Dictionary<string, TeamForgeHierarchyObjectRecord>();
             // By asset and then property, as the Coordinator put them in order.
             internal readonly Dictionary<string, Dictionary<string, string>> Assets = new Dictionary<string, Dictionary<string, string>>();
+            // Where each is, by GUID.
+            internal readonly Dictionary<string, string> Folders = new Dictionary<string, string>();
             internal readonly List<TeamForgeAssetFileDto> Files = new List<TeamForgeAssetFileDto>();
             // By GUID, and the contents by SHA-256 once all of them came.
             internal readonly Dictionary<string, TeamForgeAssetMediaDto> Media = new Dictionary<string, TeamForgeAssetMediaDto>();
@@ -383,13 +654,25 @@ namespace EunSung.TeamForge.Tests
             internal readonly List<string> Prefabs = new List<string>();
             // Other than for coming too late or meeting what is gone.
             internal readonly List<string> Refusals = new List<string>();
+            // What can be refused when two work at the same time, and is not sent again.
+            internal readonly List<string> GivenUp = new List<string>();
+            internal bool LogsChanges;
+            // Files and Media also have what this one made or changed.
+            internal bool KeepsOwn;
             internal string SceneId;
             internal long Revision;
             internal bool HasSnapshot;
 
+            // For a test that selects more than it moves.
+            internal readonly List<string> Selected = new List<string>();
+
             internal bool IsAnswered => _unanswered.Count == 0;
 
-            internal ProtocolTeammate(string userId) => _userId = userId;
+            internal ProtocolTeammate(string userId, bool readAssetSnapshots = false)
+            {
+                _userId = userId;
+                _readAssetSnapshots = readAssetSnapshots;
+            }
 
             internal IEnumerator Join(string projectId, string sessionId)
             {
@@ -400,29 +683,31 @@ namespace EunSung.TeamForge.Tests
                 async Task Connect()
                 {
                     await _socket.ConnectAsync(new Uri($"ws://127.0.0.1:{TeammatePort}/ws"), _stop.Token);
-                    _ = Listen();
+                    EditorApplication.update += TakeArrived;
+                    _ = Task.Run(Listen);
                     await SendText(JsonUtility.ToJson(new HelloMessage
                     {
                         type = "hello", protocolVersion = TeamForgeProtocol.Version, requestId = _userId, userName = _userId, userId = _userId,
                         userColor = "#64B5F6", projectId = projectId, sessionId = sessionId,
                         supportsPresence = true, supportsTransformSync = true, supportsHierarchySync = true,
-                        supportsMessageParts = false, supportsRealtimeBatch = false,
+                        supportsMessageParts = true, supportsRealtimeBatch = false,
                     }));
                 }
             }
 
-            // One with a single object, as opening it does.
-            internal void ShareScene(string sceneId, string name)
+            // As opening it does.
+            internal void ShareScene(string sceneId, params string[] names)
             {
                 var message = new HierarchySeedMessage
                 {
                     type = "hierarchy_seed", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
-                    sceneId = sceneId, baseRevision = Revision, objects = new[] { new TeamForgeHierarchyState
+                    sceneId = sceneId, baseRevision = Revision, objects = names.Select((name, index) => new TeamForgeHierarchyState
                     {
-                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-1234-0", Name = name, ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
-                    }.ToRecord() },
+                        SceneId = sceneId, ObjectId = $"GlobalObjectId_V1-2-{sceneId}-{1234 + index}-0", Name = name, SiblingIndex = index,
+                        ActiveState = TeamForgeHierarchyState.Active, Tag = "Untagged",
+                    }.ToRecord()).ToArray(),
                 };
-                _unanswered[message.requestId] = () => { };
+                _unanswered[message.requestId] = () => { foreach (var row in message.objects) Rows[row.objectId] = row; };
                 Assert.That(TeamForgePrimitiveHierarchyWire.TrySerializeSeed(message, out var json), Is.True);
                 _ = SendText(json);
             }
@@ -503,6 +788,7 @@ namespace EunSung.TeamForge.Tests
                 var request = new LockRequestMessage { type = "lock_request", protocolVersion = TeamForgeProtocol.Version,
                     requestId = Guid.NewGuid().ToString("N"), userId = _userId, sceneId = SceneId, objectId = id };
                 _unanswered[id] = () => { };
+                _lockRequests[request.requestId] = id;
                 _ = SendText(JsonUtility.ToJson(request));
             }
 
@@ -545,6 +831,20 @@ namespace EunSung.TeamForge.Tests
                     type = "asset_edit", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
                     asset = asset, assetType = TeamForgeComponentProperties.TypeNameOf(type),
                     values = Array.ConvertAll(values, value => new TeamForgeComponentValueDto { path = value.Path, kind = value.Kind, value = value.Value }),
+                };
+                _unanswered[message.requestId] = () => { };
+                _ = SendText(JsonUtility.ToJson(message));
+            }
+
+            // Made, or somewhere else now. One without a path was deleted.
+            internal void PlaceFolders(params (string Guid, string Path)[] folders)
+            {
+                var message = new AssetEditMessage
+                {
+                    type = "asset_edit", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
+                    asset = TeamForgeSharedFolders.Reference, assetType = TeamForgeSharedFolders.Type,
+                    values = Array.ConvertAll(folders, folder => new TeamForgeComponentValueDto { path = TeamForgeSharedFolders.Prefix + folder.Guid,
+                        kind = folder.Path == null ? TeamForgeAssetEdits.Gone : TeamForgeComponentEdits.Text, value = folder.Path ?? string.Empty }),
                 };
                 _unanswered[message.requestId] = () => { };
                 _ = SendText(JsonUtility.ToJson(message));
@@ -610,7 +910,7 @@ namespace EunSung.TeamForge.Tests
             internal string AssetValue(string asset, string path) =>
                 Assets.TryGetValue(asset, out var values) && values.TryGetValue(path, out var value) ? value : null;
 
-            private void EditComponents(string id, TeamForgeComponentEditDto edit) => Operate(TeamForgeComponentEdits.OperationKind, id, message =>
+            internal void EditComponents(string id, TeamForgeComponentEditDto edit) => Operate(TeamForgeComponentEdits.OperationKind, id, message =>
             {
                 message.hasComponentEdits = true;
                 message.componentEdits = new[] { edit };
@@ -625,7 +925,10 @@ namespace EunSung.TeamForge.Tests
                     baseRevision = Revision, name = string.Empty, parentObjectId = string.Empty,
                 };
                 fill(message);
-                _unanswered[message.requestId] = () => Operate(kind, objectId, fill);
+                _unanswered[message.requestId] = () =>
+                {
+                    if (kind == "create_object" || Rows.ContainsKey(objectId)) Operate(kind, objectId, fill);
+                };
                 Send(message);
             }
 
@@ -636,10 +939,16 @@ namespace EunSung.TeamForge.Tests
 
             private async Task SendAfter(Task before, string text)
             {
-                await before;
-                await _socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), WebSocketMessageType.Text, true, _stop.Token);
+                await before.ConfigureAwait(false);
+                await _socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), WebSocketMessageType.Text, true, _stop.Token).ConfigureAwait(false);
             }
 
+            private void TakeArrived()
+            {
+                while (_arrived.TryDequeue(out var text)) Receive(text);
+            }
+
+            // Not in Unity's own thread, where what waits for a message goes on only now and then.
             private async Task Listen()
             {
                 var buffer = new ArraySegment<byte>(new byte[65536]);
@@ -656,18 +965,24 @@ namespace EunSung.TeamForge.Tests
                                 text.Write(buffer.Array, 0, part.Count);
                             }
                             while (!part.EndOfMessage);
-                            Receive(Encoding.UTF8.GetString(text.ToArray()));
+                            _arrived.Enqueue(Encoding.UTF8.GetString(text.ToArray()));
                         }
                     }
                 }
                 catch (Exception) when (_stop.IsCancellationRequested || _socket.State != WebSocketState.Open) { }
             }
 
+            // As a real Editor, whose Scene can be larger than one message.
+            private readonly TeamForgeMessagePartAssembler _parts = new TeamForgeMessagePartAssembler(TeamForgeMessageParts.MaximumAssembledBytes);
+
             private void Receive(string json)
             {
                 if (!TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _)) return;
                 switch (envelope.type)
                 {
+                    case TeamForgeMessageParts.PartType:
+                        if (_parts.TryAccept(TeamForgeProtocol.Deserialize<MessagePartMessage>(json), out var whole, out _) && whole != null) Receive(whole);
+                        break;
                     case "hierarchy_snapshot":
                         var snapshot = TeamForgeProtocol.Deserialize<HierarchySnapshotMessage>(json);
                         Rows.Clear();
@@ -676,7 +991,7 @@ namespace EunSung.TeamForge.Tests
                         HasSnapshot = true;
                         break;
                     case "hierarchy_seed_accepted":
-                        _unanswered.Remove(envelope.requestId);
+                        if (_unanswered.Remove(envelope.requestId, out var accepted)) accepted();
                         break;
                     case "transform_applied":
                         var moved = TeamForgeProtocol.Deserialize<TransformAppliedMessage>(json);
@@ -686,6 +1001,7 @@ namespace EunSung.TeamForge.Tests
                         place.localPosition = moved.localPosition;
                         place.localRotation = moved.localRotation;
                         place.localScale = moved.localScale;
+                        if (moved.hasRectLayout) (place.hasRectLayout, place.rectLayout) = (true, moved.rectLayout);
                         break;
                     case "lock_granted":
                         var granted = TeamForgeProtocol.Deserialize<LockStateMessage>(json).lockState;
@@ -694,11 +1010,25 @@ namespace EunSung.TeamForge.Tests
                         else _unanswered.Remove(granted.objectId);
                         break;
                     case "lock_denied":
+                        ForgetLockRequest(envelope.requestId);
                         Refusals.Add("lock_denied");
                         break;
                     case "hierarchy_applied":
                         var applied = TeamForgeProtocol.Deserialize<HierarchyAppliedMessage>(json);
-                        foreach (var id in applied.deletedObjectIds) Rows.Remove(id);
+                        foreach (var shift in applied.siblingShifts ?? Array.Empty<TeamForgeSiblingShiftDto>())
+                        {
+                            // Those of an earlier shift are where they belong already.
+                            var siblings = Rows.Values.Where(row => row.sceneId == applied.sceneId && (row.parentObjectId ?? "") == shift.parentObjectId &&
+                                row.siblingIndex >= shift.first && row.siblingIndex < shift.first + shift.count && row.hierarchyRevision < applied.serverRevision).ToArray();
+                            if (siblings.Length != shift.count) Refusals.Add($"{siblings.Length} of {shift.count} siblings to move");
+                            foreach (var row in siblings) (row.siblingIndex, row.hierarchyRevision) = (row.siblingIndex + shift.by, applied.serverRevision);
+                        }
+                        foreach (var id in applied.deletedObjectIds)
+                        {
+                            Rows.Remove(id);
+                            _moves.Remove(id);
+                            _unanswered.Remove(id);
+                        }
                         foreach (var row in applied.changedObjects)
                         {
                             if (!Rows.ContainsKey(row.objectId) && !string.IsNullOrEmpty(row.prefabAssetGuid)) Prefabs.Add("instance " + row.prefabAssetGuid);
@@ -706,10 +1036,19 @@ namespace EunSung.TeamForge.Tests
                         }
                         Revision = applied.serverRevision;
                         _unanswered.Remove(applied.requestId ?? string.Empty);
+                        if (LogsChanges)
+                            Debug.Log($"~ {applied.kind}: {string.Join(", ", Array.ConvertAll(applied.changedObjects, row => $"'{row.name}' {row.objectId}"))}; " +
+                                $"deleted {string.Join(", ", applied.deletedObjectIds)}");
+                        break;
+                    case "asset_files_snapshot":
+                        if (_readAssetSnapshots)
+                            Files.AddRange(TeamForgeProtocol.Deserialize<AssetFilesSnapshotMessage>(json)?.files ?? Array.Empty<TeamForgeAssetFileDto>());
                         break;
                     case "asset_file_applied":
                         var made = TeamForgeProtocol.Deserialize<AssetFileAppliedMessage>(json);
-                        if (_unanswered.Remove(made.requestId)) break;
+                        // Shared again, so it is not deleted any more.
+                        if (made.outcome != "kept" && !string.IsNullOrEmpty(made.path)) Deletes.Remove(made.asset.Substring(0, 32));
+                        if (_unanswered.Remove(made.requestId) && !KeepsOwn) break;
                         Files.Add(new TeamForgeAssetFileDto { asset = made.asset, path = made.path, data = made.data });
                         if (made.path.EndsWith(".prefab")) Prefabs.Add("file " + made.asset.Substring(0, 32));
                         break;
@@ -730,9 +1069,18 @@ namespace EunSung.TeamForge.Tests
                         if (!_unanswered.Remove(places.requestId)) MovesHeard += places.moves.Length;
                         foreach (var move in places.moves) Moves[move.asset] = move.path;
                         break;
+                    case "asset_media_snapshot":
+                        if (_readAssetSnapshots)
+                            foreach (var file in TeamForgeProtocol.Deserialize<AssetMediaSnapshotMessage>(json)?.files ?? Array.Empty<TeamForgeAssetMediaDto>()) Fetch(file);
+                        break;
                     case "asset_media_applied":
                         var added = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
-                        if (_unanswered.Remove(added.requestId)) break;
+                        if (added.outcome != "kept" && !string.IsNullOrEmpty(added.path)) Deletes.Remove(added.asset);
+                        if (_unanswered.Remove(added.requestId))
+                        {
+                            if (!KeepsOwn) break;
+                            Contents[added.sha256] = _transfers[added.requestId].Bytes;
+                        }
                         if (TeamForgeMediaFiles.IsModel(added.path)) Prefabs.Add("model " + added.asset);
                         Fetch(new TeamForgeAssetMediaDto { asset = added.asset, path = added.path, sha256 = added.sha256, size = added.size, meta = added.meta, replaces = added.replaces });
                         break;
@@ -753,6 +1101,14 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "asset_edit_applied":
                         var edited = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
+                        if (edited.asset == TeamForgeSharedFolders.Reference)
+                        {
+                            foreach (var folder in edited.values)
+                                if (folder.kind == TeamForgeAssetEdits.Gone) Folders.Remove(folder.path.Substring(TeamForgeSharedFolders.Prefix.Length));
+                                else Folders[folder.path.Substring(TeamForgeSharedFolders.Prefix.Length)] = folder.value;
+                            _unanswered.Remove(edited.requestId);
+                            break;
+                        }
                         if (!Assets.TryGetValue(edited.asset, out var held)) Assets[edited.asset] = held = new Dictionary<string, string>();
                         foreach (var type in edited.values)
                             foreach (var old in new List<string>(held.Keys))
@@ -767,19 +1123,28 @@ namespace EunSung.TeamForge.Tests
                         if (!_unanswered.TryGetValue(conflict.requestId, out var again)) break;
                         _unanswered.Remove(conflict.requestId);
                         if (conflict.reason == "stale_revision") again();
-                        else if (conflict.reason != "object_deleted" && conflict.reason != "locked_by_other_user" &&
-                            conflict.reason != "hierarchy_component_structure_changed") Refusals.Add(conflict.reason + ": " + conflict.detail);
+                        else (conflict.reason == "object_deleted" || conflict.reason == "locked_by_other_user" ||
+                            conflict.reason == "hierarchy_component_structure_changed" ? GivenUp : Refusals).Add(conflict.reason + ": " + conflict.detail);
                         break;
                     case "error":
                         var error = TeamForgeProtocol.Deserialize<ProtocolErrorMessage>(json);
                         _unanswered.Remove(error.requestId ?? string.Empty);
+                        ForgetLockRequest(error.requestId);
                         Refusals.Add(error.code + ": " + error.message);
                         break;
                 }
             }
 
+            private void ForgetLockRequest(string requestId)
+            {
+                if (requestId == null || !_lockRequests.TryGetValue(requestId, out var id)) return;
+                _moves.Remove(id);
+                _unanswered.Remove(id);
+            }
+
             public void Dispose()
             {
+                EditorApplication.update -= TakeArrived;
                 _stop.Cancel();
                 _socket.Abort();
             }
@@ -804,6 +1169,12 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
+            // What was sent arrives, and nobody hears of it. Only until the link breaks.
+            internal volatile bool LosesAnswers;
+
+            // Breaks off right before an answer that has this in it.
+            internal volatile string BreaksBefore;
+
             internal string Address => "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
 
             internal SlowLink(int delayMilliseconds)
@@ -819,20 +1190,20 @@ namespace EunSung.TeamForge.Tests
                         await far.ConnectAsync(IPAddress.Loopback, EditorPort);
                         near.NoDelay = far.NoDelay = true;
                         lock (_ends) _ends.AddRange(new[] { near, far });
-                        _ = Pass(near, far);
-                        _ = Pass(far, near);
+                        _ = Pass(near, far, false);
+                        _ = Pass(far, near, true);
                     }
                 });
             }
 
-            private async Task Pass(TcpClient from, TcpClient to)
+            private async Task Pass(TcpClient from, TcpClient to, bool isAnswer)
             {
                 try
                 {
                     var arrived = Task.CompletedTask;
                     var buffer = new byte[65536];
                     for (int count; (count = await from.GetStream().ReadAsync(buffer, 0, buffer.Length)) > 0;)
-                        arrived = Arrive(arrived, Task.Delay(_delay), to, new ArraySegment<byte>((byte[])buffer.Clone(), 0, count));
+                        arrived = Arrive(arrived, Task.Delay(_delay), to, new ArraySegment<byte>((byte[])buffer.Clone(), 0, count), isAnswer);
                     await arrived;
                 }
                 catch (Exception) { /* It broke off, or an end closed it. */ }
@@ -840,11 +1211,19 @@ namespace EunSung.TeamForge.Tests
                 to.Close();
             }
 
-            private async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes)
+            private async Task Arrive(Task before, Task delay, TcpClient to, ArraySegment<byte> bytes, bool isAnswer)
             {
                 await before;
                 await delay;
                 while (_paused is { } paused) await paused.Task;
+                if (isAnswer && LosesAnswers) return;
+                if (isAnswer && BreaksBefore is { } word && Encoding.UTF8.GetString(bytes.Array, bytes.Offset, bytes.Count).IndexOf(word, StringComparison.Ordinal) is var at && at >= 0)
+                {
+                    await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, at);
+                    await Task.Delay(300);
+                    Break();
+                    return;
+                }
                 await to.GetStream().WriteAsync(bytes.Array, bytes.Offset, bytes.Count);
             }
 

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
@@ -16,6 +17,7 @@ namespace EunSung.TeamForge
         private readonly CancellationTokenSource _lifetimeCancellation = new CancellationTokenSource();
         private readonly Uri _endpoint;
         private readonly ClientWebSocket _socket;
+        private readonly string _bearerToken;
         private int _closedRaised;
         private int _disconnectStarted;
         private readonly TaskCompletionSource<bool> _disconnectCompletion =
@@ -23,8 +25,9 @@ namespace EunSung.TeamForge
         private bool _connectStarted;
         private int _disposed;
 
-        internal ClientWebSocketTransport(Uri endpoint, ClientWebSocket socket)
+        internal ClientWebSocketTransport(Uri endpoint, ClientWebSocket socket, string bearerToken = null)
         {
+            _bearerToken = bearerToken;
             _endpoint = endpoint ?? throw new ArgumentNullException(nameof(endpoint));
             _socket = socket ?? throw new ArgumentNullException(nameof(socket));
         }
@@ -43,10 +46,44 @@ namespace EunSung.TeamForge
             }
 
             _connectStarted = true;
-            await _socket.ConnectAsync(_endpoint, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _socket.ConnectAsync(_endpoint, cancellationToken).ConfigureAwait(false);
+            }
+            // Something answered, but not as a WebSocket. Unity then says the same as for a Host that is
+            // not there, except that nothing is behind it.
+            catch (WebSocketException exception) when (exception.InnerException == null)
+            {
+                if (await AskWhyAsync(cancellationToken).ConfigureAwait(false) is not { } status) throw;
+                throw new WebSocketException($"The server returned status code '{status}' when status code '101' was expected.", exception);
+            }
 
             Connected?.Invoke();
             _ = ReceiveLoopAsync(_socket, _lifetimeCancellation.Token);
+        }
+
+        // The Host says it to an ordinary request for the same address too. Null when it does not.
+        private async Task<int?> AskWhyAsync(CancellationToken cancellationToken)
+        {
+            var address = new UriBuilder(_endpoint) { Scheme = _endpoint.Scheme == "wss" ? "https" : "http" };
+            var request = WebRequest.CreateHttp(address.Uri);
+            request.Proxy = null;
+            request.AllowAutoRedirect = false;
+            request.KeepAlive = false;
+            if (!string.IsNullOrEmpty(_bearerToken)) request.Headers[HttpRequestHeader.Authorization] = "Bearer " + _bearerToken;
+            using (cancellationToken.Register(request.Abort))
+            {
+                try
+                {
+                    using (await request.GetResponseAsync().ConfigureAwait(false)) return null;
+                }
+                catch (WebException exception)
+                {
+                    using (var response = exception.Response as HttpWebResponse)
+                        return response?.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable
+                            ? (int)response.StatusCode : (int?)null;
+                }
+            }
         }
 
         public async Task SendTextAsync(string text, CancellationToken cancellationToken)

@@ -39,8 +39,10 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, Dictionary<string, string>> Shared = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
         private static readonly Queue<string> ToRead = new Queue<string>();
         private static readonly HashSet<string> Unread = new HashSet<string>(StringComparer.Ordinal);
-        // By GUID: true for a file that Unity saved here. What version control did to one is nobody's edit.
+        // By GUID: true for a file that Unity saved here. What another program took out of one is nobody's edit.
         private static readonly Dictionary<string, bool> ToCompare = new Dictionary<string, bool>(StringComparer.Ordinal);
+        // Its values go to teammates, who then need the parts that it was given too.
+        private static readonly HashSet<string> WrittenOutside = new HashSet<string>(StringComparer.Ordinal);
 
         internal static void Clear()
         {
@@ -49,6 +51,7 @@ namespace EunSung.TeamForge
             ToRead.Clear();
             Unread.Clear();
             ToCompare.Clear();
+            WrittenOutside.Clear();
         }
 
         // For after scripts have compiled.
@@ -61,6 +64,7 @@ namespace EunSung.TeamForge
             public List<string> toRead = new List<string>();
             public List<string> toCompare = new List<string>();
             public List<string> saved = new List<string>();
+            public List<string> writtenOutside = new List<string>();
         }
 
         internal static Kept Keep()
@@ -69,6 +73,7 @@ namespace EunSung.TeamForge
             kept.known.AddRange(Known);
             foreach (var file in Shared) foreach (var part in file.Value) kept.shared.Add($"{file.Key} {part.Key} {part.Value}");
             kept.toRead.AddRange(Unread);
+            kept.writtenOutside.AddRange(WrittenOutside);
             foreach (var pair in ToCompare) (pair.Value ? kept.saved : kept.toCompare).Add(pair.Key);
             return kept;
         }
@@ -87,6 +92,7 @@ namespace EunSung.TeamForge
             foreach (var guid in kept.toRead) Read(guid);
             foreach (var guid in kept.toCompare) ToCompare[guid] = false;
             foreach (var guid in kept.saved) ToCompare[guid] = true;
+            if (kept.writtenOutside != null) WrittenOutside.UnionWith(kept.writtenOutside);
         }
 
         private static bool IsFile(string path) => path.EndsWith(Extension, StringComparison.OrdinalIgnoreCase) && path.StartsWith("Assets/", StringComparison.Ordinal);
@@ -127,9 +133,15 @@ namespace EunSung.TeamForge
             SetShared(guid, PartsOf(text));
         }
 
-        internal static void NoteImported(string guid, string path)
+        // Not in its file as everyone has that.
+        internal static bool IsNew(string reference) => Known.Contains(reference.Substring(0, 32)) &&
+            !(Shared.TryGetValue(reference.Substring(0, 32), out var parts) && parts.ContainsKey(reference.Substring(33)));
+
+        internal static void NoteImported(string guid, string path, bool isWrittenOutside)
         {
-            if (IsFile(path) && !Unread.Contains(guid) && !ToCompare.ContainsKey(guid)) ToCompare[guid] = false;
+            if (!IsFile(path) || Unread.Contains(guid)) return;
+            if (!ToCompare.ContainsKey(guid)) ToCompare[guid] = false;
+            if (isWrittenOutside) WrittenOutside.Add(guid);
         }
 
         private sealed class Saves : AssetModificationProcessor
@@ -164,7 +176,7 @@ namespace EunSung.TeamForge
             var path = AssetDatabase.GUIDToAssetPath(guid);
             if (!(TextOf(path) is { } text)) return;
             var now = PartsOf(text);
-            if (!isSaved || !Known.Contains(guid))
+            if ((!isSaved & !WrittenOutside.Remove(guid)) || !Known.Contains(guid))
             {
                 SetShared(guid, now);
                 return;
@@ -177,7 +189,7 @@ namespace EunSung.TeamForge
                 objects ??= ObjectsIn(path);
                 if (objects.TryGetValue(id, out var part) && TeamForgeAssetEdits.IsShareable(part)) TeamForgeAssetEditService.ShareMade(guid + ":" + id, part);
             }
-            if (before != null) foreach (var part in before)
+            if (before != null && isSaved) foreach (var part in before)
                 if (!now.ContainsKey(part.Key)) TeamForgeAssetEditService.ShareGone(guid + ":" + part.Key, TypeOf(part.Value));
             SetShared(guid, now);
         }
@@ -285,6 +297,7 @@ namespace EunSung.TeamForge
                 var parts = PartsOf(added.ToString());
                 if (!text.EndsWith("\n", StringComparison.Ordinal)) added.Insert(0, '\n');
                 if (text.Contains("\r\n")) added.Replace("\n", "\r\n");
+                TeamForgeDiskEdits.NoteWritten(guid);
                 File.AppendAllText(path, added.ToString());
                 // Before Unity says that the file changed: this is not an edit of this user.
                 if (Known.Contains(guid))

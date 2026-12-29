@@ -17,6 +17,28 @@ namespace EunSung.TeamForge.Tests
         private const string TokenVariable = "TEAMFORGE_AUTH_TOKEN";
         private static readonly Type Host = typeof(TeamForgeHostFlow);
 
+        // After this PC slept, the Seed reads the whole Project again before it answers that it is ready.
+        [Test]
+        public void AHostThatIsNotReadyForAMomentIsNotGivenUp()
+        {
+            if (TeamForgeHostFlow.State != TeamForgeHostFlowState.Idle) Assert.Ignore("This does not replace an existing Unity Host.");
+            var failures = Host.GetField("_consecutiveHealthFailures", HostMembers);
+            var since = Host.GetField("_healthFailingSince", HostMembers);
+            var before = failures.GetValue(null);
+            bool IsLost(double seconds) => (bool)Host.GetMethod("IsHealthLost", HostMembers).Invoke(null, new object[] { seconds });
+            try
+            {
+                failures.SetValue(null, 0);
+                for (var index = 0; index < 5; index++) Assert.That(IsLost(TeamForgeHostFlow.HostHealthRecoverySeconds), Is.False);
+                since.SetValue(null, (double)since.GetValue(null) - TeamForgeHostFlow.HostHealthSilenceSeconds - 1.0);
+                Assert.That(IsLost(TeamForgeHostFlow.HostHealthRecoverySeconds), Is.False);
+                Assert.That(IsLost(TeamForgeHostFlow.HostHealthSilenceSeconds), Is.True, "One that does not answer at all is gone.");
+                since.SetValue(null, (double)since.GetValue(null) - TeamForgeHostFlow.HostHealthRecoverySeconds);
+                Assert.That(IsLost(TeamForgeHostFlow.HostHealthRecoverySeconds), Is.True);
+            }
+            finally { failures.SetValue(null, before); }
+        }
+
         [Test]
         public async Task HostReusesMatchingBridgeAndOnlyReplacesAnIdleOwnerForChangedConfiguration()
         {

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Threading;
 using System.Text.Json;
 using TeamForge.Launcher.Core;
+using static TeamForge.Launcher.Core.LauncherLanguage;
 
 namespace TeamForge.Launcher;
 
@@ -73,7 +74,7 @@ public partial class App : Application
                                          UnauthorizedAccessException or System.IO.IOException or
                                          System.Threading.WaitHandleCannotBeOpenedException)
         {
-            MessageBox.Show("TeamForge could not initialize its Launcher. Close any stuck TeamForge process and try again.",
+            MessageBox.Show(Of("TeamForge could not initialize its Launcher. Close any stuck TeamForge process and try again."),
                 "TeamForge", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(2);
         }
@@ -106,7 +107,8 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
-            MessageBox.Show("TeamForge could not open its Launcher window (" + exception.GetType().Name + "). Try starting TeamForge again.",
+            MessageBox.Show(T("TeamForge could not open its Launcher window (" + exception.GetType().Name + "). Try starting TeamForge again.",
+                    "TeamForge 창을 열지 못했습니다 (" + exception.GetType().Name + "). 다시 열어 보세요."),
                 "TeamForge", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(2);
         }

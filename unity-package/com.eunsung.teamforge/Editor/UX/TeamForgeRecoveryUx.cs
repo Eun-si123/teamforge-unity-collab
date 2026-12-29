@@ -48,7 +48,7 @@ namespace EunSung.TeamForge
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "Collaboration service is already using this port",
-                        "The listener was not terminated because TeamForge could not prove ownership. Close its owning application or choose another port, then retry.",
+                        "The listener was not terminated because TeamForge could not prove ownership. Close its owning application, or choose another port: press Stop Collaboration, then change the number after the last colon of the Host address in Manual connection settings (수동 연결 설정). Then retry.",
                         "Retry");
                 case "durable_store_busy":
                     return new TeamForgeRecoveryPresentation(
@@ -97,12 +97,19 @@ namespace EunSung.TeamForge
                         "Project paths conflict on Windows",
                         "Check for file or folder names that differ only by case. Rename one and review the project again.",
                         "Copy Diagnostics");
+                case "teamforge_package_not_transferable":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Guests could not open this Project",
+                        "TeamForge is installed here in a way that does not go along to Guests, for example by a Git URL or in a folder of another name. " +
+                        "Put the TeamForge package into the folder Packages/com.eunsung.teamforge of this Project, remove its line from Packages/manifest.json, then start again.",
+                        "Copy Diagnostics");
                 case "external_local_package":
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "A package is outside this Project",
                         "Packages/manifest.json adds a package from a folder on this PC that Guests do not have. It can be TeamForge itself. Technical Details names it. " +
-                        "Move that package into the Packages folder of this Project, or install it from a registry or Git URL, then start again.",
+                        "Move that package into the Packages folder of this Project, or install it from a registry or Git URL, then start again. TeamForge itself has to be in Packages/com.eunsung.teamforge.",
                         "Copy Diagnostics");
                 case "non_nfc_path":
                 case "non_portable_path":
@@ -140,7 +147,7 @@ namespace EunSung.TeamForge
                     return new TeamForgeRecoveryPresentation(
                         code,
                         "Host Project transfer is no longer available",
-                        "TeamForge can no longer prove the exact Direct Seed is advertised. Restart Host collaboration before asking Guests to retry.",
+                        "TeamForge can no longer prove the exact Direct Seed is advertised. Start collaboration again before asking Guests to retry. The running Host is stopped first.",
                         "Restart Host");
                 case "host_commit_reply_timeout":
                     return new TeamForgeRecoveryPresentation(

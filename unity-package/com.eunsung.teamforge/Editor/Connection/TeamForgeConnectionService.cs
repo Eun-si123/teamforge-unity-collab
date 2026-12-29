@@ -222,9 +222,23 @@ namespace EunSung.TeamForge
         internal static int MaxLocksPerConnection { get; private set; }
         // 0 from an older server: pace by the Editor's own conservative budget.
         internal static int RealtimeBatchItemsPerRateUnit { get; private set; }
+        // Several new objects, or the same change of several, can be sent at once, without waiting for each answer.
+        internal static bool HierarchyBatchesAvailable { get; private set; }
         internal static int ServerRateLimitPerSecond { get; private set; }
         public static string AuthorityEpoch { get; private set; } = string.Empty;
         public static string DurableSessionId { get; private set; } = string.Empty;
+
+        // Where work from without a connection belongs. The Host can have another address the next time.
+        internal static string SessionIdentity =>
+            Settings.ServerAddress + "\n" + Settings.ProjectId + "\n" + Settings.SessionId + "\n" + DurableSessionId;
+
+        internal static bool IsSameSession(string one, string other)
+        {
+            if (one == other) return true;
+            var (before, now) = (one.Split('\n'), other.Split('\n'));
+            return before.Length == 4 && now.Length == 4 && before[1] == now[1] && before[2] == now[2] &&
+                (before[0] == now[0] || (before[3].Length != 0 && before[3] == now[3]));
+        }
         internal static string RequiredComponentStructureSceneId { get; private set; } = string.Empty;
         internal static string RequiredComponentSceneId { get; private set; } = string.Empty;
         // M1-M3 are on by default; the Collider Collaboration window can turn
@@ -338,6 +352,14 @@ namespace EunSung.TeamForge
                 LastError = error;
                 SetState(TeamForgeConnectionState.Faulted);
                 TeamForgeDiagnostics.Error(error);
+                return;
+            }
+            if (!retainedHost && Settings.LacksRetiredGuestCode)
+            {
+                _connectionDesired = false;
+                LastError = TeamForgeQuickStartUtility.AccessCodeRetired;
+                SetState(TeamForgeConnectionState.Faulted);
+                TeamForgeDiagnostics.Warning(TeamForgeQuickStartUtility.FriendlyConnectionError(LastError));
                 return;
             }
 
@@ -519,7 +541,7 @@ namespace EunSung.TeamForge
                 }
                 catch (Exception exception)
                 {
-                    Enqueue(() => OnConnectAttemptFailed(epoch, transport, exception.Message));
+                    Enqueue(() => OnConnectAttemptFailed(epoch, transport, TeamForgeQuickStartUtility.ConnectFailureOf(exception)));
                 }
             }
         }
@@ -867,6 +889,7 @@ namespace EunSung.TeamForge
             _maxAssembledMessageBytes = MessagePartsAvailable ? acknowledgement.maxAssembledMessageBytes : 0;
             _messageParts = MessagePartsAvailable ? new TeamForgeMessagePartAssembler(_maxAssembledMessageBytes) : null;
             RealtimeBatchAvailable = acknowledgement.transformSyncEnabled && acknowledgement.realtimeBatchEnabled;
+            HierarchyBatchesAvailable = RealtimeBatchAvailable && acknowledgement.hierarchySyncEnabled && acknowledgement.realtimeBatchHierarchy;
             RectTransformLayoutAvailable = acknowledgement.transformSyncEnabled && acknowledgement.rectTransformLayoutEnabled;
             RectTransformCreateAvailable = RectTransformLayoutAvailable && acknowledgement.hierarchySyncEnabled &&
                 acknowledgement.rectTransformCreateEnabled;
@@ -1098,7 +1121,9 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            HandleConnectionLoss(epoch, transport, reason, true);
+            // Asking again without a code gets the same answer.
+            var needsCode = TeamForgeQuickStartUtility.IsUnauthorized(reason) && string.IsNullOrWhiteSpace(Settings.EffectiveAuthenticationToken);
+            HandleConnectionLoss(epoch, transport, reason, !needsCode);
         }
 
         private static void OnTransportFaulted(int epoch, IRealtimeTransport transport, Exception exception)
@@ -1188,7 +1213,7 @@ namespace EunSung.TeamForge
             if (transport == null || epoch != _connectionEpoch) return false;
             FlushRealtimeBatch();
             if (!TryPrepareAuthorityCommand(TeamForgeProtocol.Serialize(message), out var json)) return false;
-            MessagesSent += 1;
+            NoteSent();
             _ = ObserveSendAsync(transport, epoch, json, operation);
             RaiseChanged(); return true;
         }
@@ -1295,6 +1320,7 @@ namespace EunSung.TeamForge
             HierarchyObjectSettingsAvailable = false;
             MessagePartsAvailable = false;
             RealtimeBatchAvailable = false;
+            HierarchyBatchesAvailable = false;
             RectTransformLayoutAvailable = false;
             RectTransformCreateAvailable = false;
             LightCreateAvailable = false;
@@ -1323,6 +1349,7 @@ namespace EunSung.TeamForge
             MaxLocksPerConnection = 0;
             RealtimeBatchItemsPerRateUnit = 0;
             ServerRateLimitPerSecond = 0;
+            SentLately.Clear();
             _maxRealtimeBatchItems = 0;
             PendingRealtimeBatch.Clear();
             _maxInboundMessageBytes = 0;
@@ -1739,16 +1766,22 @@ namespace EunSung.TeamForge
                 message is ProtocolEnvelope envelope && TeamForgeRealtimeBatch.IsBatchable(envelope.type))
             {
                 if (!TryPrepareAuthorityCommand(TeamForgeProtocol.Serialize(message), out var json)) return false;
-                if (PendingRealtimeBatch.Count == 0) _realtimeBatchEpoch = _connectionEpoch;
-                PendingRealtimeBatch.Add(json);
+                AddToRealtimeBatch(json);
                 return true;
             }
             return TrySendPreparedMessage(message, _connectionEpoch, operation);
         }
 
-        // Lock and Transform messages sent inside this scope, one Editor tick of
-        // the Transform service, wait and leave together in `realtime_batch`
-        // frames when the outermost scope ends (#1143). Any other message sends
+        private static void AddToRealtimeBatch(string json)
+        {
+            if (PendingRealtimeBatch.Count == 0) _realtimeBatchEpoch = _connectionEpoch;
+            PendingRealtimeBatch.Add(json);
+        }
+
+        // What is sent inside this scope waits and leaves together in
+        // `realtime_batch` frames when the outermost scope ends (#1143): the
+        // lock and Transform messages of one Editor tick, and what one paste
+        // makes or one edit changes on many objects. Any other message sends
         // what waits first, so the order on the wire is the order of the calls.
         internal static IDisposable BatchRealtime()
         {
@@ -1783,17 +1816,22 @@ namespace EunSung.TeamForge
             }
             var frameLimit = _maxInboundMessageBytes > 0 ? _maxInboundMessageBytes : 1024 * 1024;
             var frames = TeamForgeRealtimeBatch.Frames(PendingRealtimeBatch, _maxRealtimeBatchItems, frameLimit);
+            var more = PendingRealtimeBatch.Count / Math.Max(1, RealtimeBatchItemsPerRateUnit);
             PendingRealtimeBatch.Clear();
             foreach (var frame in frames)
             {
-                MessagesSent += 1;
-                _ = ObserveSendAsync(transport, epoch, frame, "Transform batch");
+                NoteSent(1 + more);
+                more = 0;
+                _ = ObserveSendAsync(transport, epoch, frame, "Realtime batch");
             }
             RaiseChanged();
         }
 
         internal static bool SendHierarchy(object message, string operation)
         {
+            IsHierarchyTooLarge = false;
+            var isBatched = _realtimeBatchDepth > 0 && HierarchyBatchesAvailable && message is HierarchyOperationMessage operationMessage &&
+                TeamForgeRealtimeBatch.IsBatchableEdit(operationMessage.kind);
             if (message == null || State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null)
                 return false;
             string json;
@@ -1811,7 +1849,7 @@ namespace EunSung.TeamForge
                 }
             }
             else json = TeamForgeProtocol.Serialize(message);
-            return SendHierarchyJson(json, operation);
+            return SendHierarchyJson(json, operation, isBatched);
         }
 
         // Only a seed may be larger than one message, and only to a server
@@ -1821,9 +1859,13 @@ namespace EunSung.TeamForge
 
         private static long HierarchyMessageLimit(string type) => SendsInParts(type) ? _maxAssembledMessageBytes : 1024 * 1024;
 
-        internal static bool SendHierarchyJson(string json, string operation)
+        // The last one that was to go was not sent, and never can be.
+        internal static bool IsHierarchyTooLarge { get; private set; }
+
+        internal static bool SendHierarchyJson(string json, string operation, bool isBatched = false)
         {
-            FlushRealtimeBatch();
+            IsHierarchyTooLarge = false;
+            if (!isBatched) FlushRealtimeBatch();
             if (State != TeamForgeConnectionState.Connected || !HierarchySyncAvailable || _transport == null ||
                 string.IsNullOrEmpty(json) || json.Length > TeamForgeMessageParts.MaximumAssembledBytes ||
                 !TeamForgeProtocol.TryReadEnvelope(json, out var envelope, out _) ||
@@ -1835,6 +1877,18 @@ namespace EunSung.TeamForge
                 return false;
             }
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
+            if (!inParts && _maxInboundMessageBytes > 0 && prepared.Length > _maxInboundMessageBytes / 3 && Encoding.UTF8.GetByteCount(prepared) is var size && size > _maxInboundMessageBytes)
+            {
+                WarnHierarchyTooLarge(operation, size, _maxInboundMessageBytes);
+                return false;
+            }
+            TeamForgeSharedDeletes.NoteUse(json);
+            _editSentAt = EditorApplication.timeSinceStartup;
+            if (isBatched)
+            {
+                AddToRealtimeBatch(prepared);
+                return true;
+            }
             if (inParts)
             {
                 var bytes = Encoding.UTF8.GetByteCount(prepared);
@@ -1852,18 +1906,19 @@ namespace EunSung.TeamForge
                         WarnHierarchyTooLarge(operation, bytes, _maxInboundMessageBytes);
                         return false;
                     }
-                    MessagesSent += 1;
+                    NoteSent(parts.Count);
                     _ = ObservePartSendsAsync(_transport, _connectionEpoch, parts, operation);
                     return true;
                 }
             }
-            MessagesSent += 1;
+            NoteSent();
             _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
             return true;
         }
 
         private static void WarnHierarchyTooLarge(string operation, long size, long limit)
         {
+            IsHierarchyTooLarge = true;
             var warning = $"{operation} was not sent: it is {size} bytes, above this connection's {limit}-byte limit." +
                 (MessagePartsAvailable ? string.Empty
                     : " Update the TeamForge server to share a Hierarchy larger than one message.");
@@ -1928,22 +1983,8 @@ namespace EunSung.TeamForge
                 (envelope.type == "component_structure_set" && !ComponentStructureSyncAvailable)) return false;
             FlushRealtimeBatch();
             if (!TryPrepareAuthorityCommand(json, out var prepared)) return false;
-            MessagesSent += 1;
+            NoteSent();
             _ = ObserveSendAsync(_transport, _connectionEpoch, prepared, operation);
-            return true;
-        }
-
-        internal static bool SendProject(object message, string operation)
-        {
-            if (message == null ||
-                State != TeamForgeConnectionState.Connected ||
-                !ProjectTransferAvailable ||
-                _transport == null)
-            {
-                return false;
-            }
-
-            SendMessage(message, _connectionEpoch, operation);
             return true;
         }
 
@@ -1953,6 +1994,30 @@ namespace EunSung.TeamForge
             _connectionDesired = false;
             ClearOwnedHostControlAddress();
             Settings.ResumeAfterAssemblyReload = false;
+        }
+
+        // When each of the last second was sent, a batch as what it counts for.
+        private static readonly Queue<double> SentLately = new Queue<double>();
+        private static double _editSentAt;
+
+        private static void NoteSent(int units = 1)
+        {
+            MessagesSent += 1;
+            for (var now = EditorApplication.timeSinceStartup; units > 0; units--) SentLately.Enqueue(now);
+        }
+
+        // The Coordinator ends the connection of an Editor that sends more than its limit in
+        // a second. Edits that can wait leave half of it for moves, values and answers. While
+        // those take more than half, a few edits a second still go.
+        internal static bool HasRoomForEdits
+        {
+            get
+            {
+                var now = EditorApplication.timeSinceStartup;
+                while (SentLately.Count != 0 && now - SentLately.Peek() > 1.0) SentLately.Dequeue();
+                return ServerRateLimitPerSecond <= 0 || SentLately.Count < Math.Max(1, ServerRateLimitPerSecond / 2) ||
+                    (SentLately.Count < ServerRateLimitPerSecond * 3 / 4 && now - _editSentAt > 0.25);
+            }
         }
 
         private static async Task ObserveSendAsync(

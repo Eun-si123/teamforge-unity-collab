@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -22,7 +23,8 @@ namespace EunSung.TeamForge
             // As of the last scan of each Scene:
             // Deleted here, not for teammates.
             internal static readonly HashSet<string> Gone = new HashSet<string>(StringComparer.Ordinal);
-            // Moved out of a parent deleted here, or into a parent only here.
+            // Moved out of a parent deleted here or into a parent only here, or
+            // the shared parent is in it by now.
             internal static readonly HashSet<string> Moves = new HashSet<string>(StringComparer.Ordinal);
             // Parents with other children here than for teammates.
             internal static readonly HashSet<string> Groups = new HashSet<string>(StringComparer.Ordinal);
@@ -62,8 +64,29 @@ namespace EunSung.TeamForge
                 ForgetScan(sceneId);
                 foreach (var key in new List<string>(Missed.Keys))
                     if (SplitKey(key)?.Item1 == sceneId) Missed.Remove(key);
+                // What was dragged away before the Scene was saved is not in its file.
                 foreach (var key in new List<string>(InOtherScene.Keys))
-                    if (SplitKey(key)?.Item1 == sceneId) InOtherScene.Remove(key);
+                    if (SplitKey(key) is { } parts && parts.Item1 == sceneId && (InOtherScene[key] == null ||
+                        (TeamForgeObjectIdentity.TryResolveGameObject(parts.Item2, out var target) && target != InOtherScene[key]))) InOtherScene.Remove(key);
+            }
+
+            internal static List<string> InOtherSceneFrom(string sceneId)
+            {
+                var keys = new List<string>();
+                foreach (var pair in InOtherScene)
+                    if (pair.Value != null && SplitKey(pair.Key)?.Item1 == sceneId) keys.Add(pair.Key);
+                return keys;
+            }
+
+            internal static bool HasUnsent(string sceneId)
+            {
+                bool InScene(string key) => key.StartsWith(sceneId + "\n", StringComparison.Ordinal);
+                foreach (var keys in new[] { Gone, Moves, Groups })
+                    foreach (var key in keys)
+                        if (InScene(key)) return true;
+                foreach (var key in New.Keys)
+                    if (InScene(key)) return true;
+                return false;
             }
 
             // The same Session comes back with the rest.
@@ -197,12 +220,27 @@ namespace EunSung.TeamForge
                     missing.Add(row);
                     continue;
                 }
-                if (live.ParentObjectId == row.ParentObjectId || (IsHere(row.ParentObjectId) && !absent.Contains(live.ParentObjectId))) continue;
+                if (live.ParentObjectId == row.ParentObjectId ||
+                    (IsHere(row.ParentObjectId) && !absent.Contains(live.ParentObjectId) && !IsIn(row.ParentObjectId, row.ObjectId, currentById))) continue;
                 Held.Moves.Add(Key(sceneId, row.ObjectId));
                 if (!IsHere(row.ParentObjectId)) Keep(row.ParentObjectId);
                 var by = absent.Contains(live.ParentObjectId) ? null : FirstTaken(sceneId, row.ObjectId, row.ParentObjectId, live.ParentObjectId);
                 if (by != null) waiting.Add((live, by, false));
                 if (by != null || absent.Contains(live.ParentObjectId)) placed.Add(row.ObjectId, row);
+            }
+            // None can go back into what is in it now, so that goes back too.
+            for (var again = placed.Count != 0; again;)
+            {
+                again = false;
+                foreach (var row in previous)
+                {
+                    if (placed.ContainsKey(row.ObjectId) || !currentById.TryGetValue(row.ObjectId, out var live) ||
+                        live.ParentObjectId == row.ParentObjectId || !IsIn(row.ObjectId, row.ObjectId, placed, currentById, previousById)) continue;
+                    placed.Add(row.ObjectId, row);
+                    Held.Moves.Add(Key(sceneId, row.ObjectId));
+                    if (!IsHere(row.ParentObjectId)) Keep(row.ParentObjectId);
+                    again = true;
+                }
             }
             if (missing.Count != 0)
             {
@@ -269,6 +307,19 @@ namespace EunSung.TeamForge
             rows.Sort(CompareHierarchyStates);
             current = rows;
             return true;
+        }
+
+        // Somewhere below it, by the first of the rows that has each parent.
+        private static bool IsIn(string objectId, string aboveId, params Dictionary<string, TeamForgeHierarchyState>[] rows)
+        {
+            var steps = 0;
+            foreach (var known in rows) steps += known.Count;
+            for (; steps > 0 && !string.IsNullOrEmpty(objectId); steps--)
+            {
+                objectId = Array.Find(rows, known => known.ContainsKey(objectId))?[objectId].ParentObjectId;
+                if (objectId == aboveId) return true;
+            }
+            return false;
         }
 
         // Once for each change, for as long as it waits.
@@ -562,8 +613,8 @@ namespace EunSung.TeamForge
         private static void MoveOutOfDeleted(TeamForgeHierarchyTombstoneRecord[] tombstones, List<TeamForgeHierarchyState> states)
         {
             var deleted = new HashSet<GameObject>();
-            foreach (var row in tombstones)
-                if (TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null &&
+            using (TeamForgeObjectIdentity.LookForAll(tombstones.Select(row => row.objectId))) foreach (var row in tombstones)
+                if (!IsRetired(row.sceneId, row.objectId) && TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null &&
                     TryGetSceneId(target.scene, out var sceneId) && sceneId == row.sceneId) deleted.Add(target);
             if (deleted.Count == 0) return;
             var shared = new Dictionary<string, TeamForgeHierarchyState>(StringComparer.Ordinal);
@@ -577,11 +628,21 @@ namespace EunSung.TeamForge
                     if (deleted.Contains(target.gameObject)) top = target;
                 return top;
             }
-            foreach (var parent in deleted)
-                foreach (var child in SharedChildrenOf(parent.transform, parent.scene))
+            var parents = new Stack<Transform>();
+            foreach (var target in deleted) parents.Push(target.transform);
+            while (parents.Count != 0)
+            {
+                var parent = parents.Pop();
+                foreach (var child in SharedChildrenOf(parent, parent.gameObject.scene))
                 {
                     var target = child.gameObject;
-                    if (deleted.Contains(target) || HasPrefabDefinedPlacement(target)) continue;
+                    if (deleted.Contains(target)) continue;
+                    if (HasPrefabDefinedPlacement(target))
+                    {
+                        // It goes with its instance, but not what was put in it.
+                        parents.Push(child);
+                        continue;
+                    }
                     TryGetSceneId(target.scene, out var sceneId);
                     var top = TopDeletedAbove(child);
                     var place = top.parent;
@@ -591,14 +652,25 @@ namespace EunSung.TeamForge
                     {
                         var theirs = ResolveParent(row);
                         if (string.IsNullOrEmpty(row.ParentObjectId) || (theirs != null && !theirs.IsChildOf(child) && TopDeletedAbove(theirs) == null)) place = theirs;
-                        ClearLocalUndo(target);
                         LastShared.MovedOut.Add(target);
                     }
                     else TeamForgeDiagnostics.Warning($"A teammate deleted '{top.name}', where you had put '{target.name}'. It was kept, and is now next to where '{top.name}' was.");
+                    // Also of a new one: undoing its creation takes it from the parent it was made
+                    // in, and that breaks the Scene in Unity.
+                    ClearLocalUndo(target);
                     child.SetParent(place, true);
                     if (row != null) SetSiblingIndexOf(child, row.SiblingIndex);
+                    // Back where teammates have it, and they may have moved it there since.
+                    if (row?.Transform != null && _receivedSnapshot && place == ResolveParent(row))
+                    {
+                        row.Transform.WritePose(child);
+                        TeamForgeTransformSyncService.ConfirmHierarchyRecoveryTransform(sceneId, row.ObjectId, row.Transform);
+                        TeamForgeTransformSyncService.CompleteHierarchyReconciliation(sceneId, row.ObjectId);
+                    }
+                    if (PrefabUtility.IsPartOfPrefabInstance(target)) PrefabUtility.RecordPrefabInstancePropertyModifications(child);
                     EditorSceneManager.MarkSceneDirty(target.scene);
                 }
+            }
         }
 
         // Undoing the creation of an object takes everything in it along, and

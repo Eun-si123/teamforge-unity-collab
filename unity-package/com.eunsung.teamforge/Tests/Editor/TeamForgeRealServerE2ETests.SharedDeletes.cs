@@ -1,6 +1,8 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -19,7 +21,7 @@ namespace EunSung.TeamForge.Tests
                 folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Shared"));
                 AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")), folder + "/Paint.mat");
                 // Each by itself: a refresh also finds scripts that earlier tests left or deleted, and Unity then waits to compile.
-                foreach (var name in new[] { "Notes.txt", "Mine.txt", "Used.txt" })
+                foreach (var name in new[] { "Notes.txt", "Mine.txt", "Used.txt", "Late.txt" })
                 {
                     File.WriteAllText(folder + "/" + name, name);
                     AssetDatabase.ImportAsset(folder + "/" + name);
@@ -52,6 +54,27 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 foreach (var file in new[] { paint, notes, used }) Assert.That(File.Exists(file.Path), Is.True);
 
+                // Material value edits are not a whole-file asset; unsaved changes
+                // still must survive a recipient's explicit delete action.
+                var material = AssetDatabase.LoadAssetAtPath<Material>(paint.Path);
+                var savedPaint = File.ReadAllBytes(paint.Path);
+                var savedMeta = File.ReadAllBytes(paint.Path + ".meta");
+                var color = material.color == Color.magenta ? Color.cyan : Color.magenta;
+                material.color = color;
+                EditorUtility.SetDirty(material);
+                Assert.That(EditorUtility.IsDirty(material), Is.True);
+                Assert.That(TeamForgeNewAssets.IsBeingEdited(paint.Guid, paint.Path), Is.False);
+                TeamForgeSharedDeletes.DeleteHere(new List<TeamForgeSharedDeletes.Offer>(TeamForgeSharedDeletes.Offers)
+                    .FindAll(offer => offer.Asset == paint.Guid), isToTrash: false);
+                Assert.That(File.Exists(paint.Path) && EditorUtility.IsDirty(material), Is.True);
+                Assert.That(material.color, Is.EqualTo(color));
+                Assert.That(File.ReadAllBytes(paint.Path), Is.EqualTo(savedPaint));
+                Assert.That(File.ReadAllBytes(paint.Path + ".meta"), Is.EqualTo(savedMeta));
+                Assert.That(AssetDatabase.AssetPathToGUID(paint.Path), Is.EqualTo(paint.Guid));
+                Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(3));
+                AssetDatabase.SaveAssetIfDirty(material);
+                Assert.That(EditorUtility.IsDirty(material), Is.False);
+
                 TeamForgeSharedDeletes.KeepHere(new List<TeamForgeSharedDeletes.Offer>(TeamForgeSharedDeletes.Offers).FindAll(offer => offer.Asset == used.Guid));
                 Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
 
@@ -67,12 +90,167 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Deletes.ContainsKey(clipGuid), "the teammate to hear of the clip");
                 Assert.That(TeamForgeNewAssets.IsHere(clipGuid), Is.False);
 
+                // A new one that is still on its way, and one with a change that is.
+                int OnTheirWay() => ((IDictionary)typeof(TeamForgeNewAssets).GetField("SentByRequest", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null)).Count;
+                var run = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Run.anim")));
+                foreach (var isNew in new[] { true, false })
+                {
+                    var clipPath = AssetDatabase.GUIDToAssetPath(run);
+                    if (!isNew)
+                    {
+                        run = AssetDatabase.AssetPathToGUID(clipPath = AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Jump.anim")));
+                        yield return Until(() => teammate.Files.Exists(file => file.path == clipPath) && !TeamForgeNewAssets.HasUnsent, "the other clip");
+                        SetRate(run, 24f);
+                    }
+                    yield return Until(() => OnTheirWay() == 1, "it to be on its way");
+                    Assert.That(AssetDatabase.DeleteAsset(clipPath), Is.True);
+                    yield return Until(() => teammate.Deletes.TryGetValue(run, out var gone) && gone == clipPath && !TeamForgeNewAssets.HasUnsent, "the teammate to hear of it");
+                }
+
+                // A teammate changes one that is deleted here at that moment. It is back for everyone.
+                var hopPath = AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Hop.anim"));
+                yield return Until(() => teammate.Files.Exists(file => file.path == hopPath) && !TeamForgeNewAssets.HasUnsent, "the clip to change");
+                var hop = teammate.Files.Find(file => file.path == hopPath);
+                var hopText = TeamForgeNewAssets.Unpack(hop.data);
+                teammate.MakeAsset(hop.asset, hopPath, hopText.Replace("m_SampleRate: 30", "m_SampleRate: 48"), TeamForgeNewAssets.HashOf(hopText));
+                yield return null;
+                Assert.That(AssetDatabase.DeleteAsset(hopPath), Is.True);
+                yield return Until(() => File.Exists(hopPath) && AssetDatabase.LoadAssetAtPath<AnimationClip>(hopPath)?.frameRate == 48f, "the teammate's version");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Deletes.ContainsKey(hop.asset.Substring(0, 32)), Is.False);
+                Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(2));
+                AssetDatabase.DeleteAsset(hopPath);
+
+                // One whose newer version is still coming when it is deleted here stays deleted, and the teammate is asked.
+                var late = FileOf("Late.txt");
+                teammate.MakeMedia(late.Guid, late.Path, System.Text.Encoding.ASCII.GetBytes("newer"), TeamForgeMediaFiles.ReadMeta(late.Path), TeamForgeMediaFiles.Read(late.Path).Hash);
+                yield return Until(() => TeamForgeMediaAssets.IsOnItsWay(late.Guid), "the newer version to be on its way");
+                Assert.That(AssetDatabase.DeleteAsset(late.Path), Is.True);
+                yield return Until(() => teammate.Deletes.ContainsKey(late.Guid), "the teammate to hear of it");
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(File.Exists(late.Path) || !teammate.Deletes.ContainsKey(late.Guid), Is.False);
+
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers, isToTrash: false);
                 Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);
                 Assert.That(File.Exists(paint.Path) || File.Exists(notes.Path), Is.False);
                 Assert.That(File.Exists(used.Path), Is.True);
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
+        {
+            string prefab = null, paint = null, clip = null, notes = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                var tower = new GameObject("Tower");
+                prefab = $"{TemporaryFolder}/{Guid.NewGuid():N}.prefab";
+                PrefabUtility.SaveAsPrefabAsset(tower, prefab);
+                UnityEngine.Object.DestroyImmediate(tower);
+                paint = AssetDatabase.GetAssetPath(NewAsset(new Material(Shader.Find("Standard")), "Paint.mat"));
+                clip = AssetDatabase.GetAssetPath(NewAsset(new AnimationClip { frameRate = 30f }, "Walk.anim"));
+                notes = $"{TemporaryFolder}/{Guid.NewGuid():N}.txt";
+                File.WriteAllText(notes, "notes");
+                AssetDatabase.ImportAsset(notes);
+                new GameObject("Wall", typeof(MeshRenderer));
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-deleted-used");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+                var ids = Array.ConvertAll(new[] { prefab, paint, clip, notes }, AssetDatabase.AssetPathToGUID);
+                bool Has(string guid) => !teammate.Deletes.ContainsKey(guid) &&
+                    (teammate.Files.Exists(file => file.asset.StartsWith(guid, StringComparison.Ordinal)) || teammate.ContentsOf(guid) != null);
+
+                var paintId = ids[1] + ":2100000";
+                teammate.EditAsset(paintId, typeof(Material), ("float:_Metallic", Number, "0.75"));
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<Material>(paint).GetFloat("_Metallic") == 0.75f, "the teammate's value");
+                teammate.DeleteAssets((ids[0], prefab), (ids[1], paint));
+                yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 2, "the list");
+                TeamForgeSharedDeletes.KeepHere(TeamForgeSharedDeletes.Offers);
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(Has(ids[0]) || Has(ids[1]), Is.False, "Nobody used them yet.");
+
+                var tower = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(prefab));
+                Undo.RegisterCreatedObjectUndo(tower, "Place");
+                yield return Until(() => SharedRow(tower)?.PrefabAssetGuid == ids[0] && teammate.Prefabs.Contains("instance " + ids[0]), "the instance");
+                Assert.That(Has(ids[0]), Is.True);
+                Assert.That(teammate.Prefabs.IndexOf("file " + ids[0]), Is.InRange(0, teammate.Prefabs.IndexOf("instance " + ids[0])), "It was there before its instance.");
+
+                var renderer = GameObject.Find("Wall").GetComponent<MeshRenderer>();
+                Undo.RecordObject(renderer, "Paint");
+                renderer.sharedMaterial = AssetDatabase.LoadAssetAtPath<Material>(paint);
+                yield return Until(() => Has(ids[1]), "the Material that the Wall uses now");
+                yield return Until(() => teammate.Assets[paintId].Count > 1 && !TeamForgeAssetEditService.HasUnsent, "what was changed in it since the Session began");
+                Assert.That(teammate.AssetValue(paintId, "float:_Metallic"), Is.EqualTo("0.75"));
+                Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);
+
+                // Whoever deleted theirs as well gets it again.
+                foreach (var (path, guid) in new[] { (clip, ids[2]), (notes, ids[3]) })
+                {
+                    var (bytes, meta) = (File.ReadAllBytes(path), File.ReadAllText(path + ".meta"));
+                    Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
+                    yield return Until(() => teammate.Deletes.ContainsKey(guid), "the teammate to hear of it");
+                    File.WriteAllText(path + ".meta", meta);
+                    File.WriteAllBytes(path, bytes);
+                    AssetDatabase.ImportAsset(path);
+                    yield return Until(() => Has(guid) && !TeamForgeNewAssets.HasUnsent, "the restored file");
+                }
+
+                // A new one at the place of a deleted one stays as it was made, also when Unity gives it the same GUID.
+                Assert.That(AssetDatabase.DeleteAsset(paint), Is.True);
+                yield return Until(() => teammate.Deletes.ContainsKey(ids[1]), "the teammate to hear of it");
+                var other = new Material(Shader.Find("Standard"));
+                other.SetFloat("_Metallic", 0.25f);
+                AssetDatabase.CreateAsset(other, paint);
+                var otherId = TeamForgeAssetReference.Of(other);
+                yield return Until(() => Has(AssetDatabase.AssetPathToGUID(paint)) && !TeamForgeNewAssets.HasUnsent && !TeamForgeAssetEditService.HasUnsent, "the new Material");
+                Assert.That(other.GetFloat("_Metallic"), Is.EqualTo(0.25f));
+                Assert.That(teammate.AssetValue(otherId, "float:_Metallic"), Is.Null.Or.EqualTo("0.25"));
+
+                yield return live.UntilSameAsServer(tower.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var path in new[] { prefab, paint, clip, notes }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_ManyFilesDeletedAtOnceDoNotEndTheConnection()
+        {
+            const int Count = 90;
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 20))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-many-deletes");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, "Many"));
+                var paths = new List<string>();
+                AssetDatabase.StartAssetEditing();
+                try
+                {
+                    for (var index = 0; index < Count; index++)
+                    {
+                        paths.Add($"{folder}/{index}.anim");
+                        AssetDatabase.CreateAsset(new AnimationClip { frameRate = 30f }, paths[index]);
+                    }
+                }
+                finally { AssetDatabase.StopAssetEditing(); }
+                for (var part = 30; part <= Count; part += 30) yield return Until(() => teammate.Files.Count >= part, $"{part} clips");
+                yield return Until(() => !TeamForgeNewAssets.HasUnsent, "the last answer");
+                var connection = TeamForgeConnectionService.ConnectionId;
+                Assert.That(AssetDatabase.DeleteAssets(paths.ToArray(), new List<string>()), Is.True);
+                var left = (ICollection)typeof(TeamForgeNewAssets).GetField("ToTakeBack", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                Assert.That(left.Count, Is.EqualTo(Count));
+                for (var part = Count - 30; part >= 0; part -= 30) yield return Until(() => left.Count <= part, $"only {part} to be left");
+                yield return Until(() => teammate.Deletes.Count == Count, "the teammate to hear of all");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(TeamForgeConnectionService.State, Is.EqualTo(TeamForgeConnectionState.Connected));
+                Assert.That(TeamForgeConnectionService.ConnectionId, Is.EqualTo(connection));
                 AssetDatabase.DeleteAsset(folder);
             }
         }

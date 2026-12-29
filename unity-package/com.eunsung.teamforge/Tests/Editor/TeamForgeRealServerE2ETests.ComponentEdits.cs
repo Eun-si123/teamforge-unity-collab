@@ -1,5 +1,7 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -23,6 +25,7 @@ namespace EunSung.TeamForge.Tests
             {
                 new GameObject("Lamp", typeof(Light), typeof(TeamForgeComponentEditProbe));
                 new GameObject("Door", typeof(MeshRenderer));
+                new GameObject("Fence", typeof(TeamForgeComponentEditProbe));
             }))
             {
                 var lamp = GameObject.Find("Lamp");
@@ -39,7 +42,10 @@ namespace EunSung.TeamForge.Tests
                 Edit(lamp.GetComponent<TeamForgeComponentEditProbe>(), "target", property => property.objectReferenceValue = door);
                 yield return Until(() => SharedRow(lamp)?.ComponentEdits != null, "the Server to confirm the script's values");
                 Edit(lamp.GetComponent<Light>(), "m_Intensity", property => property.floatValue = 3.25f);
-                yield return Until(() => Mathf.Approximately(SharedRow(lamp)?.Light?.Intensity ?? 0f, 3.25f), "the Server to confirm the Light");
+                // Also what only a Light has.
+                Edit(lamp.GetComponent<Light>(), "m_CullingMask", property => property.intValue = 5);
+                yield return Until(() => SharedRow(lamp) is { } lit && HasShared(lit.SceneId, lit.ObjectId, "m_Intensity", "3.25") &&
+                    Array.Exists(lit.ComponentEdits, edit => edit.type.StartsWith("UnityEngine.Light,") && Array.Exists(edit.values, value => value.path == "m_CullingMask")), "the Server to confirm the Light");
                 // Without a selection, as a script or an Editor tool does.
                 Selection.activeObject = null;
                 Edit(door.GetComponent<MeshRenderer>(), "m_SortingOrder", property => property.intValue = 12);
@@ -85,12 +91,20 @@ namespace EunSung.TeamForge.Tests
 
                 // The connection goes and comes back: what was changed meanwhile
                 // follows, and what a teammate changed is not undone by it.
+                // Also for one that nobody looked at before.
+                var fence = GameObject.Find("Fence").GetComponent<TeamForgeComponentEditProbe>();
+                var (fenceScene, fenceId) = (SharedRow(fence.gameObject).SceneId, SharedRow(fence.gameObject).ObjectId);
+                var onTheFence = TeammateEdit(fence.gameObject, fence, "title", TeamForgeComponentEdits.Text, "while away");
                 yield return live.Leave();
                 Edit(probe, "precise", property => property.doubleValue = 0.25);
+                Edit(fence, "speed", property => property.floatValue = 2.5f);
                 live.SendAsTeammate(whileAway);
+                live.SendAsTeammate(onTheFence);
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 yield return live.Connect("ci-inspector-a");
                 yield return Until(() => probe.large == 42UL && HasShared(sceneId, lampId, "precise", "0.25"), "both changes after the reconnect");
+                yield return Until(() => fence.title == "while away" && HasShared(fenceScene, fenceId, "speed", "2.5"), "both changes to the Fence");
+                Assert.That(HasShared(fenceScene, fenceId, "title", "while away") && fence.speed == 2.5f, Is.True);
 
                 yield return live.LeaveAndReopen();
                 lamp = GameObject.Find("Lamp");
@@ -101,7 +115,7 @@ namespace EunSung.TeamForge.Tests
 
                 yield return live.Connect("ci-inspector-b");
                 yield return Until(() => probe.speed == 7.5f && probe.target == door && probe.title == "during Play Mode" &&
-                    Mathf.Approximately(lamp.GetComponent<Light>().intensity, 3.25f) &&
+                    Mathf.Approximately(lamp.GetComponent<Light>().intensity, 3.25f) && lamp.GetComponent<Light>().cullingMask == 5 &&
                     door.GetComponent<MeshRenderer>().sortingOrder == 12, "the shared values to arrive");
             }
         }
@@ -122,9 +136,8 @@ namespace EunSung.TeamForge.Tests
                 var crateRow = SharedRow(crate);
                 Undo.AddComponent<TeamForgeComponentEditProbe>(crate).title = "added";
                 yield return Until(() => HasShared(crateRow.SceneId, crateRow.ObjectId, "title", "added"), "the added Component");
-                Assert.That(SharedRow(crate).Light, Is.Not.Null);
                 Undo.DestroyObjectImmediate(crate.GetComponent<Light>());
-                yield return Until(() => SharedRow(crate).Light == null, "the removed Light");
+                yield return Until(() => Array.Exists(SharedRow(crate).ComponentEdits, TeamForgeComponentEdits.IsRemoval), "the removed Light");
                 Undo.DestroyObjectImmediate(crate.GetComponent<TeamForgeComponentEditOther>());
                 yield return Until(() => Array.FindAll(SharedRow(crate).ComponentEdits, TeamForgeComponentEdits.IsRemoval).Length == 2, "the removed Component");
 
@@ -144,6 +157,14 @@ namespace EunSung.TeamForge.Tests
                 Undo.RegisterCreatedObjectUndo(enemy, "Create Enemy");
                 Selection.activeGameObject = enemy;
                 yield return Until(() => SharedRow(enemy)?.ComponentEdits != null && SharedRow(eye)?.ComponentEdits != null, "the new objects");
+                // One with a lot of values.
+                var path = new Vector3[800];
+                for (var index = 0; index < path.Length; index++) path[index] = new Vector3(index, 0.5f, -index);
+                var road = new GameObject("Road", typeof(LineRenderer));
+                road.GetComponent<LineRenderer>().positionCount = path.Length;
+                road.GetComponent<LineRenderer>().SetPositions(path);
+                Undo.RegisterCreatedObjectUndo(road, "Create Road");
+                yield return Until(() => SharedRow(road)?.ComponentEdits != null, "the long path");
 
                 yield return live.LeaveAndReopen();
                 Assert.That(GameObject.Find("Enemy"), Is.Null);
@@ -152,7 +173,9 @@ namespace EunSung.TeamForge.Tests
                     built.speed == 12f && built.target != null && GameObject.Find("Crate").GetComponents<MonoBehaviour>().Length == 2 &&
                     built.target.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh == mesh &&
                     built.target.TryGetComponent<MeshCollider>(out var collider) && collider.sharedMesh == mesh &&
-                    built.target.TryGetComponent<MeshRenderer>(out var renderer) && renderer.sharedMaterial == material, "everything to be built");
+                    built.target.TryGetComponent<MeshRenderer>(out var renderer) && renderer.sharedMaterial == material &&
+                    GameObject.Find("Road") is { } line && line.TryGetComponent<LineRenderer>(out var points) && points.positionCount == path.Length &&
+                    points.GetPosition(path.Length - 1) == path[path.Length - 1], "everything to be built");
                 enemy = GameObject.Find("Enemy");
                 eye = enemy.transform.GetChild(0).gameObject;
                 Assert.That(enemy.GetComponent<TeamForgeComponentEditProbe>().target, Is.EqualTo(eye));
@@ -187,6 +210,48 @@ namespace EunSung.TeamForge.Tests
         }
 
         // As a duplicate of an adjusted instance is.
+        // A tool makes it, and it is in no file but the Scene. Teammates cannot have it.
+        [UnityTest]
+        public IEnumerator RealServer_AMeshThatIsOnlyInTheSceneStaysThere()
+        {
+            Mesh made = null;
+            using (var live = new SavedSceneSession(() => GameObject.CreatePrimitive(PrimitiveType.Cube).name = "Box", delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-made-mesh");
+                var box = GameObject.Find("Box");
+                yield return Until(() => SharedRow(box) != null, "the Session");
+                teammate.SceneId = SharedRow(box).SceneId;
+                made = new Mesh { name = "Made", vertices = new[] { Vector3.zero, Vector3.right, Vector3.up }, triangles = new[] { 0, 1, 2 } };
+
+                var rock = new GameObject("Rock", typeof(MeshFilter), typeof(MeshRenderer), typeof(MeshCollider));
+                rock.GetComponent<MeshFilter>().sharedMesh = rock.GetComponent<MeshCollider>().sharedMesh = made;
+                Undo.RegisterCreatedObjectUndo(rock, "Create Rock");
+                string Shared(GameObject of, string path) => SharedRow(of) is { } row && teammate.Rows.TryGetValue(row.ObjectId, out var there)
+                    ? there.componentEdits?.SelectMany(edit => edit.values).FirstOrDefault(value => value.path == path)?.value : null;
+                Edit(rock.GetComponent<MeshRenderer>(), "m_SortingOrder", property => property.intValue = 3);
+                Edit(rock.GetComponent<MeshCollider>(), "m_CookingOptions", property => property.intValue = 2);
+                yield return Until(() => Shared(rock, "m_SortingOrder") == "3" && Shared(rock, "m_CookingOptions") == "2", "the new object");
+                teammate.SetText(SharedRow(rock).ObjectId, typeof(MeshCollider), "m_CookingOptions", "6", Integer);
+                yield return Until(() => (int)rock.GetComponent<MeshCollider>().cookingOptions == 6, "a teammate's value");
+                Assert.That(rock.GetComponent<MeshFilter>().sharedMesh == made && rock.GetComponent<MeshCollider>().sharedMesh == made, Is.True);
+
+                // In place of one that everyone has. Unity gives a new one the Mesh of the object.
+                var collider = Undo.AddComponent<MeshCollider>(box);
+                yield return Until(() => Shared(box, "m_Mesh")?.StartsWith("asset:") == true, "the Mesh everyone has");
+                Undo.IncrementCurrentGroup();
+                Edit(collider, "m_Mesh", property => property.objectReferenceValue = made);
+                Edit(collider, "m_Convex", property => property.boolValue = true);
+                yield return Until(() => Shared(box, "m_Convex") == "1", "the value beside it");
+                teammate.SetText(SharedRow(box).ObjectId, typeof(MeshCollider), "m_CookingOptions", "6", Integer);
+                yield return Until(() => (int)collider.cookingOptions == 6, "a teammate's next value");
+                Assert.That(collider.sharedMesh == made, Is.True);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+            UnityEngine.Object.DestroyImmediate(made);
+        }
+
         [UnityTest]
         public IEnumerator RealServer_AnAdjustedPrefabInstanceReachesAnEditorThatJoinsLater()
         {
@@ -206,7 +271,7 @@ namespace EunSung.TeamForge.Tests
                 crate.AddComponent<TeamForgeComponentEditOther>();
                 Undo.RegisterCreatedObjectUndo(crate, "Duplicate");
                 // What was added goes first, and values that changed after it.
-                yield return Until(() => SharedRow(crate) is { Rigidbody: { }, ComponentEdits: { Length: 2 } }, "the instance and its changes");
+                yield return Until(() => SharedRow(crate) is { Rigidbody: null, ComponentEdits: { Length: 3 } }, "the instance and its changes");
                 Assert.That(Array.Find(SharedRow(crate).ComponentEdits, edit => !edit.whole).values.Length, Is.EqualTo(1), "only the override");
 
                 yield return live.LeaveAndReopen();
@@ -225,7 +290,7 @@ namespace EunSung.TeamForge.Tests
         [UnityTest]
         public IEnumerator RealServer_NewUiObjectsReachAnEditorThatJoinsLater()
         {
-            using (var live = new SavedSceneSession(() => new GameObject("World")))
+            using (var live = new SavedSceneSession(() => new GameObject("World"), delayMilliseconds: 60))
             {
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-ui-a");
@@ -267,6 +332,31 @@ namespace EunSung.TeamForge.Tests
                 var before = TeamForgeTransformSyncService.CurrentRevision;
                 ((RectTransform)button.transform).sizeDelta = new Vector2(200f, 50f);
                 yield return Until(() => TeamForgeTransformSyncService.CurrentRevision > before, "the new size");
+                // Also of an object that was no UI before, and is not selected.
+                var world = GameObject.Find("World");
+                Undo.AddComponent(world, Ui("Image"));
+                yield return Until(() => SharedRow(world)?.ComponentEdits != null, "the Image");
+                Edit(world.transform, "m_SizeDelta", property => property.vector2Value = new Vector2(30f, 60f));
+                yield return Until(() => SharedRow(world).Transform is { HasRectLayout: true } place && place.SizeDelta == new Vector2(30f, 60f), "the size of the Image");
+                // Unity gives one with a Sprite Renderer another size than other objects.
+                var sign = new GameObject("Sign", typeof(SpriteRenderer));
+                Undo.RegisterCreatedObjectUndo(sign, "Create");
+                yield return Until(() => SharedRow(sign)?.ComponentEdits != null, "the Sprite Renderer");
+                Undo.AddComponent(sign, Ui("Text"));
+                var signSize = ((RectTransform)sign.transform).sizeDelta;
+                yield return Until(() => signSize == new Vector2(100f, 100f) ||
+                    (SharedRow(sign).Transform is { HasRectLayout: true } place && place.SizeDelta == signSize), "the size Unity gave it");
+                // And one that was resized before anyone could be told.
+                var board = new GameObject("Board");
+                Undo.RegisterCreatedObjectUndo(board, "Create");
+                yield return Until(() => SharedRow(board) != null, "the new object");
+                Undo.AddComponent(board, Ui("Image"));
+                yield return Until(() => SharedRow(board)?.ComponentEdits != null, "its Image");
+                Assert.That(SharedRow(board).Transform.HasRectLayout, Is.False, "nobody changed its layout yet");
+                yield return live.Drop();
+                Edit(board.transform, "m_SizeDelta", property => property.vector2Value = new Vector2(40f, 20f));
+                yield return live.Connect("ci-ui-a");
+                yield return Until(() => SharedRow(board)?.Transform is { HasRectLayout: true } place && place.SizeDelta == new Vector2(40f, 20f), "the size set without a connection");
 
                 yield return live.LeaveAndReopen();
                 yield return live.Connect("ci-ui-b");
@@ -279,6 +369,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(canvas.layer, Is.EqualTo(LayerMask.NameToLayer("UI")));
                 Assert.That(((RectTransform)button.transform).sizeDelta, Is.EqualTo(new Vector2(200f, 50f)));
                 Assert.That(((RectTransform)button.transform).anchoredPosition, Is.EqualTo(new Vector2(30f, -40f)));
+                Assert.That((GameObject.Find("World").transform as RectTransform)?.sizeDelta, Is.EqualTo(new Vector2(30f, 60f)));
                 using (var image = new SerializedObject(button.GetComponent(Ui("Image"))))
                 {
                     Assert.That(image.FindProperty("m_Color").colorValue, Is.EqualTo(Color.red));
@@ -308,6 +399,8 @@ namespace EunSung.TeamForge.Tests
             private readonly EnterPlayModeOptions _playOptions = EditorSettings.enterPlayModeOptions;
             private readonly SlowLink _link;
             internal bool Paused { set => _link.Paused = value; }
+            internal bool LosesAnswers { set => _link.LosesAnswers = value; }
+            internal string BreaksBefore { set => _link.BreaksBefore = value; }
             private readonly PackagedProject _packaged;
             // One left by a test that failed while it waited.
             internal static SavedSceneSession Open { get; private set; }
@@ -326,6 +419,8 @@ namespace EunSung.TeamForge.Tests
                 EnsureTemporaryFolder();
                 _path = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                // A test that failed can have left some, and one saved in the place of such a Scene is not a new one.
+                foreach (var left in AssetDatabase.FindAssets("t:Scene", new[] { TemporaryFolder })) AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(left));
                 build();
                 Assert.That(EditorSceneManager.SaveScene(scene, _path), Is.True);
                 if (IsPackagedHost) _packaged = new PackagedProject(_path, _sessionId);
@@ -334,7 +429,8 @@ namespace EunSung.TeamForge.Tests
                 Open = this;
             }
 
-            private string ProjectId => _packaged?.Id ?? "ci-e2e-project";
+            internal string ProjectId => _packaged?.Id ?? "ci-e2e-project";
+            internal string SessionId => _sessionId;
 
             internal IEnumerator JoinTeammate() => Join(Teammate);
 
@@ -342,22 +438,25 @@ namespace EunSung.TeamForge.Tests
 
             internal void SendAsTeammate(HierarchyOperationMessage message) => Teammate.Send(message);
 
-            internal IEnumerator Connect(string userId)
+            internal IEnumerator Connect(string userId, string serverAddress = null) => ConnectTo(serverAddress ?? _link?.Address ?? "http://127.0.0.1:" + EditorPort, ProjectId, _sessionId, userId);
+
+            internal static IEnumerator ConnectTo(string address, string projectId, string sessionId, string userId)
             {
-                _settings.ServerAddress = _link?.Address ?? "http://127.0.0.1:" + EditorPort;
-                _settings.RealtimePath = "ws";
-                _settings.UserName = userId;
-                _settings.UserId = userId;
-                _settings.ProjectId = ProjectId;
-                _settings.SessionId = _sessionId;
-                _settings.AuthenticationToken = string.Empty;
-                _settings.ConnectionTimeoutSeconds = 10;
-                _settings.AutoReconnect = false;
-                _settings.ResumeAfterAssemblyReload = false;
-                _settings.SaveSettings();
+                var settings = TeamForgeConnectionService.Settings;
+                settings.ServerAddress = address;
+                settings.RealtimePath = "ws";
+                settings.UserName = userId;
+                settings.UserId = userId;
+                settings.ProjectId = projectId;
+                settings.SessionId = sessionId;
+                settings.AuthenticationToken = string.Empty;
+                settings.ConnectionTimeoutSeconds = 10;
+                settings.AutoReconnect = false;
+                settings.ResumeAfterAssemblyReload = false;
+                settings.SaveSettings();
                 TeamForgeConnectionService.Connect();
                 yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Connected, userId + " to connect");
-                if (_packaged != null) PackagedProject.Confirm();
+                if (IsPackagedHost) PackagedProject.Confirm();
             }
 
             // As a Wi-Fi that drops.
@@ -382,6 +481,12 @@ namespace EunSung.TeamForge.Tests
 
             // Nothing is on its way any more, and this Scene, the teammate and
             // someone who joins now all have the same Hierarchy.
+            private static Dictionary<string, TeamForgeHierarchyObjectRecord> RowsOf(ProtocolTeammate teammate, UnityEngine.SceneManagement.Scene scene)
+            {
+                var sceneId = AssetDatabase.AssetPathToGUID(scene.path);
+                return teammate.Rows.Where(pair => pair.Value.sceneId == sceneId).ToDictionary(pair => pair.Key, pair => pair.Value);
+            }
+
             internal IEnumerator UntilSameAsServer(UnityEngine.SceneManagement.Scene scene)
             {
                 var deadline = EditorApplication.timeSinceStartup + 40.0;
@@ -391,7 +496,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     yield return null;
                     difference = !Teammate.IsAnswered ? "the teammate waits for an answer"
-                        : TeamForgeHierarchySyncService.HasPendingOperation ? "this Editor waits for an answer" : DifferenceFrom(Teammate.Rows, scene);
+                        : TeamForgeHierarchySyncService.HasPendingOperation || TeamForgeHierarchySyncService.HasUnsentComponents ? "this Editor has more to send" : DifferenceFrom(RowsOf(Teammate, scene), scene);
                     if (difference != null) since = EditorApplication.timeSinceStartup;
                 }
                 Assert.That(difference, Is.Null, $"{TeamForgeConnectionService.State} {TeamForgeHierarchySyncService.Status}");
@@ -400,13 +505,14 @@ namespace EunSung.TeamForge.Tests
                     yield return late.Join(ProjectId, _sessionId);
                     Assert.That(late.Rows.Count, Is.EqualTo(Teammate.Rows.Count));
                     foreach (var row in late.Rows.Values)
-                        Assert.That(JsonUtility.ToJson(Teammate.Rows[row.objectId]), Is.EqualTo(JsonUtility.ToJson(row)));
+                        Assert.That(JsonUtility.ToJson(Teammate.Rows[row.objectId]), Is.EqualTo(JsonUtility.ToJson(row)), row.name);
                 }
             }
 
             public void Dispose()
             {
                 Open = null;
+                TeamForgeHierarchySyncService.LargeSceneObjects = 500;
                 Teammate.Dispose();
                 EditorSettings.enterPlayModeOptionsEnabled = _playOptionsEnabled;
                 EditorSettings.enterPlayModeOptions = _playOptions;
@@ -446,6 +552,138 @@ namespace EunSung.TeamForge.Tests
         private static bool IsLocked(GameObject target) => SharedRow(target) is { } row &&
             TeamForgeAuthorityView.Current.Locks.TryGet(row.SceneId, row.ObjectId, out _);
 
+        // Adding one says anew what all of its type have, also what a teammate changed in the first a moment before.
+        [UnityTest]
+        public IEnumerator RealServer_ASecondComponentLeavesWhatATeammateChangedInTheFirst()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Crate", typeof(TeamForgeComponentEditProbe)), 20))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-second-a");
+                var crate = GameObject.Find("Crate");
+                var first = crate.GetComponent<TeamForgeComponentEditProbe>();
+                yield return Until(() => SharedRow(crate) != null, "the saved Scene to be shared");
+                Selection.activeGameObject = crate;
+                // It comes a while after that, and a teammate's edit is refused until it ends.
+                yield return Until(() => IsLocked(crate), "the lock on the Crate");
+                Selection.activeObject = null;
+                yield return Until(() => !IsLocked(crate), "the lock on the Crate to end");
+
+                live.Paused = true;
+                live.SendAsTeammate(TeammateEdit(crate, first, "speed", TeamForgeComponentEdits.Number, "9"));
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Edit(first, "title", property => property.stringValue = "mine");
+                Undo.AddComponent<TeamForgeComponentEditProbe>(crate).title = "second";
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                live.Paused = false;
+
+                bool Has(int index, string path, string value) => SharedRow(crate)?.ComponentEdits is { } edits &&
+                    Array.Exists(edits, edit => edit.index == index && edit.count == 2 && Array.Exists(edit.values, item => item.path == path && item.value == value));
+                yield return Until(() => Has(0, "speed", "9") && Has(0, "title", "mine") && Has(1, "title", "second"), "both Components with everyone's values");
+                Assert.That(first.speed, Is.EqualTo(9f));
+                Assert.That(first.title, Is.EqualTo("mine"));
+                Assert.That(crate.GetComponents<TeamForgeComponentEditProbe>().Select(probe => probe.title), Is.EqualTo(new[] { "mine", "second" }));
+                Assert.That(live.Teammate.Refusals, Is.Empty);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Mine", "Theirs" })
+                {
+                    var pair = new GameObject(name);
+                    foreach (var title in new[] { "first", "second" }) pair.AddComponent<TeamForgeComponentEditProbe>().title = title;
+                    new GameObject(name + " gate").AddComponent<TeamForgeComponentEditOther>().friend = pair.GetComponents<TeamForgeComponentEditProbe>()[1];
+                }
+                new GameObject("Old gate").AddComponent<TeamForgeComponentEditOther>().friend = GameObject.Find("Mine").GetComponents<TeamForgeComponentEditProbe>()[0];
+                new GameObject("Later");
+                new GameObject("Later gate", typeof(TeamForgeComponentEditOther));
+            }))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-refers-a");
+                yield return Until(() => SharedRow(GameObject.Find("Later gate")) != null, "the saved Scene to be shared");
+                TeamForgeComponentEditOther Gate(string name) => GameObject.Find(name + " gate").GetComponent<TeamForgeComponentEditOther>();
+                var type = TeamForgeComponentProperties.TypeNameOf(typeof(TeamForgeComponentEditProbe));
+                string First(string name) => "component:" + SharedRow(GameObject.Find(name)).ObjectId + "|0|" + type;
+                HierarchyOperationMessage Only(string name, string title)
+                {
+                    var target = GameObject.Find(name);
+                    var message = TeammateEdit(target, Gate("Later"), "title", TeamForgeComponentEdits.Text, title);
+                    message.componentEdits[0].type = type;
+                    message.componentEdits[0].whole = true;
+                    return message;
+                }
+                HierarchyOperationMessage Removal(string name)
+                {
+                    var message = Only(name, string.Empty);
+                    message.componentEdits[0] = TeamForgeComponentEdits.RemovalOf(type);
+                    return message;
+                }
+
+                bool Says(string name, string reference) => SharedRow(Gate(name).gameObject) is { } gate && HasShared(gate.SceneId, gate.ObjectId, "friend", reference);
+
+                // Removed here: the one that stays is the first of its type now, and what referred to
+                // the other must not come to refer to this one for teammates. Also when it is undone.
+                Undo.IncrementCurrentGroup();
+                Undo.DestroyObjectImmediate(GameObject.Find("Mine").GetComponents<TeamForgeComponentEditProbe>()[0]);
+                yield return Until(() => Says("Mine", First("Mine")) && Says("Old", string.Empty), "what the gates refer to now");
+                Assert.That(Gate("Mine").friend.title, Is.EqualTo("second"));
+                Undo.PerformUndo();
+                yield return Until(() => Says("Mine", First("Mine").Replace("|0|", "|1|")) && Says("Old", First("Mine")), "the gates to refer to both again");
+                Assert.That(Gate("Old").friend.title, Is.EqualTo("first"));
+                Undo.PerformRedo();
+                yield return Until(() => Says("Mine", First("Mine")) && Says("Old", string.Empty), "the gates after it was removed again");
+
+                // Removed by a teammate. This Editor knew what its gate referred to.
+                Selection.activeGameObject = Gate("Theirs").gameObject;
+                yield return Until(() => IsLocked(Gate("Theirs").gameObject), "the lock on the gate");
+                Selection.activeObject = null;
+                yield return Until(() => !IsLocked(Gate("Theirs").gameObject), "the lock on the gate to end");
+                live.SendAsTeammate(Only("Theirs", "second"));
+                yield return Until(() => GameObject.Find("Theirs").GetComponents<TeamForgeComponentEditProbe>().Length == 1, "the teammate's removal");
+                live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, First("Theirs")));
+                yield return Until(() => Gate("Theirs").friend != null, "the gate to refer to the one that stayed");
+                Assert.That(Gate("Theirs").friend.title, Is.EqualTo("second"));
+                // What it was before is not this Editor's change, so the next choice is theirs as well.
+                foreach (var next in new[] { "Mine", "Theirs" })
+                {
+                    live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, First(next)));
+                    yield return Until(() => Gate("Theirs").friend != null && Gate("Theirs").friend.gameObject.name == next, "the teammate's next choice, " + next);
+                }
+
+                // The teammate removes it, clears the field, and drags the new one in.
+                live.SendAsTeammate(Removal("Theirs"));
+                yield return Until(() => GameObject.Find("Theirs").GetComponent<TeamForgeComponentEditProbe>() == null, "the second removal");
+                live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, string.Empty));
+                yield return Until(() => Says("Theirs", string.Empty), "the cleared field");
+                live.SendAsTeammate(Only("Theirs", "again"));
+                yield return Until(() => GameObject.Find("Theirs").GetComponent<TeamForgeComponentEditProbe>() != null, "the new one");
+                live.SendAsTeammate(TeammateEdit(Gate("Theirs").gameObject, Gate("Theirs"), "friend", TeamForgeComponentEdits.Reference, First("Theirs")));
+                yield return Until(() => Gate("Theirs").friend != null && Gate("Theirs").friend.title == "again", "the gate to refer to the new one");
+
+                // As a Toggle and its Checkmark: what refers to it comes first.
+                live.SendAsTeammate(TeammateEdit(Gate("Later").gameObject, Gate("Later"), "friend", TeamForgeComponentEdits.Reference, First("Later")));
+                yield return Until(() => SharedRow(Gate("Later").gameObject)?.ComponentEdits != null, "the reference");
+                for (var end = EditorApplication.timeSinceStartup + 0.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(Gate("Later").friend, Is.Null);
+                live.SendAsTeammate(Only("Later", "late"));
+                yield return Until(() => Gate("Later").friend != null, "the gate to refer to what came later");
+                Assert.That(Gate("Later").friend.title, Is.EqualTo("late"));
+
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                foreach (var name in new[] { "Mine", "Theirs", "Later" })
+                {
+                    Assert.That(Gate(name).friend, Is.EqualTo(GameObject.Find(name).GetComponent<TeamForgeComponentEditProbe>()), name);
+                    Assert.That(Says(name, First(name)), Is.True, name);
+                }
+                Assert.That(live.Teammate.Refusals, Is.Empty);
+            }
+        }
+
         // The next test connects at once.
         [UnityTearDown]
         public IEnumerator WaitUntilDisconnected()
@@ -456,13 +694,15 @@ namespace EunSung.TeamForge.Tests
                    EditorApplication.timeSinceStartup < deadline) yield return null;
         }
 
-        private static IEnumerator Until(Func<bool> condition, string what)
+        private static IEnumerator Until(Func<bool> condition, string what, double seconds = 20.0)
         {
-            var deadline = EditorApplication.timeSinceStartup + 20.0;
+            var deadline = EditorApplication.timeSinceStartup + seconds;
             while (!condition() && EditorApplication.timeSinceStartup < deadline) yield return null;
-            Assert.That(condition(), Is.True, $"Waited 20 seconds for {what}. " +
+            Assert.That(condition(), Is.True, $"Waited {seconds} seconds for {what}. " +
                 $"{TeamForgeConnectionService.State} {TeamForgeConnectionService.LastError} {TeamForgeHierarchySyncService.Status} {TeamForgeTransformSyncService.SelectedLockStatus} " +
-                (SavedSceneSession.Open is { } open ? "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) : string.Empty));
+                $"Waiting: {TeamForgeHierarchySyncService.Waiting}. Assets: {TeamForgeAssetEditService.Pending}. " +
+                (SavedSceneSession.Open is { } open ? $"The teammate has {string.Join(", ", open.Teammate.Rows.Values.Take(20).Select(row => $"{row.name} {row.objectId.Split('-').Last()} in {row.sceneId.Substring(0, 4)}"))}. " +
+                    "Refused to the teammate: " + string.Join("; ", open.Teammate.Refusals) + " Given up by the teammate: " + string.Join("; ", open.Teammate.GivenUp) : string.Empty));
         }
 
         private static HierarchyOperationMessage TeammateEdit(GameObject target, Component component, string path, string kind, string value)

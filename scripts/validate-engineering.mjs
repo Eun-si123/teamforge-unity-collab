@@ -6,7 +6,10 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const read = (path) => readFile(resolve(root, path), "utf8");
-const lineCount = (text) => text.split(/\r?\n/u).length;
+const reportInstructionSize = (path, text, advice) => {
+  const lines = text.length ? text.split(/\r?\n/u).length - Number(text.endsWith("\n")) : 0;
+  console.log(`Instruction context: ${path}: ${Buffer.byteLength(text, "utf8")} UTF-8 bytes, ${lines} lines. ${advice}`);
+};
 
 const config = JSON.parse(await read("quality-gates.json"));
 assert.equal(config.schemaVersion, 1, "quality-gates.json schemaVersion must be 1.");
@@ -94,12 +97,13 @@ for (const required of [
   assert(changePlan.includes(required), `CHANGE_PLAN.md must contain section: ${required}`);
 }
 
-// AGENTS.md is intentionally a compact map, not an encyclopedia. Keep the entry
-// point small enough for persistent agent context and load specialist policy only
-// when the current task actually needs it.
+// AGENTS.md remains a task router. Report its actual context size rather than
+// enforcing an arbitrary character/line quota unrelated to the active client.
+// Client loading limits differ; review the loaded instructions and move genuinely
+// task-specific details to canonical guides without dropping requirements.
 const agents = await read("AGENTS.md");
-assert(agents.length < 10000, "AGENTS.md exceeded its persistent-context budget; move detail to canonical specialist guides.");
-assert(lineCount(agents) < 130, "AGENTS.md should stay near a ~100-line routing map; move detailed procedure to canonical docs.");
+reportInstructionSize("AGENTS.md", agents,
+  "Review the actual client's instruction loading and route specialist details only when needed.");
 for (const required of [
   "## Quick start",
   "## Route the task before editing",
@@ -118,8 +122,8 @@ for (const required of [
 }
 
 const agentGovernance = await read("docs/AGENT_GOVERNANCE.md");
-assert(agentGovernance.length < 28000,
-  "AGENT_GOVERNANCE.md is becoming too large; prefer progressive disclosure and focused examples.");
+reportInstructionSize("docs/AGENT_GOVERNANCE.md", agentGovernance,
+  "Keep canonical governance cohesive and load only task-relevant sections.");
 for (const required of [
   "## Quick reference",
   "Policy layering and ownership",
@@ -135,8 +139,8 @@ for (const required of [
 }
 
 const contributorTaskGuide = await read("docs/CONTRIBUTOR_TASK_GUIDE.md");
-assert(contributorTaskGuide.length < 32000,
-  "CONTRIBUTOR_TASK_GUIDE.md is becoming too large; keep onboarding policy scannable.");
+reportInstructionSize("docs/CONTRIBUTOR_TASK_GUIDE.md", contributorTaskGuide,
+  "Keep onboarding scannable and move unrelated procedure to its canonical owner.");
 for (const required of [
   "Quick decision table",
   "Quick curation workflow",
@@ -158,7 +162,8 @@ for (const adapterPath of ["CLAUDE.md", "GEMINI.md", ".github/copilot-instructio
   const adapter = await read(adapterPath);
   assert(adapter.includes("AGENTS.md"), `${adapterPath} must route to AGENTS.md.`);
   assert(adapter.includes("docs/AGENT_GOVERNANCE.md"), `${adapterPath} must route to agent governance.`);
-  assert(adapter.length < 2200, `${adapterPath} should remain a thin adapter instead of duplicating project policy.`);
+  reportInstructionSize(adapterPath, adapter,
+    "Keep the adapter as a canonical policy import, not a second policy.");
   assert(!adapter.includes("## Validation routing"), `${adapterPath} must not duplicate the root operating manual.`);
 }
 

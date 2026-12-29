@@ -13,9 +13,9 @@ namespace EunSung.TeamForge
     {
         private static class Generated
         {
-            // Those with one among their children, or among their root objects.
-            private static readonly HashSet<Transform> Parents = new HashSet<Transform>();
-            private static readonly HashSet<Scene> Scenes = new HashSet<Scene>();
+            // By what they are in, for those with one among their children or root objects.
+            private static readonly Dictionary<Transform, List<Transform>> Parents = new Dictionary<Transform, List<Transform>>();
+            private static readonly Dictionary<Scene, List<Transform>> Scenes = new Dictionary<Scene, List<Transform>>();
             private static readonly List<Transform> Buffer = new List<Transform>();
             private static bool _isCurrent;
 
@@ -34,7 +34,17 @@ namespace EunSung.TeamForge
 
             internal static bool Is(Transform target) => (target.gameObject.hideFlags & HideFlags.DontSaveInEditor) != 0;
 
-            internal static bool IsAmongChildrenOf(Transform parent, Scene scene) => IsAny && (parent != null ? Parents.Contains(parent) : Scenes.Contains(scene));
+            internal static bool IsAmongChildrenOf(Transform parent, Scene scene) => IsAny && (parent != null ? Parents.ContainsKey(parent) : Scenes.ContainsKey(scene));
+
+            // How many siblings of this one nobody counts.
+            internal static int CountBefore(Transform target)
+            {
+                var (parent, scene, at, count) = (target.parent, target.gameObject.scene, target.GetSiblingIndex(), 0);
+                if (!IsAny || !(parent != null ? Parents.TryGetValue(parent, out var made) : Scenes.TryGetValue(scene, out made))) return 0;
+                foreach (var one in made)
+                    if (one != null && Is(one) && one.parent == parent && one.gameObject.scene == scene && one.GetSiblingIndex() < at) count++;
+                return count;
+            }
 
             internal static bool Includes(Transform target)
             {
@@ -59,8 +69,13 @@ namespace EunSung.TeamForge
                         foreach (var target in Buffer)
                         {
                             if (!Is(target)) continue;
-                            if (target.parent == null) Scenes.Add(scene);
-                            else Parents.Add(target.parent);
+                            List<Transform> made;
+                            if (target.parent == null)
+                            {
+                                if (!Scenes.TryGetValue(scene, out made)) Scenes.Add(scene, made = new List<Transform>());
+                            }
+                            else if (!Parents.TryGetValue(target.parent, out made)) Parents.Add(target.parent, made = new List<Transform>());
+                            made.Add(target);
                         }
                     }
                 }
@@ -72,9 +87,12 @@ namespace EunSung.TeamForge
         private static List<GameObject> ObjectsIn(Scene scene)
         {
             var objects = new List<GameObject>();
-            foreach (var root in scene.GetRootGameObjects())
+            var roots = scene.GetRootGameObjects();
+            // Prefab Mode has a Scene of its own.
+            if (roots.Length != 0 && PrefabStageUtility.GetPrefabStage(roots[0]) != null) return objects;
+            foreach (var root in roots)
                 foreach (var transform in root.GetComponentsInChildren<Transform>(true))
-                    if (PrefabStageUtility.GetPrefabStage(transform.gameObject) == null && !Generated.Includes(transform)) objects.Add(transform.gameObject);
+                    if (!Generated.Includes(transform)) objects.Add(transform.gameObject);
             return objects;
         }
 
@@ -87,8 +105,7 @@ namespace EunSung.TeamForge
             return children;
         }
 
-        private static int SiblingIndexOf(Transform target) => !Generated.IsAmongChildrenOf(target.parent, target.gameObject.scene) || Generated.Is(target)
-            ? target.GetSiblingIndex() : SharedChildrenOf(target.parent, target.gameObject.scene).IndexOf(target);
+        private static int SiblingIndexOf(Transform target) => target.GetSiblingIndex() - (!Generated.IsAny || Generated.Is(target) ? 0 : Generated.CountBefore(target));
 
         private static int ChildCountOf(Transform parent, Scene scene) => Generated.IsAmongChildrenOf(parent, scene) ? SharedChildrenOf(parent, scene).Count
             : parent != null ? parent.childCount : scene.rootCount;

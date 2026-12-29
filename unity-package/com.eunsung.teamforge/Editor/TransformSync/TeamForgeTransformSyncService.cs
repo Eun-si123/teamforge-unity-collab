@@ -213,6 +213,7 @@ namespace EunSung.TeamForge
                     }
                     Baseline.Upsert(state.SceneId, state.ObjectId, state.ParentObjectId);
                     ObserveRecoveryHierarchy(state);
+                    ObserveMovedConflict(state);
                     HierarchyBlockedKeys.Remove(ObjectKey(state.SceneId, state.ObjectId));
                     var trackedState = TargetFor(state.SceneId, state.ObjectId);
                     if (trackedState != null)
@@ -254,7 +255,6 @@ namespace EunSung.TeamForge
                     RecoveryShared.Remove(ObjectKey(sceneId, objectId));
                 }
             }
-            PersistBaseline();
 
             // A freshly-created object is selected by Unity before its create_object operation
             // is acknowledged. The initial selection callback therefore sees no Transform
@@ -306,6 +306,11 @@ namespace EunSung.TeamForge
                 !Baseline.TryGetCanonicalParentObjectId(sceneId, activeSelection, out var activeParentObjectId) ||
                 !Baseline.MatchesParent(sceneId, objectId, activeParentObjectId))
             {
+                // Back in its shared parent, it can be moved when it is selected next.
+                if (TeamForgeObjectIdentity.TryResolveGameObject(objectId, out var restored) && restored != null &&
+                    Baseline.TryGetCanonicalParentObjectId(sceneId, restored, out var restoredParentObjectId) &&
+                    Baseline.MatchesParent(sceneId, objectId, restoredParentObjectId))
+                    HierarchyBlockedKeys.Remove(ObjectKey(sceneId, objectId));
                 ClearHierarchyRecovery(sceneId, objectId);
                 return;
             }
@@ -1533,7 +1538,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < SceneManager.sceneCount; index += 1)
             {
                 var scene = SceneManager.GetSceneAt(index);
-                if (scene.IsValid() && scene.isLoaded && scene.isDirty)
+                if (scene.IsValid() && scene.isLoaded && TeamForgeSceneEdits.CanBeIn(scene))
                 {
                     dirtyScenes.Add(scene);
                 }
@@ -1559,6 +1564,7 @@ namespace EunSung.TeamForge
             }
 
             var dirtyScenes = new HashSet<Scene>(InitialSnapshotLocalDirtyScenes);
+            dirtyScenes.RemoveWhere(scene => scene.IsValid() && scene.isDirty && !TeamForgeSceneEdits.CanBeIn(scene));
             ResetInitialTransformSnapshotDirtyTracking();
             return dirtyScenes;
         }
@@ -1580,9 +1586,9 @@ namespace EunSung.TeamForge
                         $"Scene '{scene.name}' was not added to the Transform baseline: {error}");
                 }
             }
-            PersistBaseline();
         }
 
+        // Only a reload of the scripts reads it.
         private static void PersistBaseline()
         {
             var snapshot = new BaselineSnapshot
