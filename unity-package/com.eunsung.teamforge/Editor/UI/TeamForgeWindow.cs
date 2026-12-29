@@ -707,7 +707,7 @@ namespace EunSung.TeamForge
             {
                 var information = new FileInfo(path);
                 if (information.Length <= 0 || information.Length > 65536 ||
-                    (information.Attributes & FileAttributes.ReparsePoint) != 0)
+                    TeamForgeLinks.IsLink(information))
                 {
                     EditorUtility.DisplayDialog(
                         "TeamForge Project Invitation",

@@ -383,7 +383,7 @@ namespace EunSung.TeamForge
                     var path = StatePath();
                     if (!SafeDirectories(false)) throw new IOException();
                     if (!File.Exists(path)) return true;
-                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException();
+                    if (TeamForgeLinks.IsLink(path, File.GetAttributes(path))) throw new IOException();
                     using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                     {
                         if (stream.Length < 1 || stream.Length > MaximumBytes) throw new IOException();
@@ -444,7 +444,7 @@ namespace EunSung.TeamForge
                 SessionState.SetString(StateKey + ContextIdentity, json);
                 if (!SafeDirectories(true)) throw new IOException();
                 var path = StatePath();
-                if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException();
+                if (File.Exists(path) && TeamForgeLinks.IsLink(path, File.GetAttributes(path))) throw new IOException();
                 temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) writer.Write(json);
@@ -458,7 +458,7 @@ namespace EunSung.TeamForge
             finally
             {
                 if (temporary != null)
-                    try { if (File.Exists(temporary) && (File.GetAttributes(temporary) & FileAttributes.ReparsePoint) == 0) File.Delete(temporary); }
+                    try { if (File.Exists(temporary) && !TeamForgeLinks.IsLink(temporary, File.GetAttributes(temporary))) File.Delete(temporary); }
                     catch (Exception)
                     { error = "The Collider checkpoint and temporary file cleanup could not complete."; Status = error; }
             }
@@ -486,7 +486,7 @@ namespace EunSung.TeamForge
                 if (File.Exists(root)) return false;
                 if (!Directory.Exists(root))
                 { if (!create) return true; Directory.CreateDirectory(root); }
-                if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return false;
+                if (TeamForgeLinks.IsLink(root, File.GetAttributes(root))) return false;
             }
             return true;
         }

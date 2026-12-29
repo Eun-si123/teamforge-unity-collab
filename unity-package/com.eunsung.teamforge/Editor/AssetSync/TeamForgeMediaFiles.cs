@@ -231,7 +231,7 @@ namespace EunSung.TeamForge
             for (var end = path.IndexOf('/'); ; end = path.IndexOf('/', end + 1))
             {
                 var part = end < 0 ? path : path.Substring(0, end);
-                if ((File.Exists(part) || Directory.Exists(part)) && (File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0) return true;
+                if ((File.Exists(part) || Directory.Exists(part)) && TeamForgeLinks.IsLink(part, File.GetAttributes(part))) return true;
                 if (end < 0) return false;
             }
         }

@@ -247,7 +247,7 @@ namespace EunSung.TeamForge
                 }
 
                 var info = new FileInfo(fullPath);
-                if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                if (!info.Exists || (info.Attributes & FileAttributes.Directory) != 0 || TeamForgeLinks.IsLink(info) ||
                     info.Length <= 0 || info.Length > MaximumHandoffBytes)
                 {
                     error = "Launcher handoff file is missing or unsafe.";
@@ -513,7 +513,7 @@ namespace EunSung.TeamForge
             var current = includeLeaf ? new DirectoryInfo(path) : new FileInfo(path).Directory;
             while (current != null)
             {
-                if (!current.Exists || (current.Attributes & FileAttributes.ReparsePoint) != 0)
+                if (!current.Exists || TeamForgeLinks.IsLink(current))
                 {
                     error = "Launcher handoff path contains a missing or redirected directory.";
                     return false;
