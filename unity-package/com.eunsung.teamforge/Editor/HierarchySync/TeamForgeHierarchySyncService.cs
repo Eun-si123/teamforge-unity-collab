@@ -309,9 +309,10 @@ namespace EunSung.TeamForge
                     case ObjectChangeKind.ChangeRootOrder:
                     case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
                     case ObjectChangeKind.UpdatePrefabInstances:
+                        // Edits can be told of together with these.
                         _scanScheduled = true;
                         LastLook.NextAt = 0.0;
-                        return;
+                        break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         // Someone added or removed a Component.
                         if (!AnyComponentCanBeAdded) break;

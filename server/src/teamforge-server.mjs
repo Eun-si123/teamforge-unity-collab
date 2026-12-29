@@ -74,6 +74,8 @@ const MAX_OUTBOUND_BYTES = Symbol("teamForgeMaxOutboundBytes");
 const MAX_ASSEMBLED_BYTES = Symbol("teamForgeMaxAssembledBytes");
 const CLIENT_STATE = Symbol("teamForgeClientState");
 const GOODBYE_MILLISECONDS = 300;
+// What a slow connection still takes: 50 KB a second.
+const SLOW_CONNECTION_BYTES_PER_MILLISECOND = 50;
 const MAX_STORED_RESULT_BYTES = 4096;
 const DURABLE_REALTIME_WRITES = new Set(["hierarchy_seed", "hierarchy_operation", "transform_update", "asset_edit", "asset_file", "asset_media", "asset_moves", "asset_deletes", "asset_packages"]);
 // Requests that would change shared realtime state, acquire edit authority or
@@ -221,6 +223,9 @@ function safeSend(socket, message, lazyPayload) {
     }
     try {
       for (const part of parts) socket.send(part);
+      // Pongs wait behind it, for as long as a slow connection needs.
+      const state = socket[CLIENT_STATE];
+      state.lastPongAt = Math.max(state.lastPongAt, performance.now() + payloadBytes / SLOW_CONNECTION_BYTES_PER_MILLISECOND);
       return true;
     } catch {
       socket.terminate();
@@ -954,9 +959,6 @@ export function createTeamForgeServer(options = {}) {
         socket.terminate();
         continue;
       }
-      // A pong waits behind a large snapshot. As long as that goes out, someone takes it.
-      if (socket.bufferedAmount < state.bufferedBefore) state.lastPongAt = now;
-      state.bufferedBefore = socket.bufferedAmount;
       if (state.helloAccepted && now - state.lastPongAt >= config.heartbeatTimeoutMilliseconds) {
         socket.terminate();
         continue;
@@ -1906,7 +1908,6 @@ export function createTeamForgeServer(options = {}) {
       helloDeadlineAt: connectedAt + config.helloTimeoutMilliseconds,
       lastPongAt: connectedAt,
       nextHeartbeatAt: connectedAt + config.heartbeatIntervalMilliseconds,
-      bufferedBefore: 0,
     };
 
     socket[MAX_BUFFERED_BYTES] = config.maxBufferedBytes;
@@ -2043,7 +2044,7 @@ export function createTeamForgeServer(options = {}) {
     });
 
     socket.on("pong", () => {
-      state.lastPongAt = performance.now();
+      state.lastPongAt = Math.max(state.lastPongAt, performance.now());
     });
 
     socket.on("close", () => {
