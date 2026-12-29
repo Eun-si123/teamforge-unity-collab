@@ -449,6 +449,14 @@ async function readPackageIdentity(packageRoot, fallbackName, source) {
   };
 }
 
+/**
+ * What an entry of a listing really is. On Windows a listing calls whatever OneDrive (or another
+ * sync app) keeps a link, as it does a real one. Only lstat tells the two apart.
+ */
+export async function listedEntryKind(directory, entry) {
+  return entry.isSymbolicLink() ? lstat(path.join(directory, entry.name)) : entry;
+}
+
 async function embeddedPackageRoots(projectRoot) {
   const packagesRoot = path.join(projectRoot, "Packages");
   const entries = await readdir(packagesRoot, { withFileTypes: true }).catch((error) => {
@@ -462,10 +470,11 @@ async function embeddedPackageRoots(projectRoot) {
       continue;
     }
     const candidate = path.join(packagesRoot, entry.name);
-    if (entry.isSymbolicLink()) {
+    const kind = await listedEntryKind(packagesRoot, entry);
+    if (kind.isSymbolicLink()) {
       fail("symlink_rejected", `Symbolic links and junctions are not transferable: ${candidate}`);
     }
-    if (!entry.isDirectory()) {
+    if (!kind.isDirectory()) {
       continue;
     }
     const packageJson = path.join(candidate, "package.json");

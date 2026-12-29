@@ -15,7 +15,7 @@ import { canonicalJson } from "./canonical-json.mjs";
 import { sha256 } from "./hash.mjs";
 import { ChunkStore } from "./content-store.mjs";
 import {
-  assertProjectContentUnchanged, discoverProjectContent, normalizeRelativePath, sameSourceIdentity,
+  assertProjectContentUnchanged, discoverProjectContent, listedEntryKind, normalizeRelativePath, sameSourceIdentity,
 } from "./path-policy.mjs";
 import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 
@@ -211,7 +211,7 @@ export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles, 
   const paths = new Set(manifestFiles.map((file) => file.path));
   for (const entry of entries) {
     signal?.throwIfAborted();
-    if (!entry.isDirectory() || entry.isSymbolicLink()) {
+    if (!(await listedEntryKind(packagePath, entry)).isDirectory()) {
       continue;
     }
     const packageJson = path.resolve(packagePath, entry.name, "package.json");
