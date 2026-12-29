@@ -136,8 +136,9 @@ namespace EunSung.TeamForge
             if (!Authoritative.TryPeekByKey(key, out var state) || state.ComponentEdits == null) return;
             if (!PrefabLinks.Outgoing.TryGetValue(key, out var target)) TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target);
             if (target == null) return;
-            var failed = BuildSharedComponents(key, state, target, out var unsent);
-            foreach (var shared in state.ComponentEdits)
+            var edits = TeamForgeScriptClasses.NowCalled(state.ComponentEdits);
+            var failed = BuildSharedComponents(key, state, edits, target, out var unsent);
+            foreach (var shared in edits)
             {
                 // This Editor added or removed one meanwhile, which is sent next with the values of all
                 // of its type. What a teammate changed in one that is still here has to be among them.
@@ -190,13 +191,13 @@ namespace EunSung.TeamForge
         // Adds and removes what teammates did. Returns what could not be, by
         // type, and the types of which this Editor has an unsent change itself.
         private static Dictionary<string, string> BuildSharedComponents(
-            string key, TeamForgeHierarchyState state, GameObject target, out HashSet<string> unsent)
+            string key, TeamForgeHierarchyState state, TeamForgeComponentEditDto[] edits, GameObject target, out HashSet<string> unsent)
         {
             var changedHere = ComponentEdits.StructureChanged.Contains(target);
             if (!changedHere && !ComponentEdits.Structure.IsRecorded(key, target)) ComponentEdits.Structure.Record(key, target);
             var pending = unsent = changedHere ? ComponentEdits.Structure.ChangedTypes(key, target) : new HashSet<string>();
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var shared in state.ComponentEdits)
+            foreach (var shared in edits)
                 if (shared.whole && !pending.Contains(shared.type)) counts[shared.type] = shared.count;
             if (counts.Count == 0 || TeamForgeComponentStructure.Matches(target, counts)) return new Dictionary<string, string>();
             var hadLayout = target.transform is RectTransform;

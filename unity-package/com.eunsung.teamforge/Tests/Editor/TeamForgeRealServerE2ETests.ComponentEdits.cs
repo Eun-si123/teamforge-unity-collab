@@ -626,6 +626,20 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(walker.places, Is.EqualTo(new[] { "Mill" }));
                     Assert.That(IsListed(), Is.False);
 
+                    // The class of the script had another name when a teammate changed this.
+                    var type = TeamForgeComponentProperties.TypeNameOf(typeof(TeamForgeRenamedFieldProbe));
+                    var former = type.Replace("Renamed", "Former");
+                    TeamForgeScriptClasses.Note(new Dictionary<string, string> { ["script"] = former }, new Dictionary<string, string> { ["script"] = type });
+                    edit = TeammateEdit(walker.gameObject, walker, "title", TeamForgeComponentEdits.Text, "earlier");
+                    edit.componentEdits[0].type = former;
+                    edit.componentEdits[0].values = edit.componentEdits[0].values.Append(Value("places.Array.data[0]", TeamForgeComponentEdits.Text, "Dam")).ToArray();
+                    live.SendAsTeammate(edit);
+                    yield return Until(() => HasShared(SharedRow(walker.gameObject).SceneId, SharedRow(walker.gameObject).ObjectId, "title", "earlier"), "the values under the earlier name");
+                    for (var frame = 0; frame < 10; frame++) yield return null;
+                    Assert.That(walker.title, Is.EqualTo("theirs"), "What has the new name was said later.");
+                    Assert.That(walker.places, Is.EqualTo(new[] { "Dam" }));
+                    Assert.That(IsListed(), Is.False);
+
                     // With another version of the script than teammates it is news.
                     TeamForgeScriptFields.IsAsForTeammates = _ => false;
                     live.SendAsTeammate(TeammateEdit(walker.gameObject, walker, "mood", TeamForgeComponentEdits.Integer, "3"));
