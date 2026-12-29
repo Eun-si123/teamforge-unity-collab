@@ -26,8 +26,54 @@ namespace EunSung.TeamForge.Tests
             else StringAssert.Contains("explicit approval", text);
         }
 
+        private static void InKorean(Action test)
+        {
+            var language = UnityEditor.EditorPrefs.GetString(TeamForgeEditorLanguage.PreferenceKey, string.Empty);
+            try
+            {
+                UnityEditor.EditorPrefs.SetString(TeamForgeEditorLanguage.PreferenceKey, "Korean");
+                test();
+            }
+            finally
+            {
+                if (language.Length == 0) UnityEditor.EditorPrefs.DeleteKey(TeamForgeEditorLanguage.PreferenceKey);
+                else UnityEditor.EditorPrefs.SetString(TeamForgeEditorLanguage.PreferenceKey, language);
+            }
+        }
+
+        // Each that the English has a text for.
         [Test]
-        public void PublishReviewNamesWhatGuestsDoNotGet()
+        [Category("Trial")] public void WhatToDoAboutAFailureIsThereInKorean([Values("scene_baseline_mismatch", "project_identity_mismatch", "port_conflict", "durable_store_busy", "lifecycle_identity_mismatch",
+            "project_registry_limit", "access_code_incorrect", "invalid_authentication_token", "coordinator_timeout", "durable_session_archive_failed", "case_collision",
+            "teamforge_package_not_transferable", "external_local_package", "non_nfc_path", "non_portable_path", "windows_reserved_path", "invalid_path_control", "symlink_rejected",
+            "metadata_too_large", "teamforge_version_mismatch", "incompatible_project_descriptor", "host_direct_peer_unavailable", "host_runtime_exited", "host_commit_reply_timeout",
+            "host_runtime_protocol_error", "host_stop_unconfirmed", "host_control_unauthorized", "host_control_unavailable", "host_retention_identity_mismatch", "baseline_unavailable",
+            "required_revision_download_failed", "direct_transfer_unavailable")] string code) => InKorean(() =>
+        {
+            var (found, other) = (TeamForgeRecoveryUx.FromStableCode(code), TeamForgeRecoveryUx.FromStableCode("something_else"));
+            Assert.That(found.Code, Is.EqualTo(code));
+            Assert.That(found.Title, Does.Match("[가-힣]").And.Not.EqualTo(other.Title));
+            Assert.That(found.Message, Does.Match("[가-힣]").And.Not.EqualTo(other.Message));
+            Assert.That(other.Message, Does.Contain("진단을 복사"));
+            Assert.That(TeamForgeRecoveryUx.FromStableCode("something_else", true).Message, Does.Contain("그대로 있습니다"));
+        });
+
+        [Test]
+        [Category("Trial")] public void HostReviewsSayTheSameInKorean() => InKorean(() =>
+        {
+            var review = new TeamForgeHostFlow.Review { added = 3, changed = 41, deleted = 5, totalFiles = 900, omitted = 21, omittedPreview = new[] { "Assets/Secrets" }, changedPreview = new[] { "Assets/Tree.mat" } };
+            var text = TeamForgeHostFlow.PublishReviewText(review);
+            foreach (var part in new[] { "추가: 3", "변경: 41", "삭제: 5", "파일: 900", "21개", "Assets/Secrets", "Assets/Tree.mat", "저장하지 않은 작업" }) StringAssert.Contains(part, text);
+            Assert.That(text, Does.Not.Contain("Session").And.Not.Contain("Baseline"));
+            text = TeamForgeHostFlow.ContinueSessionText(review, knowsLastSession: false);
+            foreach (var part in new[] { "41개", "이어서 하기", "새 세션 시작", "비정상으로", "Assets/Secrets" }) StringAssert.Contains(part, text);
+            StringAssert.DoesNotContain("비정상으로", TeamForgeHostFlow.ContinueSessionText(review, knowsLastSession: true));
+            review.reuseExistingBaseline = true;
+            StringAssert.Contains("같습니다", TeamForgeHostFlow.PublishReviewText(review));
+        });
+
+        [Test]
+        [Category("Trial")] public void PublishReviewNamesWhatGuestsDoNotGet()
         {
             var review = new TeamForgeHostFlow.Review { firstPublish = true, omitted = 21, omittedPreview = new[] { "Assets/Secrets" } };
             StringAssert.Contains("Not sent, because of their names (21)", TeamForgeHostFlow.PublishReviewText(review));
@@ -107,7 +153,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("non_nfc_path")]
         [TestCase("windows_reserved_path")]
         [TestCase("symlink_rejected")]
-        public void AProjectThatCannotBeSharedSaysWhatToDo(string code) =>
+        [Category("Trial")] public void AProjectThatCannotBeSharedSaysWhatToDo(string code) =>
             Assert.That(TeamForgeRecoveryUx.FromStableCode(code).Message, Does.Contain("Technical Details names").And.Contain("start again"));
 
         [Test]

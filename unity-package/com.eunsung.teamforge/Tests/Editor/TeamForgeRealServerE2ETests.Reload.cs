@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -18,10 +19,10 @@ namespace EunSung.TeamForge.Tests
         private const string ReloadKey = "TeamForge.Tests.SceneReload.";
 
         [UnityTest]
-        public IEnumerator RealServer_WhatBothDidAroundAScriptReloadIsMerged() => ReloadBesideATeammate(play: false);
+        [Category("Trial")] public IEnumerator RealServer_WhatBothDidAroundAScriptReloadIsMerged() => ReloadBesideATeammate(play: false);
 
         [UnityTest]
-        public IEnumerator RealServer_WhatBothDidAroundPlayModeIsMerged() => ReloadBesideATeammate(play: true);
+        [Category("Trial")] public IEnumerator RealServer_WhatBothDidAroundPlayModeIsMerged() => ReloadBesideATeammate(play: true);
 
         private static IEnumerator ReloadBesideATeammate(bool play)
         {
@@ -190,7 +191,11 @@ namespace EunSung.TeamForge.Tests
             // Unity compiles it and loads everything here again.
             yield return new RecompileScripts(false);
             if (Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp") == null && Kept("cleaned").Length == 0) yield return new WaitForDomainReload();
-            if (Kept("cleaned").Length == 0) yield return UseTakenScript();
+            if (Kept("cleaned").Length == 0 && Kept("renamed").Length == 0) yield return UseTakenScript();
+            // Once more, now with another name for the class and for its field.
+            yield return new RecompileScripts(false);
+            if (Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp") == null && Kept("cleaned").Length == 0) yield return new WaitForDomainReload();
+            if (Kept("cleaned").Length == 0) yield return UseRenamedScript();
             yield return new RecompileScripts(false);
         }
 
@@ -213,6 +218,40 @@ namespace EunSung.TeamForge.Tests
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected) yield return ConnectAsPrepared();
             yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Tall shelf")?.GetComponent(taken) != null, "the script on the teammate's object");
             Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
+            Edit(GameObject.Find("Tall shelf").GetComponent(taken), "height", property => property.intValue = 12);
+            Undo.FlushUndoRecordObjects();
+            yield return Until(() => SharedRow(GameObject.Find("Tall shelf")) is { } shelf && HasShared(shelf.SceneId, shelf.ObjectId, "height", "12"), "the value under its first name");
+
+            // As a code editor does it: the class and its file.
+            var renamed = taken.Name.Replace("Taken", "Named");
+            File.WriteAllText(Kept("script"), $"public sealed class {renamed} : UnityEngine.MonoBehaviour {{ [UnityEngine.Serialization.FormerlySerializedAs(\"height\")] public int tall = 7; }}\n");
+            Assert.That(AssetDatabase.RenameAsset(Kept("script"), renamed), Is.Empty);
+            Keep("script", $"{TemporaryFolder}/{renamed}.cs");
+            Keep("renamed", "yes");
+        }
+
+        private static IEnumerator UseRenamedScript()
+        {
+            var named = Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp");
+            Assert.That(named, Is.Not.Null, "It has its new name here.");
+            TeamForgeConnectionService.Disconnect();
+            yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "the connection to end");
+            // The file of the Scene has none of it, so all that comes back is from the Session, which has it under the first names.
+            EditorSceneManager.OpenScene(Kept("scene"), OpenSceneMode.Single);
+            Assert.That(GameObject.Find("Tall shelf"), Is.Null);
+            yield return ConnectAsPrepared();
+            yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && GameObject.Find("Tall shelf")?.GetComponent(named) != null, "the renamed script on the object");
+            int Tall()
+            {
+                using (var serialized = new SerializedObject(GameObject.Find("Tall shelf").GetComponent(named))) return serialized.FindProperty("tall").intValue;
+            }
+            yield return Until(() => Tall() == 12, "the value in the renamed field");
+            Edit(GameObject.Find("Tall shelf").GetComponent(named), "tall", property => property.intValue = 13);
+            Undo.FlushUndoRecordObjects();
+            yield return Until(() => SharedRow(GameObject.Find("Tall shelf")) is { } shelf && HasShared(shelf.SceneId, shelf.ObjectId, "tall", "13"), "the next value under the new names");
+            Assert.That(Tall(), Is.EqualTo(13));
+            Assert.That(GameObject.Find("Tall shelf").GetComponents(named).Length, Is.EqualTo(1));
+            Assert.That(string.Join("\n", TeamForgeDifferences.Items.Select(item => item.english)), Is.Empty);
             TeamForgeConnectionService.Disconnect();
             yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "the connection to end");
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -271,7 +310,7 @@ namespace EunSung.TeamForge.Tests
             if (File.Exists(Kept("script"))) AssetDatabase.DeleteAsset(Kept("script"));
             RemoveTemporaryFolderIfEmpty();
             SessionState.EraseBool(ReloadKey + "playOptions");
-            foreach (var name in new[] { "settings", "scene", "folder", "earlier", "reloading", "descriptor", "script", "taken", "cleaned" }) SessionState.EraseString(ReloadKey + name);
+            foreach (var name in new[] { "settings", "scene", "folder", "earlier", "reloading", "descriptor", "script", "taken", "renamed", "cleaned" }) SessionState.EraseString(ReloadKey + name);
         }
 
         // Joins, waits until the other one has left, makes its edits one after
@@ -302,7 +341,7 @@ socket.addEventListener('message', ({ data }) => {
     else if (message.type === 'error' || message.type === 'hierarchy_conflict') fail(data);
 });
 setInterval(() => { if (fs.existsSync('stop')) process.exit(0); }, 100);
-setTimeout(() => process.exit(0), 240000);
+setTimeout(() => process.exit(0), 400000);
 ";
     }
 }

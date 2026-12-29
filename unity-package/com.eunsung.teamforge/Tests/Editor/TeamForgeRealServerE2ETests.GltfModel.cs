@@ -13,7 +13,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AGltfModelIsThereWithWhatUsesIt()
+        public IEnumerator RealServer_AGltfModelIsThereWithWhatUsesIt()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {

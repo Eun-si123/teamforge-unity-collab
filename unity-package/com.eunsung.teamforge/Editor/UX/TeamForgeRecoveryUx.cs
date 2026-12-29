@@ -21,7 +21,7 @@ namespace EunSung.TeamForge
         public string PrimaryAction { get; }
     }
 
-    internal static class TeamForgeRecoveryUx
+    internal static partial class TeamForgeRecoveryUx
     {
         private const int MaximumHistory = 32;
         private static readonly Queue<string> History = new Queue<string>();
@@ -29,6 +29,12 @@ namespace EunSung.TeamForge
         public static TeamForgeRecoveryPresentation FromStableCode(
             string code,
             bool previousVerifiedActiveAvailable = false)
+        {
+            var english = InEnglish(code, previousVerifiedActiveAvailable);
+            return TeamForgeEditorLanguage.UseKorean() ? InKorean(english, previousVerifiedActiveAvailable) : english;
+        }
+
+        private static TeamForgeRecoveryPresentation InEnglish(string code, bool previousVerifiedActiveAvailable)
         {
             switch (code ?? string.Empty)
             {

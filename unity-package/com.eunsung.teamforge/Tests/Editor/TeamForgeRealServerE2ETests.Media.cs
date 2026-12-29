@@ -528,7 +528,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void WhatAFileBeginsWithFitsItsName()
+        public void WhatAFileBeginsWithFitsItsName()
         {
             bool Fits(string path, string head) => TeamForgeMediaFiles.IsKind(path, Array.ConvertAll(head.ToCharArray(), letter => (byte)letter));
             foreach (var (path, head) in new[] { ("a.png", "\u0089PNG\r\n\u001a\n"), ("a.png", "\u00ff\u00d8\u00ff"), ("a.tif", "II*\0"), ("a.wav", "RIFF1234WAVE"),

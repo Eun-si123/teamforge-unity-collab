@@ -141,9 +141,9 @@ namespace EunSung.TeamForge
         private const string HostProtocolError = "host_runtime_protocol_error";
         private const string HostStopUnconfirmed = "host_stop_unconfirmed";
         private const string HostCommitReplyTimeout = "host_commit_reply_timeout";
-        private const string PreviousSessionArchiveNotice =
-            "The previous collaboration Session was archived, not deleted. " +
-            "Starting again will not automatically reopen that archived Session.";
+        private static string PreviousSessionArchiveNotice => T("The previous collaboration Session was archived, not deleted. " +
+            "Starting again will not automatically reopen that archived Session.",
+            "지난 세션은 지우지 않고 따로 보관했습니다. 다시 시작해도 그 세션이 저절로 열리지는 않습니다.");
         private const string HostAuthenticationVariable = "TEAMFORGE_AUTH_TOKEN";
         // Editor shutdown asks once for a cooperative Stop, then releases the
         // owned handles only when that child is proven exited. The bound keeps
@@ -322,14 +322,14 @@ namespace EunSung.TeamForge
             ClearStandardError();
             try
             {
-                SetState(TeamForgeHostFlowState.Preflighting, "Checking Host network and access policy…");
+                SetState(TeamForgeHostFlowState.Preflighting, T("Checking Host network and access policy…", "네트워크와 액세스 코드를 확인하는 중…"));
                 if (!TryPrepareHostNetworkInteractive(out var networkError))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction, networkError);
                     return;
                 }
 
-                SetState(TeamForgeHostFlowState.Preflighting, "Checking runtime and locked dependencies…");
+                SetState(TeamForgeHostFlowState.Preflighting, T("Checking runtime and locked dependencies…", "필요한 파일이 다 있는지 확인하는 중…"));
                 await EnsureBridgeForHostStartAsync();
                 var startBridge = _bridge;
                 var initial = await SendAsync("inspect", new Arguments());
@@ -357,23 +357,24 @@ namespace EunSung.TeamForge
 
                 if (EditorApplication.isCompiling || EditorApplication.isUpdating)
                 {
-                    SetState(TeamForgeHostFlowState.NeedsAction, "Unity is still compiling or importing. Start again when it is done.");
+                    SetState(TeamForgeHostFlowState.NeedsAction, T("Unity is still compiling or importing. Start again when it is done.", "Unity가 아직 컴파일하거나 가져오는 중입니다. 끝나면 다시 시작하세요."));
                     return;
                 }
                 if (EditorUtility.scriptCompilationFailed && !ConfirmsCompileErrors())
                 {
-                    SetState(TeamForgeHostFlowState.NeedsAction, "Fix the compile errors in the Console, then start again.");
+                    SetState(TeamForgeHostFlowState.NeedsAction, T("Fix the compile errors in the Console, then start again.", "Console의 컴파일 오류를 고친 뒤 다시 시작하세요."));
                     return;
                 }
 
                 if (!TeamForgeProjectService.CurrentProjectSeedSourceSelected)
                 {
                     var accepted = EditorUtility.DisplayDialog(
-                        "Use Current Project as Host Source?",
-                        "TeamForge will create a local Publish draft for this saved Project. Nothing is published " +
-                        "until you review the exact change summary and choose Publish & Start.",
-                        "Use Current Project",
-                        "Cancel");
+                        T("Use Current Project as Host Source?", "이 Project로 협업을 시작할까요?"),
+                        T("TeamForge will create a local Publish draft for this saved Project. Nothing is published " +
+                            "until you review the exact change summary and choose Publish & Start.",
+                            "저장된 이 Project를 팀원에게 보낼 준비를 합니다. 다음 창에서 무엇을 보내는지 확인하고 '공유하고 시작'을 누르기 전에는 아무것도 보내지 않습니다."),
+                        T("Use Current Project", "이 Project로 하기"),
+                        T("Cancel", "취소"));
                     if (!accepted || !TeamForgeProjectService.TrySelectCurrentProjectAsSeedSource(out setupError))
                     {
                         SetState(TeamForgeHostFlowState.NeedsAction,
@@ -393,7 +394,7 @@ namespace EunSung.TeamForge
                     FailFrom(inspected);
                     return;
                 }
-                SetState(TeamForgeHostFlowState.Preflighting, "Reading the Project's files. A large Project takes some minutes the first time…");
+                SetState(TeamForgeHostFlowState.Preflighting, T("Reading the Project's files. A large Project takes some minutes the first time…", "Project 파일을 읽는 중입니다. 큰 Project는 처음에 몇 분 걸립니다…"));
                 var plan = await SendAsync("planHost", new Arguments { launchSettingsPath = launchPath }, HostProjectReadMilliseconds);
                 if (!string.Equals(plan.state, "awaiting_publish_confirmation", StringComparison.Ordinal) ||
                     plan.review == null)
@@ -404,16 +405,16 @@ namespace EunSung.TeamForge
 
                 SetState(TeamForgeHostFlowState.AwaitingPublishConfirmation,
                     plan.review.reuseExistingBaseline
-                        ? "Review the existing approved Baseline before starting its verified Seed."
-                        : "Review the saved source changes before publishing.");
+                        ? T("Review the existing approved Baseline before starting its verified Seed.", "바뀐 파일이 없습니다. 열린 창에서 시작할지 골라 주세요.")
+                        : T("Review the saved source changes before publishing.", "열린 창에서 무엇을 보내는지 확인해 주세요."));
                 var lastSessionId = plan.review.firstPublish ? string.Empty
                     : TeamForgeConnectionService.Settings.HostedSessionId?.Trim() ?? string.Empty;
                 var continuedSessionId = string.Empty;
                 bool approved;
                 if (lastSessionId.Length != 0)
                 {
-                    var choice = EditorUtility.DisplayDialogComplex("Continue the last Session?",
-                        ContinueSessionText(plan.review, TeamForgeAssetEditService.Knows(exportedSettings.projectId, lastSessionId)), "Continue Session", "Cancel", "Start New Session");
+                    var choice = EditorUtility.DisplayDialogComplex(T("Continue the last Session?", "지난 세션을 이어서 할까요?"),
+                        ContinueSessionText(plan.review, TeamForgeAssetEditService.Knows(exportedSettings.projectId, lastSessionId)), T("Continue Session", "이어서 하기"), T("Cancel", "취소"), T("Start New Session", "새 세션 시작"));
                     approved = choice != 1;
                     if (choice == 0) continuedSessionId = lastSessionId;
                 }
@@ -421,17 +422,17 @@ namespace EunSung.TeamForge
                 {
                     approved = EditorUtility.DisplayDialog(
                         plan.review.reuseExistingBaseline
-                            ? "TeamForge Existing Baseline Review"
-                            : "TeamForge Publish Review",
+                            ? T("TeamForge Existing Baseline Review", "TeamForge: 바뀐 파일 없음")
+                            : T("TeamForge Publish Review", "TeamForge: 보낼 파일 확인"),
                         PublishReviewText(plan.review),
-                        plan.review.reuseExistingBaseline ? "Start Existing Baseline" : "Publish & Start",
-                        "Cancel");
+                        plan.review.reuseExistingBaseline ? T("Start Existing Baseline", "시작") : T("Publish & Start", "공유하고 시작"),
+                        T("Cancel", "취소"));
                 }
                 if (!approved)
                 {
                     SetState(TeamForgeHostFlowState.Idle, plan.review.reuseExistingBaseline
-                        ? "Host start cancelled; no Coordinator registry was changed."
-                        : "Publish cancelled; no Baseline was sent.");
+                        ? T("Host start cancelled; no Coordinator registry was changed.", "취소했습니다. 바뀐 것은 없습니다.")
+                        : T("Publish cancelled; no Baseline was sent.", "취소했습니다. 보낸 파일은 없습니다."));
                     return;
                 }
 
@@ -452,8 +453,8 @@ namespace EunSung.TeamForge
 
                 SetState(TeamForgeHostFlowState.Starting,
                     plan.review.reuseExistingBaseline
-                        ? "Starting the verified Coordinator and re-arming it from the signed approved Baseline…"
-                        : "Starting the verified Coordinator, safely re-arming if required, publishing, and starting its Seed…");
+                        ? T("Starting the verified Coordinator and re-arming it from the signed approved Baseline…", "협업 서버를 켜는 중…")
+                        : T("Starting the verified Coordinator, safely re-arming if required, publishing, and starting its Seed…", "협업 서버를 켜고 Project를 공유할 준비를 하는 중…"));
                 if (!TeamForgeJoinCode.TryCreateFresh(out var realtimeJoinCode, out setupError))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction,
@@ -613,10 +614,11 @@ namespace EunSung.TeamForge
                         "The previous collaboration Session was archived, not deleted, before the new Baseline started.");
                 }
                 SetState(TeamForgeHostFlowState.Ready,
-                    $"Host Ready · Collaboration Invite copied · " +
-                    (string.IsNullOrWhiteSpace(currentSettings.EffectiveAuthenticationToken) ? string.Empty : "Guests also need the access code · ") +
-                    $"Baseline revision {_baselineRevision}" +
-                    (ready.previousSessionArchived ? " · previous Session archived" : string.Empty));
+                    T("Host Ready · Collaboration Invite copied · ", "준비됨 · 초대를 복사했습니다 · ") +
+                    (string.IsNullOrWhiteSpace(currentSettings.EffectiveAuthenticationToken) ? string.Empty
+                        : T("Guests also need the access code · ", "팀원에게 액세스 코드도 알려 주세요 · ")) +
+                    T("Baseline revision ", "공유한 버전 ") + _baselineRevision +
+                    (ready.previousSessionArchived ? T(" · previous Session archived", " · 지난 세션은 따로 보관함") : string.Empty));
                 EditorGUIUtility.systemCopyBuffer = _collaborationInvite;
                 TeamForgeConnectionService.Connect();
                 TeamForgeDiagnostics.Info(
@@ -693,7 +695,7 @@ namespace EunSung.TeamForge
         {
             _workflowRunning = true;
             ClearStandardError();
-            SetState(TeamForgeHostFlowState.Stopping, "Stopping the owned Seed and Coordinator cooperatively…");
+            SetState(TeamForgeHostFlowState.Stopping, T("Stopping the owned Seed and Coordinator cooperatively…", "협업 서버를 끄는 중…"));
             try
             {
                 if (_bridge == null && _control == null && !await TryAttachRetainedControlForStopAsync())
@@ -749,17 +751,18 @@ namespace EunSung.TeamForge
                 if (string.IsNullOrEmpty(firewallCleanupError))
                 {
                     SetState(TeamForgeHostFlowState.Idle,
-                        "Collaboration stopped. Approved metadata and Project data were preserved.");
+                        T("Collaboration stopped. Approved metadata and Project data were preserved.", "협업을 중지했습니다. Project 파일은 그대로 있습니다."));
                 }
                 else
                 {
                     SetState(TeamForgeHostFlowState.Idle,
-                        "Collaboration stopped, but Windows LAN firewall cleanup needs attention.");
+                        T("Collaboration stopped, but Windows LAN firewall cleanup needs attention.", "협업은 중지했지만 Windows 방화벽 규칙을 지우지 못했습니다."));
                     EditorUtility.DisplayDialog(
-                        "TeamForge — Windows LAN Firewall",
-                        "Host collaboration is stopped, but its LAN firewall rules could not be removed automatically. A retained rule may still allow another listener on the same port. " +
+                        T("TeamForge — Windows LAN Firewall", "TeamForge: Windows 방화벽"),
+                        T("Host collaboration is stopped, but its LAN firewall rules could not be removed automatically. A retained rule may still allow another listener on the same port. ",
+                            "협업은 중지했지만 방화벽 규칙은 자동으로 지우지 못했습니다. 남은 규칙 때문에 같은 포트를 쓰는 다른 프로그램이 접속을 받을 수 있습니다. ") +
                         firewallCleanupError,
-                        "OK");
+                        T("OK", "확인"));
                 }
             }
             catch (TeamForgeRuntimeException exception) when (exception.Code == HostProtocolError ||
@@ -917,13 +920,15 @@ namespace EunSung.TeamForge
             if (listenExposed && string.IsNullOrWhiteSpace(settings.EffectiveAuthenticationToken))
             {
                 if (!EditorUtility.DisplayDialog(
-                        "Generate a Host access code?",
-                        "This Host will accept LAN connections, which require authentication. " +
-                        "Generate a unique access code locally? It will be saved only in this Project's " +
-                        "UserSettings, and must be shared separately from the signed invitation. " +
-                        "You can copy, show, or regenerate it under Manual connection settings.",
-                        "Generate & Continue",
-                        "Cancel"))
+                        T("Generate a Host access code?", "액세스 코드를 만들까요?"),
+                        T("This Host will accept LAN connections, which require authentication. " +
+                            "Generate a unique access code locally? It will be saved only in this Project's " +
+                            "UserSettings, and must be shared separately from the signed invitation. " +
+                            "You can copy, show, or regenerate it under Manual connection settings.",
+                            "다른 PC에서 접속하려면 액세스 코드가 필요합니다. 이 PC에서 새로 만들어 이 Project의 UserSettings에만 저장합니다. " +
+                            "초대에는 들어가지 않으니 팀원에게 따로 알려 주세요. '수동 연결 설정'에서 언제든 보고 복사하거나 다시 만들 수 있습니다."),
+                        T("Generate & Continue", "만들고 계속"),
+                        T("Cancel", "취소")))
                 {
                     error = "Host LAN start was cancelled. An access code is required for exposed listeners; " +
                             "use explicit loopback on both addresses for same-PC testing.";
@@ -952,13 +957,16 @@ namespace EunSung.TeamForge
                 }
 
                 if (!EditorUtility.DisplayDialog(
-                        "Use this Host address for Guests?",
-                        "The saved Host address is local-only and Guests on a second PC cannot reach it. " +
-                        $"TeamForge found {suggested}. Use it in the signed Collaboration Invite?\n\n" + OtherAddressesText(lanAddress) +
-                        "The Coordinator and direct Seed will listen for LAN connections, protected by the separately shared access code. " +
-                        "This does not add Internet/NAT traversal.",
-                        "Use LAN Address",
-                        "Cancel"))
+                        T("Use this Host address for Guests?", "팀원이 접속할 주소로 쓸까요?"),
+                        T("The saved Host address is local-only and Guests on a second PC cannot reach it. " +
+                            $"TeamForge found {suggested}. Use it in the signed Collaboration Invite?\n\n",
+                            $"저장된 주소는 이 PC에서만 통해서 다른 PC의 팀원이 접속할 수 없습니다. 이 PC의 주소 {suggested}을(를) 초대에 넣을까요?\n\n") +
+                        OtherAddressesText(lanAddress) +
+                        T("The Coordinator and direct Seed will listen for LAN connections, protected by the separately shared access code. " +
+                            "This does not add Internet/NAT traversal.",
+                            "같은 네트워크에 있고 액세스 코드를 아는 사람만 접속할 수 있습니다. 인터넷 너머의 팀원은 VPN 같은 방법이 따로 필요합니다."),
+                        T("Use LAN Address", "이 주소 쓰기"),
+                        T("Cancel", "취소")))
                 {
                     error = "LAN Host start was cancelled before changing the advertised Host address.";
                     return false;
@@ -988,8 +996,10 @@ namespace EunSung.TeamForge
         private static string OtherAddressesText(string found)
         {
             if (!TeamForgeHostEndpointPolicy.TryDiscoverLanAddressChoices(out var choices, out _) || choices.Count < 2) return string.Empty;
-            return $"This PC has more than one:\n{ListOf(choices)}\n\nGuests must be in the same network as {found}. " +
-                "To use another one, for example without your VPN, cancel and choose it in Manual connection settings (수동 연결 설정).\n\n";
+            return T($"This PC has more than one:\n{ListOf(choices)}\n\nGuests must be in the same network as {found}. " +
+                    "To use another one, for example without your VPN, cancel and choose it in Manual connection settings.\n\n",
+                    $"이 PC에는 주소가 여러 개 있습니다.\n{ListOf(choices)}\n\n팀원은 {found}와(과) 같은 네트워크에 있어야 합니다. " +
+                    "VPN이 아닌 주소처럼 다른 것을 쓰려면 취소하고 '수동 연결 설정'에서 고르세요.\n\n");
         }
 
         private static string ListOf(List<TeamForgeLanAddressChoice> choices) =>
@@ -1008,11 +1018,14 @@ namespace EunSung.TeamForge
                 !TeamForgeHostEndpointPolicy.TryBuildAdvertisedAddress(settings.ServerAddress, address, out var suggested, out _))
                 return true;
             var answer = EditorUtility.DisplayDialogComplex(
-                "The Host address has changed",
-                $"This PC no longer has the address {current.Host} that Guests would get. Its addresses now are:\n\n{ListOf(choices)}\n\n" +
-                $"Use {address}? To use another one, cancel and choose it in Manual connection settings (수동 연결 설정).\n\n" +
-                "Everyone needs the new invitation then, also Guests who are still in the Session.",
-                "Use " + address, "Cancel", "Keep " + current.Host);
+                T("The Host address has changed", "이 PC의 주소가 바뀌었습니다"),
+                T($"This PC no longer has the address {current.Host} that Guests would get. Its addresses now are:\n\n{ListOf(choices)}\n\n" +
+                    $"Use {address}? To use another one, cancel and choose it in Manual connection settings.\n\n" +
+                    "Everyone needs the new invitation then, also Guests who are still in the Session.",
+                    $"팀원에게 알려 줄 주소 {current.Host}이(가) 이제 이 PC에 없습니다. 지금 있는 주소는 다음과 같습니다.\n\n{ListOf(choices)}\n\n" +
+                    $"{address}을(를) 쓸까요? 다른 주소를 쓰려면 취소하고 '수동 연결 설정'에서 고르세요.\n\n" +
+                    "주소를 바꾸면 지금 세션에 있는 팀원까지 모두 새 초대가 필요합니다."),
+                T("Use " + address, address + " 쓰기"), T("Cancel", "취소"), T("Keep " + current.Host, current.Host + " 그대로"));
             if (answer == 1)
             {
                 error = "Host start was cancelled before changing the Host address.";
@@ -1062,7 +1075,11 @@ namespace EunSung.TeamForge
                             : "The selected Host interface is DomainAuthenticated, not Private. " +
                               "TeamForge's Private-only LAN rules do not apply; ask the network administrator " +
                               "for an approved connection method. No Public/Domain firewall exception was created.";
-                        EditorUtility.DisplayDialog("TeamForge — Host network profile mismatch", error, "OK");
+                        EditorUtility.DisplayDialog(T("TeamForge — Host network profile mismatch", "TeamForge: 네트워크 종류 때문에 팀원이 접속할 수 없습니다"),
+                            category != "Public" ? error : T(error,
+                                "지금 네트워크가 Windows에 '공용'으로 되어 있어 TeamForge의 방화벽 규칙이 적용되지 않습니다. 집이나 사무실처럼 믿을 수 있는 네트워크라면 " +
+                                "Windows 설정 > 네트워크 및 인터넷 > 이더넷(또는 Wi-Fi) > 네트워크 프로필 유형을 '개인'으로 바꾸고 다시 시작하세요. " +
+                                "카페 같은 공공 Wi-Fi는 '개인'으로 바꾸지 마세요."), T("OK", "확인"));
                         return false;
                     }
                 }
@@ -1070,12 +1087,14 @@ namespace EunSung.TeamForge
                 {
                     // Unknown is not proof of open connectivity or a firewall block.
                     var proceed = EditorUtility.DisplayDialog(
-                        "TeamForge — Cannot verify Host network profile",
-                        "Windows could not verify the network category of the advertised Host interface. " +
-                        "TeamForge only creates Private/LocalSubnet rules; Guest connectivity remains unverified. " +
-                        "Check the selected Host IP, VPN routes and active Windows network profile before sharing an invite. " +
-                        categoryError + "\n\nContinue with Private-only firewall onboarding?",
-                        "Continue", "Cancel Host");
+                        T("TeamForge — Cannot verify Host network profile", "TeamForge: 네트워크 종류를 확인하지 못했습니다"),
+                        T("Windows could not verify the network category of the advertised Host interface. " +
+                            "TeamForge only creates Private/LocalSubnet rules; Guest connectivity remains unverified. " +
+                            "Check the selected Host IP, VPN routes and active Windows network profile before sharing an invite. " +
+                            categoryError + "\n\nContinue with Private-only firewall onboarding?",
+                            "이 네트워크가 '개인'인지 '공용'인지 Windows에서 알아내지 못했습니다. TeamForge의 방화벽 규칙은 '개인' 네트워크에만 적용되므로 팀원이 접속하지 못할 수 있습니다. " +
+                            "초대를 보내기 전에 주소, VPN, 네트워크 프로필을 확인해 주세요. " + categoryError + "\n\n그래도 계속할까요?"),
+                        T("Continue", "계속"), T("Cancel Host", "취소"));
                     if (!proceed)
                     {
                         error = "Host start cancelled because the advertised interface profile was unverified.";
@@ -1095,14 +1114,17 @@ namespace EunSung.TeamForge
                 ? string.Empty
                 : $"\n\nRule inspection detail: {probeError}";
             var choice = EditorUtility.DisplayDialogComplex(
-                "TeamForge — Windows LAN Firewall",
-                $"LAN hosting uses TCP {coordinatorPort} for the Coordinator and TCP {seedPort} for direct Seed transfer.\n\n" +
-                "TeamForge can create two persistent inbound Windows Firewall rules limited to the Private profile and LocalSubnet. " +
-                "It does not use the bundled Node executable path, open the Public profile, or open a port range.\n\n" +
-                "Administrator approval is required once. TeamForge will not change your Windows network category." + probeDetail,
-                "Configure Rules",
-                "Cancel Host",
-                "Continue Without Changes");
+                T("TeamForge — Windows LAN Firewall", "TeamForge: Windows 방화벽"),
+                T($"LAN hosting uses TCP {coordinatorPort} for the Coordinator and TCP {seedPort} for direct Seed transfer.\n\n" +
+                    "TeamForge can create two persistent inbound Windows Firewall rules limited to the Private profile and LocalSubnet. " +
+                    "It does not use the bundled Node executable path, open the Public profile, or open a port range.\n\n" +
+                    "Administrator approval is required once. TeamForge will not change your Windows network category.",
+                    $"팀원이 이 PC에 접속하려면 TCP {coordinatorPort}번과 {seedPort}번 포트가 열려 있어야 합니다.\n\n" +
+                    "TeamForge가 이 두 포트만 여는 방화벽 규칙을 만들 수 있습니다. '개인' 네트워크의 같은 서브넷에서 오는 접속만 받습니다.\n\n" +
+                    "관리자 승인이 한 번 필요하고, Windows의 네트워크 종류는 바꾸지 않습니다.") + probeDetail,
+                T("Configure Rules", "규칙 만들기"),
+                T("Cancel Host", "취소"),
+                T("Continue Without Changes", "그냥 계속"));
 
             if (choice == 0)
             {
@@ -1196,11 +1218,12 @@ namespace EunSung.TeamForge
                 return false;
             }
             if (!EditorUtility.DisplayDialog(
-                    "TeamForge Dependencies",
-                    "The locked Server/Project Peer dependencies are not ready. Repair uses the committed lockfiles " +
-                    "and does not start a Server or Seed.",
-                    "Repair Dependencies",
-                    "Cancel"))
+                    T("TeamForge Dependencies", "TeamForge에 필요한 파일이 빠져 있습니다"),
+                    T("The locked Server/Project Peer dependencies are not ready. Repair uses the committed lockfiles " +
+                        "and does not start a Server or Seed.",
+                        "협업 서버를 켜는 데 필요한 파일이 없거나 맞지 않습니다. 정해진 버전 그대로 다시 받을까요? 이 단계에서는 서버를 켜지 않습니다."),
+                    T("Repair Dependencies", "다시 받기"),
+                    T("Cancel", "취소")))
             {
                 SetState(TeamForgeHostFlowState.NeedsAction, "Dependency repair was cancelled.");
                 return false;
@@ -1230,11 +1253,12 @@ namespace EunSung.TeamForge
                     var existing = File.ReadAllText(destination, Encoding.UTF8);
                     if (!SameButForTheSession(existing, json) &&
                         !EditorUtility.DisplayDialog(
-                            "Update TeamForge Launch Settings?",
-                            "The existing secret-free launch settings differ from the current saved Project/session. " +
-                            "Replace them before planning this Host Publish?",
-                            "Update Settings",
-                            "Cancel"))
+                            T("Update TeamForge Launch Settings?", "시작 설정 파일을 새로 쓸까요?"),
+                            T("The existing secret-free launch settings differ from the current saved Project/session. " +
+                                "Replace them before planning this Host Publish?",
+                                "Project 폴더의 시작 설정 파일이 지금 설정과 다릅니다. 지금 설정으로 바꾸고 계속할까요? 이 파일에는 비밀 정보가 없습니다."),
+                            T("Update Settings", "바꾸고 계속"),
+                            T("Cancel", "취소")))
                     {
                         error = "Launch-settings update was cancelled.";
                         return false;
@@ -1363,8 +1387,9 @@ namespace EunSung.TeamForge
             if (_detailBeforeHealthFailed == null && State == TeamForgeHostFlowState.Ready)
             {
                 _detailBeforeHealthFailed = _detail;
-                SetState(TeamForgeHostFlowState.Ready, "The Host is checking the Project's files again, as after this PC slept. " +
-                    "You can go on working. New Guests can receive the Project once this is done.");
+                SetState(TeamForgeHostFlowState.Ready, T("The Host is checking the Project's files again, as after this PC slept. " +
+                    "You can go on working. New Guests can receive the Project once this is done.",
+                    "PC가 절전에서 깬 뒤처럼 Project 파일을 다시 확인하고 있습니다. 작업은 계속해도 됩니다. 새 팀원은 확인이 끝난 뒤 Project를 받을 수 있습니다."));
             }
             return false;
         }
@@ -1381,7 +1406,7 @@ namespace EunSung.TeamForge
             var recovery = TeamForgeRecoveryUx.FromStableCode(code);
             SetState(
                 TeamForgeHostFlowState.NeedsAction,
-                $"{recovery.Title}\n{recovery.Message}\n\nCode: {code}",
+                $"{recovery.Title}\n{recovery.Message}\n\n{T("Code", "코드")}: {code}",
                 code,
                 diagnosticDetail);
         }
@@ -1616,7 +1641,7 @@ namespace EunSung.TeamForge
             if (hadHostRun) TeamForgeConnectionService.Disconnect();
             var recovery = TeamForgeRecoveryUx.FromStableCode(failure.Code);
             SetState(TeamForgeHostFlowState.NeedsAction,
-                $"{recovery.Title}\n{recovery.Message}\n\nCode: {failure.Code}", failure.Code, failure.Message);
+                $"{recovery.Title}\n{recovery.Message}\n\n{T("Code", "코드")}: {failure.Code}", failure.Code, failure.Message);
         }
 
         private static void FailBridgeRequests(Exception error = null)
@@ -1773,7 +1798,10 @@ namespace EunSung.TeamForge
             }
         }
 
-        internal static string ContinueSessionText(Review review, bool knowsLastSession) =>
+        private static string T(string english, string korean) => TeamForgeEditorLanguage.T(english, korean);
+
+        internal static string ContinueSessionText(Review review, bool knowsLastSession) => TeamForgeEditorLanguage.UseKorean()
+            ? KoreanContinueSessionText(review, knowsLastSession) :
             (review.reuseExistingBaseline ? "The saved files are the ones that the last Session started from.\n\n"
                 : $"Since the last Session started, {review.added} files were added, {review.changed} changed and {review.deleted} deleted.\n\n") +
             "Continue Session: it goes on where it ended. Edits that were shared but not saved in their Scenes come back, " +
@@ -1785,9 +1813,21 @@ namespace EunSung.TeamForge
             "Start New Session: it starts from the saved files alone. Those edits stay in the last Session on this PC, " +
             "and everyone needs a new invitation." + OmittedText(review) + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
 
+        internal static string KoreanContinueSessionText(Review review, bool knowsLastSession) =>
+            (review.reuseExistingBaseline ? "저장된 파일은 지난 세션을 시작할 때와 같습니다.\n\n"
+                : $"지난 세션을 시작한 뒤로 파일 {review.added}개가 생기고 {review.changed}개가 바뀌고 {review.deleted}개가 지워졌습니다.\n\n") +
+            "이어서 하기: 끝난 곳에서 계속합니다. 공유했지만 Scene에 저장하지 않은 작업도 돌아오고, 아직 세션에 있는 팀원은 저절로 다시 들어옵니다. " +
+            (review.reuseExistingBaseline ? "\n\n"
+                : knowsLastSession ? "연결 없이 저장한 것도 팀원에게 갑니다. 새 세션으로만 보낼 수 있는 종류의 파일은 빠집니다.\n\n"
+                : "지난 세션 뒤에 Unity가 비정상으로 꺼졌거나 다른 세션에 참가한 적이 있어서, 그 뒤에 바꾼 파일은 보내지 못합니다. 그런 파일이 있으면 새 세션을 시작하세요.\n\n") +
+            "새 세션 시작: 저장된 파일만 가지고 시작합니다. 저장하지 않은 작업은 이 PC의 지난 세션에 남고, 모두 새 초대가 필요합니다." +
+            OmittedText(review) + (review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty);
+
         private static string OmittedText(Review review) => review.omitted <= 0 ? string.Empty
-            : $"\n\nNot sent, because of their names ({review.omitted}). Private keys, access codes and build output are left out this way. " +
-              "If your Scenes or scripts need one of these, cancel and rename it, or it does not compile or shows as missing for Guests:\n  " +
+            : T($"\n\nNot sent, because of their names ({review.omitted}). Private keys, access codes and build output are left out this way. " +
+                "If your Scenes or scripts need one of these, cancel and rename it, or it does not compile or shows as missing for Guests:\n  ",
+                $"\n\n이름 때문에 보내지 않는 파일이 {review.omitted}개 있습니다. 개인 키, 액세스 코드, 빌드 결과를 이렇게 걸러 냅니다. " +
+                "Scene이나 스크립트에 필요한 파일이면 취소하고 이름을 바꾸세요. 그러지 않으면 팀원 쪽에서 컴파일이 안 되거나 빠진 것으로 보입니다.\n  ") +
               string.Join("\n  ", review.omittedPreview ?? Array.Empty<string>());
 
         // TeamForge does not run in Safe Mode, which is what Unity offers whoever opens such a Project
@@ -1802,6 +1842,7 @@ namespace EunSung.TeamForge
 
         internal static string PublishReviewText(Review review)
         {
+            if (TeamForgeEditorLanguage.UseKorean()) return KoreanPublishReviewText(review);
             var guestNotice = review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty;
             if (review.reuseExistingBaseline)
             {
@@ -1827,6 +1868,23 @@ namespace EunSung.TeamForge
             if (!string.IsNullOrEmpty(preview)) text += "\n\nAdvanced preview:" + preview;
             if (review.previewTruncated) text += "\n…preview truncated; the confirmation remains bound to the full review.";
             return text + "\n\nPublish & Start is an explicit approval of this exact saved-source fingerprint.";
+        }
+
+        internal static string KoreanPublishReviewText(Review review)
+        {
+            var guestNotice = review.requiresCompactGuest ? "\n\n" + CompactGuestNotice : string.Empty;
+            if (review.reuseExistingBaseline)
+                return "저장된 파일이 지난번에 보낸 것과 같습니다. 새로 보내는 파일 없이 그대로 시작합니다." + guestNotice;
+            var text = review.firstPublish ? "이 Project를 처음으로 공유합니다."
+                : "저장된 파일로 새 세션을 시작합니다. 지난 세션에서 공유했지만 Scene에 저장하지 않은 작업은 새 세션에 나오지 않습니다. " +
+                  "지난 세션은 지우지 않고 따로 보관합니다. 저장하지 않은 작업이 있으면 취소하고 그 Scene부터 저장하세요. " +
+                  "저장하지 못한 채 Unity가 꺼졌다면, 아직 Project를 열어 둔 팀원에게 그 작업이 있습니다. 팀원이 Scene을 저장해서 파일을 먼저 보내 줄 수 있습니다.";
+            text += $"\n\n추가: {review.added}\n변경: {review.changed}\n삭제: {review.deleted}" +
+                    $"\n그대로: {review.unchanged}\n파일: {review.totalFiles}\n크기: {FormatBytes(review.totalBytes)}" + guestNotice + OmittedText(review);
+            var preview = Preview("추가", review.addedPreview) + Preview("변경", review.changedPreview) + Preview("삭제", review.deletedPreview);
+            if (!string.IsNullOrEmpty(preview)) text += "\n\n파일 목록:" + preview;
+            if (review.previewTruncated) text += "\n…목록은 일부만 보이고, 실제로는 전부 보냅니다.";
+            return text + "\n\n'공유하고 시작'을 누르면 지금 저장된 이 파일들을 보냅니다.";
         }
 
         internal const string CompactGuestNotice = "Older Guests may report that this revision’s file list is too large. Use a Guest version that supports compact file lists; no project files need to be removed.";
@@ -1881,10 +1939,10 @@ namespace EunSung.TeamForge
             var recovery = TeamForgeRecoveryUx.FromStableCode(code);
             var message = failure == null
                 ? recovery.Message
-                : $"{recovery.Title}\n{recovery.Message}\n\nCode: {code}";
+                : $"{recovery.Title}\n{recovery.Message}\n\n{T("Code", "코드")}: {code}";
             if (failure != null && string.Equals(failure.kind, "source_changed", StringComparison.Ordinal))
             {
-                message += " Start Collaboration again to create and approve a fresh review.";
+                message += T(" Start Collaboration again to create and approve a fresh review.", " '협업 시작'을 다시 눌러 바뀐 내용을 확인하세요.");
             }
             if (string.Equals(code, "port_conflict", StringComparison.Ordinal) ||
                 string.Equals(code, "lifecycle_identity_mismatch", StringComparison.Ordinal))
@@ -1902,7 +1960,7 @@ namespace EunSung.TeamForge
                 message,
                 code,
                 backendDetail);
-            EditorUtility.DisplayDialog("TeamForge Host", message, "OK");
+            EditorUtility.DisplayDialog("TeamForge Host", message, T("OK", "확인"));
         }
 
         private static string FormatHostFailureDetail(Failure failure)

@@ -5,7 +5,7 @@ using UnityEngine;
 namespace EunSung.TeamForge
 {
     // A single Editor preference shared by the Collaboration home and
-    // localized Scene view cues. Other surfaces keep their current language.
+    // localized Scene view cues and dialogs. Other surfaces keep their current language.
     internal static class TeamForgeEditorLanguage
     {
         internal const string PreferenceKey = "EunSung.TeamForge.UiLanguage";
@@ -14,6 +14,8 @@ namespace EunSung.TeamForge
         {
             return ResolveKorean(EditorPrefs.GetString(PreferenceKey, "Auto"), Application.systemLanguage);
         }
+
+        internal static string T(string english, string korean) => UseKorean() ? korean : english;
 
         internal static bool ResolveKorean(string preference, SystemLanguage systemLanguage)
         {

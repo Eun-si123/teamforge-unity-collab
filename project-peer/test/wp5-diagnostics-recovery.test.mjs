@@ -186,7 +186,7 @@ test("Host access code is generated securely, rotated explicitly and never inclu
   assert.match(home, /Regenerate Host access code\?/u);
   assert.match(home, /GUIUtility\.systemCopyBuffer = settings\.AuthenticationToken/u);
   const generate = home.slice(home.indexOf("_generateHostAccessCodeButton = new Button"), home.indexOf("accessActions.Add(_generateHostAccessCodeButton)"));
-  assert.match(generate, /if \(!CanEditConnectionConfiguration\(\)\)[\s\S]*TryRegenerateHostAccessCode\(\s*!string\.IsNullOrWhiteSpace\(settings\.AuthenticationToken\),\s*\(\) => EditorUtility\.DisplayDialog\("Regenerate Host access code\?"[\s\S]*settings\.AuthenticationToken = code;/u);
+  assert.match(generate, /if \(!CanEditConnectionConfiguration\(\)\)[\s\S]*TryRegenerateHostAccessCode\(\s*!string\.IsNullOrWhiteSpace\(settings\.AuthenticationToken\),\s*\(\) => EditorUtility\.DisplayDialog\((?:T\()?"Regenerate Host access code\?"[\s\S]*settings\.AuthenticationToken = code;/u);
   // Keep the static cross-surface wiring check in step with the shared guard;
   // the Unity EditMode cases separately exercise the actual confirmation race.
   const rotate = home.slice(home.indexOf("internal static bool TryRegenerateHostAccessCode("),
