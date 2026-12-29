@@ -72,7 +72,7 @@ namespace EunSung.TeamForge
             { ".aseprite", new[] { Scripted, Aseprite } },
             { ".ase", new[] { Scripted, Aseprite } },
             { ".psb", new[] { Scripted, "  script: {fileID: 11500000, guid: b2a9591990af98743ba3ff7cf1000886, type: 3}" } },
-            { ".glb", new[] { Scripted, "  script: {fileID: 11500000, guid: 00000000000000000000000000000001, type: 3}" } },
+            { ".glb", new[] { Scripted, "  script: {fileID: 11500000, guid: 715df9372183c47e389bb6e19fbc3b52, type: 3}" } },
             { ".vfx", new[] { "VisualEffectImporter" } },
             { ".cs", new[] { "MonoImporter" } },
             { ".asmdef", new[] { "AssemblyDefinitionImporter" } },

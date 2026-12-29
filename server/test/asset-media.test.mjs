@@ -61,7 +61,7 @@ test("text and shaders have the importer that Unity itself has for them, and nev
     ["Assets/a.compute", "ComputeShaderImporter"],
     ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/Hero.aseprite", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")],
     ["Assets/Hero.psb", "ScriptedImporter", layered("b2a9591990af98743ba3ff7cf1000886")], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
-    ["Assets/Tree.glb", "ScriptedImporter", layered("00000000000000000000000000000001")],
+    ["Assets/Tree.glb", "ScriptedImporter", layered("715df9372183c47e389bb6e19fbc3b52")],
     ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`],
     ...["", " ", " Assets/Editor/a.cs", " Scripts/\uC785\uB825 a.cs", " ./a.cs"].map(place =>
       ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath:${place}\n`])]) {
