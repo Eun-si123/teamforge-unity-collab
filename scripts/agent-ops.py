@@ -124,7 +124,7 @@ def open_prs(repo):
     raise RuntimeError('Open PR list truncated; fail closed')
 
 
-def pr_areas(repo, prs, cfg):
+def pr_areas(repo, prs, cfg, *, detail_area=None):
     """Classify both sides of open PR changes, refusing incomplete metadata."""
     occupied = {area: [] for area in cfg['areas']}
     for pr in prs:
@@ -151,8 +151,17 @@ def pr_areas(repo, prs, cfg):
         if not files:
             raise RuntimeError(f'PR #{pr["number"]} file list is empty; fail closed')
         for area, paths in cfg['areas'].items():
-            if any(belongs(name, paths) for name in files):
-                occupied[area].append({'number': pr['number'], 'branch': pr['head']['ref']})
+            if not any(belongs(name, paths) for name in files):
+                continue
+            head = pr['head']
+            row = {'number': pr['number'], 'branch': head['ref']}
+            # Keep the scheduled overview small. Only an explicit preflight needs
+            # the revision and paths to reconcile with another contributor.
+            if area == detail_area:
+                row.update(head_repository=(head.get('repo') or {}).get('full_name'),
+                           head_sha=head.get('sha'),
+                           paths=sorted({name for name in files if belongs(name, paths)}))
+            occupied[area].append(row)
     return occupied
 
 def scan(remote=False):
@@ -200,11 +209,32 @@ def preflight(area, branch, issue):
     local_base = git('rev-parse', 'origin/main')
     if remote_main != local_base:
         raise RuntimeError('Local base is stale; fetch/reconcile before claiming')
+    # A fetch updates a shared remote-tracking ref, not each worktree or
+    # existing task branch. Check the exact commits as well as the remote ref.
+    worktree_head = git('rev-parse', 'HEAD')
+    worktree_branch = git('symbolic-ref', '--quiet', '--short', 'HEAD', check=False)
+    local_head = git('show-ref', '--verify', '--hash', f'refs/heads/{branch}', check=False)
+    observed = {'remote_main': remote_main, 'worktree_head': worktree_head,
+                'target_head': local_head or None, 'worktree_branch': worktree_branch or None}
+    for head in dict.fromkeys([worktree_head, local_head or worktree_head]):
+        ancestry = subprocess.run(['git', '-C', str(ROOT), 'merge-base',
+                                   '--is-ancestor', remote_main, head], capture_output=True)
+        if ancestry.returncode == 1:
+            return {'result': 'BASE_REVIEW_REQUIRED', 'area': area, 'branch': branch,
+                    **observed, 'reason': 'Current main is not proven to be an ancestor.',
+                    'warning': 'Inspect divergence or missing history. Preserve work; for a new task use a fresh isolated branch and recheck. No automatic checkout, reset or rebase.'}
+        if ancestry.returncode != 0:
+            raise RuntimeError('Could not establish worktree/target ancestry; inspect Git history before claiming')
     prs = open_prs(repo)
-    occupied = pr_areas(repo, prs, cfg)[area]
-    foreign = [pr for pr in occupied if pr['branch'] != branch]
+    occupied = pr_areas(repo, prs, cfg, detail_area=area)[area]
+    # A name alone is not evidence that this checkout has the observed head.
+    # A missing, moved or different-worktree ref needs review.
+    foreign = [pr for pr in occupied if pr['branch'] != branch or
+               (pr.get('head_repository') or '').casefold() != repo.casefold() or
+               not local_head or pr.get('head_sha') != local_head or
+               worktree_head != local_head or worktree_branch != branch]
     if foreign:
-        return {'result': 'CONFLICT_OR_REVIEW_REQUIRED', 'area': area, 'active_prs': foreign}
+        return {'result': 'CONFLICT_OR_REVIEW_REQUIRED', 'area': area, **observed, 'active_prs': foreign}
     if issue:
         info = api(f'repos/{repo}/issues/{issue}')
         if info.get('state') != 'open' or 'pull_request' in info:
@@ -217,7 +247,7 @@ def preflight(area, branch, issue):
         if any(re.search(r'(?<!\d)#' + str(issue) + r'(?!\d)', str(p.get('body', '')) + ' ' + str(p.get('title', ''))) for p in prs):
             return {'result': 'CONFLICT_OR_REVIEW_REQUIRED', 'area': area, 'reason': 'open-PR-references-Issue'}
     return {'result': 'NO_CONFLICT_OBSERVED_NOT_A_LOCK', 'area': area, 'branch': branch,
-            'warning': 'Nonatomic snapshot. Recheck immediately before writing; respect project-specific claim rules.'}
+            **observed, 'warning': 'Nonatomic snapshot of open PRs only. Check non-PR branches, active CI and local worktrees before writing; respect project-specific claim rules.'}
 
 
 def independent_review(base):

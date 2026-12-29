@@ -98,6 +98,50 @@ class AgentOpsTests(unittest.TestCase):
             result = ops.preflight('main-code', 'agent/main-code/new-work', None)
         self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
 
+    def advance_main(self):
+        old = ops.git('rev-parse', 'HEAD')
+        (self.root / 'src' / 'main.py').write_text('x = 2\n')
+        ops.git('add', '.')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid',
+                'commit', '-m', 'new main')
+        new = ops.git('rev-parse', 'HEAD')
+        ops.git('update-ref', 'refs/remotes/origin/main', new)
+        return old, new
+
+    def preflight_without_prs(self, branch, remote):
+        with patch.object(ops, 'api', return_value={'commit': {'sha': remote}}), \
+             patch.object(ops, 'open_prs', return_value=[]):
+            return ops.preflight('main-code', branch, None)
+
+    def test_preflight_detects_stale_checkout_after_fetch(self):
+        old, new = self.advance_main()
+        ops.git('switch', '--detach', old)
+        result = self.preflight_without_prs('agent/main-code/new-work', new)
+        self.assertEqual(result['result'], 'BASE_REVIEW_REQUIRED')
+        self.assertEqual(result['worktree_head'], old)
+        self.assertEqual(result['remote_main'], new)
+        self.assertEqual(ops.git('rev-parse', 'HEAD'), old)
+
+    def test_preflight_detects_stale_existing_target(self):
+        old, new = self.advance_main()
+        branch = 'agent/main-code/old-work'
+        ops.git('branch', branch, old)
+        result = self.preflight_without_prs(branch, new)
+        self.assertEqual(result['result'], 'BASE_REVIEW_REQUIRED')
+        self.assertEqual(result['target_head'], old)
+        self.assertEqual(ops.git('rev-parse', 'HEAD'), new)
+
+    def test_preflight_allows_ahead_checkout(self):
+        _, new = self.advance_main()
+        branch = 'agent/main-code/new-work'
+        ops.git('switch', '-c', branch)
+        (self.root / 'src' / 'main.py').write_text('x = 3\n')
+        ops.git('add', '.')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid',
+                'commit', '-m', 'independent task')
+        result = self.preflight_without_prs(branch, new)
+        self.assertEqual(result['result'], 'NO_CONFLICT_OBSERVED_NOT_A_LOCK')
+
     def test_pr_areas_rejects_missing_or_empty_filenames(self):
         pr = {'number': 42, 'head': {'ref': 'agent/other/task'}}
         for payload in ([], [{'filename': ''}], [{'status': 'modified'}],
@@ -138,13 +182,72 @@ class AgentOpsTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, r'PR #42 file'):
                     ops.pr_areas('example/repo', [pr], ops.config())
 
-    def test_own_branch_is_not_foreign_lease(self):
+    def preflight_for_source(self, source, *, remote_sha="b" * 40, local_branch=False, checkout=True):
+        branch = 'agent/main-code/my-task'
         old = ops.git('rev-parse', 'origin/main')
-        with patch.object(ops, 'api', return_value={'commit': {'sha': old}}), \
-             patch.object(ops, 'open_prs', return_value=[{'number': 12, 'head': {'ref': 'agent/main-code/my-task'}}]), \
-             patch.object(ops, 'pr_areas', return_value={'main-code': [{'number': 12, 'branch': 'agent/main-code/my-task'}]}):
-            result = ops.preflight('main-code', 'agent/main-code/my-task', None)
+        if local_branch:
+            ops.git('branch', branch, old)
+            if checkout:
+                ops.git('switch', branch)
+        pr = {'number': 12, 'head': {'ref': branch, 'repo': source, 'sha': remote_sha}}
+        files = [{'filename': 'docs/guide.md'},
+                 {'filename': 'dst/moved.py', 'status': 'renamed', 'previous_filename': 'src/old.py'},
+                 {'filename': 'src/main.py'}]
+        with patch.object(ops, 'api', side_effect=[{'commit': {'sha': old}}, [pr], files]) as api:
+            result = ops.preflight('main-code', branch, None)
+        self.assertEqual(api.call_count, 3)
+        return result
+
+    def test_own_branch_is_not_foreign_lease(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'}, remote_sha=ops.git('rev-parse', 'HEAD'), local_branch=True)
         self.assertEqual(result['result'], 'NO_CONFLICT_OBSERVED_NOT_A_LOCK')
+        self.assertIn('PRs only', result['warning'])
+        self.assertIn('non-PR branches', result['warning'])
+
+    def test_same_commit_other_branch_does_not_exclude_pr(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'},
+            remote_sha=ops.git('rev-parse', 'HEAD'), local_branch=True, checkout=False)
+        self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+        self.assertEqual(result['worktree_branch'], 'main')
+
+    def test_same_repo_and_branch_without_local_ref_still_overlaps(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'})
+        self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+
+    def test_same_repo_and_branch_at_different_head_still_overlaps(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'}, local_branch=True)
+        self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+
+    def test_missing_remote_head_still_overlaps(self):
+        result = self.preflight_for_source({'full_name': 'Example/Repo'}, remote_sha=None, local_branch=True)
+        self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+
+    def test_same_branch_name_in_another_repo_or_unknown_source_still_overlaps(self):
+        for source in ({'full_name': 'another/repo'}, None):
+            with self.subTest(source=source):
+                result = self.preflight_for_source(source)
+                self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
+                self.assertEqual(result['active_prs'], [{
+                    'number': 12, 'branch': 'agent/main-code/my-task',
+                    'head_repository': source['full_name'] if source else None,
+                    'head_sha': 'b' * 40, 'paths': ['src/main.py', 'src/old.py'],
+                }])
+
+    def test_other_worktree_commit_cannot_exclude_existing_pr(self):
+        base = ops.git('rev-parse', 'HEAD')
+        branch = 'agent/main-code/other-worktree'
+        ops.git('switch', '-c', branch)
+        (self.root / 'src' / 'main.py').write_text('x = 3\n')
+        ops.git('add', '.')
+        ops.git('-c', 'user.name=Tester', '-c', 'user.email=t@example.invalid',
+                'commit', '-m', 'task branch')
+        target = ops.git('rev-parse', 'HEAD')
+        ops.git('switch', 'main')
+        pr = {'number': 12, 'head': {'ref': branch, 'repo': {'full_name': 'example/repo'}, 'sha': target}}
+        with patch.object(ops, 'api', side_effect=[
+                {'commit': {'sha': base}}, [pr], [{'filename': 'src/main.py'}]]):
+            result = ops.preflight('main-code', branch, None)
+        self.assertEqual(result['result'], 'CONFLICT_OR_REVIEW_REQUIRED')
 
     def test_test_file_names_are_recognized(self):
         self.assertIsNotNone(ops.TEST_NAME.search('scripts/test_agent_ops.py'))
