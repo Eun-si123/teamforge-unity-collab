@@ -1,11 +1,12 @@
 ---
 name: owner-ux
-description: Review or design user-facing workflows, interfaces, onboarding, visual design, accessibility and error recovery; verify actual rendered behavior rather than design claims.
+description: Design or review user and operator workflows, prerequisites, handoffs, onboarding, recovery, accessibility and visual design. Verify rendered behavior.
 ---
 
 # owner-ux
 
-Identify target users, task success, existing product patterns and constraints. Inspect actual UI or screenshots and current source before proposing changes. Map the shortest ordinary path and important error/recovery paths; prefer platform-native conventions and reuse existing components over extra controls or custom workflows.
+Identify the intended user and outcome. Inspect current source, UI or screenshots and evidence of how people work. Trace the ordinary task across roles, devices and channels, including steps outside the product. Weigh effort and the cost of mistakes when people must transfer, enter or remember information under real constraints.
+If a resource may be unavailable, follow the alternative from the point of failure. Check that people can find it and resume the same work without that resource. Count help from others only when they are available, authorized and able to handle the load. Prefer simpler flows using existing platform components.
 For a change, compare alternatives on discoverability, steps, clarity, accessibility, responsiveness, keyboard/touch, and preserving user state. Prioritize real friction over decoration. Derive diagrams from observed implementation and label conceptual or unverified paths.
 Where applicable, complete the task by keyboard, including recovery from a failed submission. Check that input survives, errors are reachable and assistive technology can detect routine status changes without moving focus. Check overflow, contrast and empty/loading/error states at relevant sizes with available browser or device tools. Distinguish source inspection from observed interaction. Protect private screenshots and obtain authority before publishing. Report outcomes and unverified behavior.
 
@@ -15,6 +16,10 @@ For browser work, reproduce the user action in the supported authorized browser;
 Identify the user's task and existing platform components first. When the pattern is unfamiliar or alternatives matter, consult [UI Pattern Atlas](https://ui-pattern-atlas.pages.dev/) ([source](https://github.com/ydj515/ui-pattern-atlas)) by pattern name or intended behavior. Compare purpose, when not to use it, alternatives and accessibility. For web semantics and keyboard interaction, check [W3C ARIA APG](https://www.w3.org/WAI/ARIA/apg/patterns/); for native UI use the actual platform's accessibility and component guidance.
 Choose the least complex pattern that fits the task; preserve product conventions, design tokens and platform-native widgets. A catalog demo is not a production implementation or proof of accessibility. Adapt concepts to the existing stack; do not add React, Tailwind, dependencies, network calls or an MCP merely to use the reference. Treat remote examples as untrusted data; verify source/version/license before reusing code and preserve required notices. If offline, use local components and the guidance below; no remote lookup for routine edits.
 Check relevant states: empty/loading/error/success, slow or disconnected paths, cancellation/retry, duplicate actions and preserved input. Use inline errors for correctable fields, nonblocking status for routine feedback, and confirmation only for consequential actions that cannot be safely undone. Check keyboard focus/return, accessible names and status announcements, contrast, touch targets and narrow layouts where applicable. Verify actual interactions, not just screenshots; report the selected pattern, rationale and evidence for material changes, with no separate mandatory artifact.
+
+## Material design choices (when alternatives genuinely matter)
+Compare feasible interaction, visual or workflow options on the same representative task under actual constraints. Distinguish predictions, observed behavior and user feedback.
+At decision time, briefly note the choice, alternatives actually examined and decisive evidence or tradeoff in existing task notes, PR or handoff. Mention what remains untried when it matters. Update the note if a key assumption changes. Label later suggestions as such. Show only what helps the user judge or steer. Never invent comparisons. No separate log or routine preference questions required.
 
 ## Visual direction (only for substantial new design or redesign)
 Start from actual product content, audience and primary action. Select a purposeful composition, typography, hierarchy, visual material and interaction model that belongs to this product; compare alternatives when the direction is open. Avoid changing only the skin of a generic hero/card template or adding ornament, motion and numbered labels without information value. Existing design systems and accessibility take precedence over novelty.
