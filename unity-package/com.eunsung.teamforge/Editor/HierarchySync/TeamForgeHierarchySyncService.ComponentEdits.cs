@@ -487,8 +487,7 @@ namespace EunSung.TeamForge
 
         private static void PutBackComponentEdits(SentComponentEdits sent)
         {
-            foreach (var edit in sent.Edits)
-                if (!edit.Values.whole) ComponentEdits.Tracker.PutBack(edit);
+            foreach (var edit in sent.Edits) ComponentEdits.Tracker.PutBack(edit);
             if (sent.Before == null) return;
             ComponentEdits.Structure.Restore(sent.Key, sent.Target, sent.Before);
             ComponentEdits.Structure.Differ(sent.Key, sent.Differing);

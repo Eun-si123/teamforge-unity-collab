@@ -835,6 +835,12 @@ test("only a change to what an edit depends on makes it stale (#1143)", () => {
   }
   assert.equal(at("rename_object", { name: "Name" }, state => { state.hierarchyStructureRevision = 4; }), "applied");
   assert.equal(at("rename_object", { name: "Name", baseRevision: 6 }), "stale_revision", "a revision this Session never reached");
+  // Adding a Component says anew what all of its type have, so a teammate's value in one has to be known.
+  const component = (type, more) => ({ componentEdits: [{ type, index: 0, count: 1, values: [], ...more }] });
+  const known = (_, child) => { child.hierarchyRevision = 4; child.componentEdits = component("A.Door, A").componentEdits; };
+  for (const [type, more, expected] of [["A.Door, A", { whole: true }, "stale_revision"], ["A.Door, A", {}, "applied"], ["A.Lamp, A", { whole: true }, "applied"]])
+    assert.equal(at("set_component_edits", component(type, more), known), expected, `${type} ${JSON.stringify(more)}`);
+  assert.equal(at("set_component_edits", component("A.Door, A", { whole: true }), (_, child) => { known(_, child); child.hierarchyRevision = 2; }), "applied");
   // Its message carries the pose the sender saw.
   const movedSince = state => { state.transforms.set(JSON.stringify(["scene-ops", "child"]), { serverRevision: 4 }); };
   assert.equal(at("reparent_object", toRoot, movedSince), "stale_revision");

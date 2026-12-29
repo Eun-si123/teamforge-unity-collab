@@ -455,7 +455,7 @@ namespace EunSung.TeamForge
             PrefabLinks.Renewed.Clear();
         }
 
-        private static void NoteReferencesTo(HashSet<GameObject> targets)
+        private static void NoteReferencesTo(HashSet<GameObject> targets, bool alsoTheirOwn = false)
         {
             if (!TracksComponentEdits) return;
             for (var index = 0; index < SceneManager.sceneCount; index++)
@@ -464,7 +464,7 @@ namespace EunSung.TeamForge
                 if (!scene.isLoaded || !TryGetSceneId(scene, out var sceneId) || !AuthoritativeSceneIds.Contains(sceneId)) continue;
                 foreach (var root in scene.GetRootGameObjects())
                     foreach (var component in root.GetComponentsInChildren<Component>(true))
-                        if (component != null && !(component is Transform) && !targets.Contains(component.gameObject) &&
+                        if (component != null && !(component is Transform) && (alsoTheirOwn || !targets.Contains(component.gameObject)) &&
                             ReferencesTo(targets, component) is { } paths) ComponentEdits.Tracker.NoteRenamed(component, paths);
             }
         }

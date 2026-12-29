@@ -1104,6 +1104,9 @@ const HIERARCHY_STRUCTURE_KINDS = Object.freeze(new Set(["create_object", "delet
 
 const changesLength = edits => Array.isArray(edits) &&
   edits.some(edit => !edit.whole && edit.values.some(value => value.path.endsWith(".Array.size")));
+// Adding or removing a Component says anew what all of its type have.
+const replacesValues = (edits, current) => Array.isArray(edits) &&
+  edits.some(edit => edit.whole && current?.some(known => known.type === edit.type));
 
 // The Session revision also advances for every confirmed Transform, so while
 // someone drags an object an Editor is always a few revisions behind. An edit
@@ -1120,7 +1123,8 @@ function hasSeenWhatItEdits(session, message, key, ownRevisions) {
   // Each value it carries stands for itself, and the last writer has it. The elements of a
   // list that someone made longer or shorter stand for that list as it was.
   if (componentValueOfKind(message.kind)?.combine)
-    return seen < session.revision && !(target?.hierarchyRevision > seen && changesLength(message.componentEdits));
+    return seen < session.revision && !(target?.hierarchyRevision > seen &&
+      (changesLength(message.componentEdits) || replacesValues(message.componentEdits, target.componentEdits)));
   if (seen > session.revision) return false;
   // Moving one of several out of a list gives those behind it another place. What a teammate did to that
   // list before was news to the first of them already, and its name is not what a move changes.

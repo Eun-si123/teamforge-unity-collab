@@ -52,7 +52,10 @@ namespace EunSung.TeamForge
         // Nothing else of the row can have changed.
         private static void HandleComponentEditsApplied(HierarchyAppliedMessage message)
         {
-            var isOurs = ComponentEdits.InFlight.Remove(message.requestId ?? string.Empty);
+            var isOurs = ComponentEdits.InFlight.Remove(message.requestId ?? string.Empty, out var sent);
+            // Of several alike, those behind a removed one have another number now, and what refers to them says that number.
+            if (isOurs && sent.Target != null && TeamForgeComponentStructure.HasMoved(sent.Before))
+                NoteReferencesTo(new HashSet<GameObject> { sent.Target }, alsoTheirOwn: true);
             if (message.changedObjects.Length != 1 ||
                 !TeamForgeHierarchyState.TryFromRecord(message.changedObjects[0], out var row, out var error))
             {
@@ -133,8 +136,16 @@ namespace EunSung.TeamForge
             var failed = BuildSharedComponents(key, state, target, out var unsent);
             foreach (var shared in state.ComponentEdits)
             {
-                // This Editor added or removed one meanwhile, which is sent next.
-                if (unsent.Contains(shared.type)) continue;
+                // This Editor added or removed one meanwhile, which is sent next with the values of all
+                // of its type. What a teammate changed in one that is still here has to be among them.
+                if (unsent.Contains(shared.type))
+                {
+                    if (!TeamForgeComponentEdits.IsRemoval(shared) &&
+                        ComponentEdits.Structure.Recorded(key, target, shared.type, shared.index, shared.count) is { } still &&
+                        TeamForgeComponentProperties.IsShareable(still) && (!ComponentEdits.Tracker.IsChanged(still) || ComponentEdits.Tracker.IsKnown(still)))
+                        WriteSharedComponentEdits(still, state.Materials != null && still is Renderer ? WithoutMaterials(shared) : shared);
+                    continue;
+                }
                 Dictionary<string, string> missing = null;
                 if (failed.TryGetValue(shared.type, out var reason))
                     missing = new Dictionary<string, string> { [string.Empty] = reason };
@@ -186,6 +197,8 @@ namespace EunSung.TeamForge
                 if (shared.whole && !pending.Contains(shared.type)) counts[shared.type] = shared.count;
             if (counts.Count == 0 || TeamForgeComponentStructure.Matches(target, counts)) return new Dictionary<string, string>();
             var hadLayout = target.transform is RectTransform;
+            // What waits for one of these can be written once it is here.
+            RetryWaitingComponentEdits();
             return ApplyRemotely(() =>
             {
                 var failed = TeamForgeComponentStructure.Build(target, counts);
