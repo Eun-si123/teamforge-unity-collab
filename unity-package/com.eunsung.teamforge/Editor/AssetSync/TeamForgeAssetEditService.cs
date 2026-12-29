@@ -634,7 +634,9 @@ namespace EunSung.TeamForge
             }
             var applied = TeamForgeProtocol.Deserialize<AssetEditAppliedMessage>(json);
             if (applied == null) return;
-            if (_inFlight != null && applied.requestId == _inFlight.RequestId && applied.connectionId == _connection)
+            if (applied.asset == TeamForgeSharedFolders.Reference)
+                Apply(new TeamForgeAssetEditDto { asset = applied.asset, assetType = applied.assetType, values = applied.values }, false, applied.connectionId == _connection);
+            else if (_inFlight != null && applied.requestId == _inFlight.RequestId && applied.connectionId == _connection)
             {
                 SettleTaken(_inFlight);
                 _inFlight = null;
@@ -732,11 +734,16 @@ namespace EunSung.TeamForge
             foreach (var made in TeamForgeSharedParts.Make(wanted)) Entries.Remove(made);
         }
 
-        private static void Apply(TeamForgeAssetEditDto edit, bool snapshot)
+        private static void Apply(TeamForgeAssetEditDto edit, bool snapshot, bool isOwn = false)
         {
             if (!TeamForgeAssetEdits.AreValid(edit))
             {
                 TeamForgeDiagnostics.Warning("Rejected invalid asset values.");
+                return;
+            }
+            if (edit.asset == TeamForgeSharedFolders.Reference)
+            {
+                TeamForgeSharedFolders.OnShared(edit, isOwn);
                 return;
             }
             var values = edit.values;
