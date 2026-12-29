@@ -20,7 +20,8 @@ RECEIPTS = ROOT / '.github' / 'agent-inspections'
 SOURCE = {'.py', '.mjs', '.js', '.ts', '.tsx', '.cs', '.kt', '.java', '.go', '.sh'}
 TEST_NAME = re.compile(r'(^|/)(tests?/|__tests__/|test_[^/]+\.|[^/]*[._-]test\.|[^/]*Tests?\.)', re.I)
 FLAG = re.compile(r'\b(TODO|FIXME|HACK)\b')
-API_PAGE_CAP = 3
+API_PAGE_SIZE = 100  # GitHub REST per_page maximum
+PR_FILE_LIMIT = 3000  # GitHub REST list-pull-request-files response limit
 
 
 def git(*args, check=True):
@@ -112,44 +113,64 @@ def api(path):
         raise RuntimeError('GitHub live read failed; no task may be claimed') from ex
 
 
+def paginated_list(path, label, identity, *, limit=None):
+    """Read numeric REST pages until complete; repeated rows are inconclusive."""
+    rows, seen = [], set()
+    separator = '&' if '?' in path else '?'
+    page = 1
+    while True:
+        batch = api(f'{path}{separator}per_page={API_PAGE_SIZE}&page={page}')
+        if not isinstance(batch, list) or len(batch) > API_PAGE_SIZE:
+            raise RuntimeError(f'{label} response is invalid; fail closed')
+        for entry in batch:
+            key = entry.get(identity) if isinstance(entry, dict) else None
+            valid = (isinstance(key, str) and bool(key)) if identity == 'filename' else (type(key) is int and key > 0)
+            if not valid:
+                raise RuntimeError(f'{label} entry lacks a valid {identity}; fail closed')
+            if key in seen:
+                raise RuntimeError(f'{label} repeated identity; snapshot incomplete; fail closed')
+            seen.add(key)
+            rows.append(entry)
+        if limit is not None and len(rows) >= limit:
+            if len(rows) > limit:
+                raise RuntimeError(f'{label} exceeds documented API limit; fail closed')
+            return rows
+        if len(batch) < API_PAGE_SIZE:
+            return rows
+        page += 1
+
+
 def open_prs(repo):
-    pulls = []
-    for page in range(1, API_PAGE_CAP + 1):
-        batch = api(f'repos/{repo}/pulls?state=open&per_page=100&page={page}')
-        if not isinstance(batch, list):
-            raise RuntimeError('Unexpected PR response')
-        pulls.extend(batch)
-        if len(batch) < 100:
-            return pulls
-    raise RuntimeError('Open PR list truncated; fail closed')
+    return paginated_list(f'repos/{repo}/pulls?state=open', 'Open PR list', 'number')
 
 
 def pr_areas(repo, prs, cfg, *, detail_area=None):
     """Classify both sides of open PR changes, refusing incomplete metadata."""
     occupied = {area: [] for area in cfg['areas']}
     for pr in prs:
+        path = f'repos/{repo}/pulls/{pr["number"]}'
+        label = f'PR #{pr["number"]} file'
+        entries = paginated_list(path + '/files', label, 'filename', limit=PR_FILE_LIMIT)
+        if len(entries) == PR_FILE_LIMIT:
+            # GitHub stops at 3,000 even when the PR is larger. The open-PR
+            # list lacks changed_files; compare the exact observed revision.
+            detail = api(path)
+            if (not isinstance(detail, dict) or detail.get('changed_files') != len(entries)
+                    or any(not (pr.get(side) or {}).get('sha')
+                           or (pr.get(side) or {}).get('sha') != (detail.get(side) or {}).get('sha')
+                           for side in ('head', 'base'))):
+                raise RuntimeError(f'{label} list at API limit is not proven complete for the observed revision; fail closed')
         files = []
-        for page in range(1, API_PAGE_CAP + 1):
-            batch = api(f'repos/{repo}/pulls/{pr["number"]}/files?per_page=100&page={page}')
-            if not isinstance(batch, list):
-                raise RuntimeError(f'PR #{pr["number"]} file response is invalid; fail closed')
-            for entry in batch:
-                name = entry.get('filename') if isinstance(entry, dict) else None
-                if not isinstance(name, str) or not name:
-                    raise RuntimeError(f'PR #{pr["number"]} file entry lacks a valid filename; fail closed')
-                files.append(name)
-                # A rename removes the old path even when its destination is elsewhere.
-                if entry.get('status') == 'renamed' or 'previous_filename' in entry:
-                    previous = entry.get('previous_filename')
-                    if not isinstance(previous, str) or not previous:
-                        raise RuntimeError(f'PR #{pr["number"]} file rename lacks a valid previous filename; fail closed')
-                    files.append(previous)
-            if len(batch) < 100:
-                break
-        else:
-            raise RuntimeError(f'PR #{pr["number"]} file list truncated; fail closed')
+        for entry in entries:
+            files.append(entry['filename'])
+            # A rename removes the old path even when its destination is elsewhere.
+            if entry.get('status') == 'renamed' or 'previous_filename' in entry:
+                previous = entry.get('previous_filename')
+                if not isinstance(previous, str) or not previous:
+                    raise RuntimeError(f'{label} rename lacks a valid previous filename; fail closed')
+                files.append(previous)
         if not files:
-            raise RuntimeError(f'PR #{pr["number"]} file list is empty; fail closed')
+            raise RuntimeError(f'{label} list is empty; fail closed')
         for area, paths in cfg['areas'].items():
             if not any(belongs(name, paths) for name in files):
                 continue
@@ -163,6 +184,7 @@ def pr_areas(repo, prs, cfg, *, detail_area=None):
                            paths=sorted({name for name in files if belongs(name, paths)}))
             occupied[area].append(row)
     return occupied
+
 
 def nul_git_paths(*args):
     run = subprocess.run(['git', '--no-optional-locks', '-C', str(ROOT), *args],
@@ -269,9 +291,7 @@ def preflight(area, branch, issue):
         info = api(f'repos/{repo}/issues/{issue}')
         if info.get('state') != 'open' or 'pull_request' in info:
             raise RuntimeError('Issue is not an open, independently scoped Issue')
-        comments = api(f'repos/{repo}/issues/{issue}/comments?per_page=100')
-        if len(comments) == 100:
-            raise RuntimeError('Comments possibly truncated; inspect manually')
+        comments = paginated_list(f'repos/{repo}/issues/{issue}/comments', 'Issue comments', 'id')
         if any('agent-claim' in str(c.get('body', '')).lower() for c in comments):
             return {'result': 'CLAIM_HISTORY_CHECK_MANUALLY', 'area': area}
         if any(re.search(r'(?<!\d)#' + str(issue) + r'(?!\d)', str(p.get('body', '')) + ' ' + str(p.get('title', ''))) for p in prs):
