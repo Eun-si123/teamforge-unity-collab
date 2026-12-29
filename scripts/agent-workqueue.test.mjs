@@ -328,3 +328,45 @@ test("focused workqueue check refuses incomplete pull or claim pages", async t =
   incomplete = "issues/42/comments";
   await assert.rejects(runCli(args), /No claim can be inferred/);
 });
+
+test("audit reports observed PR references even on non-ready issues without extra claim reads", () => {
+  const issues = [makeIssue(10, marker()), makeIssue(11, marker("p0", "needs-field-test")),
+    makeIssue(12), makeIssue(13, marker())];
+  const pulls = [{number: 99, state: "open", title: "Work for #10 and #11", body: ""}];
+  const report = summarizeAudit(issues, pulls, {"13": []}, time);
+  assert.equal(report.counts.activeOrConflicting, 2);
+  assert.equal(report.counts.triageOrBlocked, 1);
+  assert.equal(report.counts.claimChecksPerformed, 1);
+  assert.equal(report.counts.noClaimObserved, 1);
+  assert.equal(report.counts.uncertain, 0);
+  assert.equal(report.issues.find(row => row.issue === 11).result, "OPEN_PR_REFERENCE_OBSERVED");
+  assert.equal(report.issues.find(row => row.issue === 10).result, "OPEN_PR_REFERENCE_OBSERVED");
+});
+
+test("focused queue reads beyond 500 pull rows and rejects repeated page identity", async t => {
+  let repeat = false;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    const endpoint = url.pathname.replace("/repos/example/repo/", "");
+    const page = Number(url.searchParams.get("page"));
+    calls.push(endpoint + url.search);
+    let payload;
+    if (endpoint === "pulls") {
+      payload = page <= 5 ? Array.from({length: 100}, (_, i) => ({
+        number: (repeat ? 0 : (page - 1) * 100) + i + 1000,
+        state: "open", title: "Other work", body: ""
+      })) : [{number: 1500, state: "open", title: "Fixes #42", body: ""}];
+    } else if (endpoint === "issues/42") payload = makeIssue(42, marker());
+    else if (endpoint === "issues/42/comments") payload = [];
+    else throw Error("Unexpected request");
+    return {ok: true, json: async () => payload};
+  });
+  const args = ["check", "--repo", "example/repo", "--issue", "42"];
+  const row = await runCli(args);
+  assert.deepEqual(row.check.activePRs.map(p => p.number), [1500]);
+  assert.equal(calls.filter(p => p.startsWith("pulls?")).length, 6);
+  repeat = true; calls.length = 0;
+  await assert.rejects(runCli(args), /repeated or invalid list identity/i);
+  assert.equal(calls.length, 2);
+});
