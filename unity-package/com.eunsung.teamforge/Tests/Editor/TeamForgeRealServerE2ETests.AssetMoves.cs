@@ -265,6 +265,42 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
+        public void AFolderThatATeammateDraggedElsewhereIsStillThatFolder()
+        {
+            using (var folder = new MovesFolder())
+            {
+                var walls = AssetDatabase.CreateFolder(folder.Path, "Walls");
+                var old = AssetDatabase.CreateFolder(folder.Path + "/Walls", "Old");
+                var (red, blue, stays) = (folder.Material("Walls/Red"), folder.Material("Walls/Old/Blue"), folder.Material("Stays"));
+                folder.TeammateMoves((red, "Level/Walls/Red.mat"), (blue, "Level/Walls/Old/Blue.mat"));
+                folder.Place(2);
+                Assert.That((folder.PlaceOf(red), folder.PlaceOf(blue), folder.PlaceOf(stays)),
+                    Is.EqualTo(("Level/Walls/Red.mat", "Level/Walls/Old/Blue.mat", "Stays.mat")));
+                Assert.That((folder.PlaceOf(walls), folder.PlaceOf(old)), Is.EqualTo(("Level/Walls", "Level/Walls/Old")));
+
+                // A part of it goes on alone, and the rest stays in the folder that it was in.
+                folder.TeammateMoves((blue, "Level/Bricks/Blue.mat"));
+                folder.Place(2);
+                Assert.That((folder.PlaceOf(old), folder.PlaceOf(walls), folder.PlaceOf(red)), Is.EqualTo(("Level/Bricks", "Level/Walls", "Level/Walls/Red.mat")));
+            }
+        }
+
+        [Test]
+        public void MoreOfALargeFolderIsWaitedFor()
+        {
+            using (var folder = new MovesFolder())
+            {
+                var next = typeof(TeamForgeAssetMoves).GetField("_nextTry", BindingFlags.Static | BindingFlags.NonPublic);
+                (string, string)[] Moves(int count) => Enumerable.Range(1, count).Select(index => (index.ToString("x32"), $"Many/{index}.mat")).ToArray();
+                next.SetValue(null, 0.0);
+                folder.TeammateMoves(Moves(49));
+                Assert.That((double)next.GetValue(null), Is.LessThanOrEqualTo(EditorApplication.timeSinceStartup));
+                folder.TeammateMoves(Moves(50));
+                Assert.That((double)next.GetValue(null), Is.GreaterThan(EditorApplication.timeSinceStartup));
+            }
+        }
+
+        [Test]
         public void AFolderWithAnUnknownFileInItIsNotMovedByHalf()
         {
             using (var folder = new MovesFolder())
