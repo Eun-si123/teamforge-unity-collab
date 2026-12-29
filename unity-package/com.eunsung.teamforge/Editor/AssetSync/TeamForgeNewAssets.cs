@@ -225,6 +225,7 @@ namespace EunSung.TeamForge
             public TeamForgeSharedPackages.Kept packages;
             public TeamForgeSharedParts.Kept parts;
             public TeamForgeMediaAssets.Kept media;
+            public TeamForgeDiskEdits.Kept disk;
         }
 
         internal static Kept Keep()
@@ -265,6 +266,7 @@ namespace EunSung.TeamForge
             kept.deletes = TeamForgeSharedDeletes.Keep();
             kept.packages = TeamForgeSharedPackages.Keep();
             kept.parts = TeamForgeSharedParts.Keep();
+            kept.disk = TeamForgeDiskEdits.Keep();
             return kept;
         }
 
@@ -292,6 +294,7 @@ namespace EunSung.TeamForge
             TeamForgeSharedPackages.Restore(kept.packages);
             TeamForgeSharedParts.Restore(kept.parts);
             TeamForgeMediaAssets.Restore(kept.media);
+            TeamForgeDiskEdits.Restore(kept.disk);
         }
 
         internal static void Start()
@@ -505,6 +508,7 @@ namespace EunSung.TeamForge
         {
             var made = new List<string>();
             var written = new List<string>();
+            var back = new List<string>();
             foreach (var path in imported)
             {
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal) || AssetDatabase.IsValidFolder(path)) continue;
@@ -528,10 +532,10 @@ namespace EunSung.TeamForge
                     _known.Remove(guid);
                 }
                 var isNew = _known.Add(guid);
-                TeamForgeSharedParts.NoteImported(guid, path);
+                TeamForgeSharedParts.NoteImported(guid, path, isWrittenOutside);
                 if (TeamForgeMediaAssets.Note(guid, path, isNew))
                 {
-                    if (isBack) ShareAgain(guid);
+                    if (isBack) back.Add(guid);
                     continue;
                 }
                 if (isNew)
@@ -541,7 +545,11 @@ namespace EunSung.TeamForge
                     else if (!IsScene(path) && !TeamForgeMediaFiles.IsMedia(path)) NoteOtherKind(path);
                 }
                 // Those who deleted theirs as well, and who joins later, do not have it any more.
-                else if (isBack) ShareAgain(guid);
+                else if (isBack)
+                {
+                    back.Add(guid);
+                    if (!IsWhole(path)) TeamForgeAssetEditService.NoteRestored(path);
+                }
                 else if (Shared.TryGetValue(guid, out var shared))
                 {
                     // Unity also imports a file again when something it uses changed.
@@ -552,8 +560,14 @@ namespace EunSung.TeamForge
                 else if (IsWhole(path)) NoteUnread(guid, path);
                 else if (isWrittenOutside && !OnlyHere.Contains(guid)) written.Add(path);
             }
-            if (written.Count > MaximumAtOnce) NoteTooMany(written.Count);
-            else foreach (var path in written) TeamForgeAssetEditService.NoteWrittenOutside(path);
+            if (back.Count + written.Count > MaximumAtOnce) TeamForgeAssetEditService.Notice("many written", $"{back.Count + written.Count} files were restored or written together, " +
+                "and that is not sent to teammates. They get it with the next Project Baseline.",
+                $"파일 {back.Count + written.Count}개가 한꺼번에 되돌아오거나 바뀌어서 팀원에게 보내지 않았습니다. Host가 Project를 다시 올리면 전달됩니다.");
+            else
+            {
+                foreach (var guid in back) ShareAgain(guid);
+                foreach (var path in written) TeamForgeAssetEditService.NoteWrittenOutside(path);
+            }
             TeamForgeMediaAssets.SendNoted();
             AddUnique(ToSend, AdmitImports(made, MaximumAtOnce, Shared.ContainsKey, DeferredText));
 
@@ -973,7 +987,7 @@ namespace EunSung.TeamForge
                 {
                     SentByRequest.Remove(applied.requestId);
                     Unanswered.Remove(sent.Guid);
-                    Back.Remove(sent.Guid);
+                    if (Back.Remove(sent.Guid) && !IsWhole(applied.path)) TeamForgeAssetEditService.ShareAll(applied.asset);
                     ForgetDeferred(sent.Guid);
                     TeamForgeDifferences.Remove(sent.Guid);
                     Offered[sent.Guid] = applied.asset;
@@ -1104,6 +1118,9 @@ namespace EunSung.TeamForge
                         replaced |= IsPrefab(here);
                         continue;
                     }
+                    // Changed by a teammate since it was deleted here, and nobody is to delete that.
+                    if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid);
+                    if (!isWhole) TeamForgeAssetEditService.Forget(file.asset);
                     // Moved since. A new name comes after that: Unity writes it into the file.
                     var place = TeamForgeAssetMoves.PathOf(guid, file.path);
                     var folder = place.Substring(0, place.LastIndexOf('/'));

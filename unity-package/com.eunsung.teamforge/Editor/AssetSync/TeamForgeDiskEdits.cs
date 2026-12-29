@@ -17,8 +17,6 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, DateTime> Written = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         // By GUID: the time of the file that is known.
         private static readonly Dictionary<string, DateTime> Seen = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        // Scripts were compiled, and what was written before that was looked at then.
-        private static readonly DateTime LoadedUtc = DateTime.UtcNow;
 
         internal static void Clear()
         {
@@ -26,13 +24,42 @@ namespace EunSung.TeamForge
             Seen.Clear();
         }
 
-        internal static void NoteWritten(string guid) => Written[guid] = DateTime.UtcNow;
+        // For after scripts have compiled. What was written together with one is imported only then.
+        [Serializable]
+        internal sealed class Kept
+        {
+            public List<string> written = new List<string>();
+            public List<long> writtenTicks = new List<long>();
+            public List<string> seen = new List<string>();
+            public List<long> seenTicks = new List<long>();
+        }
+
+        internal static Kept Keep()
+        {
+            var kept = new Kept();
+            foreach (var pair in Written) { kept.written.Add(pair.Key); kept.writtenTicks.Add(pair.Value.Ticks); }
+            foreach (var pair in Seen) { kept.seen.Add(pair.Key); kept.seenTicks.Add(pair.Value.Ticks); }
+            return kept;
+        }
+
+        internal static void Restore(Kept kept)
+        {
+            if (kept == null) return;
+            for (var index = 0; index < kept.written.Count; index++) Written[kept.written[index]] = new DateTime(kept.writtenTicks[index], DateTimeKind.Utc);
+            for (var index = 0; index < kept.seen.Count; index++) Seen[kept.seen[index]] = new DateTime(kept.seenTicks[index], DateTimeKind.Utc);
+        }
+
+        internal static void NoteWritten(string guid)
+        {
+            Written[guid] = DateTime.UtcNow;
+            TeamForgeAssetEditService.NoteSaved(guid);
+        }
 
         // For each import of it. Unity also imports a file again that nobody wrote.
         internal static bool IsOutside(string guid, string path, DateTime startedUtc)
         {
             var time = File.GetLastWriteTimeUtc(path);
-            if (time <= startedUtc || time <= LoadedUtc || (Seen.TryGetValue(guid, out var seen) && seen == time)) return false;
+            if (time <= startedUtc || (Seen.TryGetValue(guid, out var seen) && seen == time)) return false;
             Seen[guid] = time;
             return !(Written.Remove(guid, out var written) && time < written.AddMinutes(SaveMinutes));
         }

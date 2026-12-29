@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -30,6 +31,8 @@ namespace EunSung.TeamForge
             // What everyone has, as far as this Editor knows. Null until seen.
             internal Values Shared;
             internal bool Changed;
+            // What its file has while something in it is not saved.
+            internal Values OnDisk;
             // Added to its file since, or taken out of it, which its type then says.
             internal bool IsMade;
             internal string Gone;
@@ -120,6 +123,8 @@ namespace EunSung.TeamForge
             public string gone;
             public string sceneHash;
             public List<TeamForgeComponentValueDto> shared = new List<TeamForgeComponentValueDto>();
+            public bool isUnsaved;
+            public List<TeamForgeComponentValueDto> onDisk = new List<TeamForgeComponentValueDto>();
         }
 
         private const string KeptKey = "TeamForge.AssetEdits.Kept";
@@ -185,9 +190,9 @@ namespace EunSung.TeamForge
             {
                 if (pair.Value.Shared == null && !pair.Value.Changed) continue;
                 var entry = new KeptEntry { reference = pair.Key, changed = pair.Value.Changed, isKnown = pair.Value.Shared != null,
-                    isMade = pair.Value.IsMade, gone = pair.Value.Gone, sceneHash = pair.Value.SceneHash };
-                if (entry.isKnown) foreach (var value in pair.Value.Shared)
-                    entry.shared.Add(new TeamForgeComponentValueDto { path = value.Key, kind = value.Value.Kind, value = value.Value.Text });
+                    isMade = pair.Value.IsMade, gone = pair.Value.Gone, sceneHash = pair.Value.SceneHash, isUnsaved = pair.Value.OnDisk != null };
+                if (entry.isKnown) foreach (var value in pair.Value.Shared) entry.shared.Add(DtoOf(value.Key, value.Value));
+                if (entry.isUnsaved) foreach (var value in pair.Value.OnDisk) entry.onDisk.Add(DtoOf(value.Key, value.Value));
                 kept.entries.Add(entry);
             }
             return kept;
@@ -208,10 +213,15 @@ namespace EunSung.TeamForge
             TeamForgeNewAssets.Restore(kept.files);
             foreach (var entry in kept.entries)
             {
-                var values = new Values(StringComparer.Ordinal);
-                foreach (var value in entry.shared) values[value.path] = new TeamForgePropertyValue(value.kind, value.value);
+                Values ValuesOf(List<TeamForgeComponentValueDto> list)
+                {
+                    var values = new Values(StringComparer.Ordinal);
+                    foreach (var value in list) values[value.path] = new TeamForgePropertyValue(value.kind, value.value);
+                    return values;
+                }
                 // The asset is found when it is needed.
-                Entries[entry.reference] = new Entry { Shared = entry.isKnown ? values : null, Changed = entry.changed, IsMade = entry.isMade,
+                Entries[entry.reference] = new Entry { Shared = entry.isKnown ? ValuesOf(entry.shared) : null, Changed = entry.changed, IsMade = entry.isMade,
+                    OnDisk = entry.isUnsaved ? ValuesOf(entry.onDisk) : null,
                     Gone = string.IsNullOrEmpty(entry.gone) ? null : entry.gone, SceneHash = string.IsNullOrEmpty(entry.sceneHash) ? null : entry.sceneHash };
                 _anyChanged |= entry.changed;
             }
@@ -298,8 +308,27 @@ namespace EunSung.TeamForge
                 // Without a connection, only a change to what this Editor saw before can be told from what
                 // teammates did meanwhile. A tool changes one that nobody selected, and its file has what it was.
                 if (_connection.Length == 0) EntryOf(reference, asset).Shared ??= TeamForgeAssetEdits.ReadSaved(asset);
-                NoteChanged(reference, asset);
+                var entry = EntryOf(reference, asset);
+                NoteOnDisk(entry);
+                if (entry.Shared != null || _connection.Length != 0) MarkChanged(reference);
+                else Notice(reference, $"What was changed in '{asset.name}' without a connection is not shared, because TeamForge had not read it before. " +
+                    "Teammates get it with the next Project Baseline.",
+                    $"연결이 끊긴 동안 '{asset.name}'에서 바꾼 것은 공유되지 않습니다. TeamForge가 바꾸기 전 값을 읽지 못했습니다. Host가 Project를 다시 올리면 전달됩니다.");
             }
+        }
+
+        // Before the first change that is not saved. `before` are its values as long as none was changed.
+        private static void NoteOnDisk(Entry entry, Values before = null)
+        {
+            if (entry.OnDisk != null || !AssetDatabase.IsMainAsset(entry.Asset)) return;
+            if (!EditorUtility.IsDirty(entry.Asset)) entry.OnDisk = before;
+            // Not read again and again where that cannot be told.
+            else entry.OnDisk = TeamForgeAssetEdits.ReadSaved(entry.Asset) ?? new Values(StringComparer.Ordinal);
+        }
+
+        internal static void NoteSaved(string guid)
+        {
+            foreach (var pair in Entries) if (pair.Value.OnDisk != null && pair.Key.StartsWith(guid, StringComparison.Ordinal)) pair.Value.OnDisk = null;
         }
 
         // By another program, or by a tool that writes the file itself.
@@ -308,17 +337,53 @@ namespace EunSung.TeamForge
             var asset = AssetDatabase.LoadMainAssetAtPath(path);
             if (_session.Length == 0 || !TeamForgeAssetEdits.IsShareable(asset) || !(TeamForgeAssetReference.Of(asset) is { } reference)) return;
             var entry = EntryOf(reference, asset);
-            if (entry.Shared == null) NoteChanged(reference, asset);
-            else if (!entry.Changed) NoteDifference(reference, entry);
+            var onDisk = entry.OnDisk;
+            entry.OnDisk = null;
+            // Unity took back what was not saved, and that is nobody's edit.
+            if (onDisk != null) PutSharedBack(entry, onDisk);
+            // Then teammates' values of the next snapshot count before these.
+            if (entry.Shared == null) MarkChanged(reference);
+            else NoteDifference(reference, entry);
         }
 
-        private static void NoteChanged(string reference, Object asset)
+        // One that was deleted here has what everyone has, and not what its file had.
+        internal static void NoteRestored(string path)
         {
-            if (EntryOf(reference, asset).Shared != null || _connection.Length != 0) MarkChanged(reference);
-            else Notice(reference, $"What was changed in '{asset.name}' without a connection is not shared, because TeamForge had not read it before. " +
-                "Teammates get it with the next Project Baseline.",
-                $"연결이 끊긴 동안 '{asset.name}'에서 바꾼 것은 공유되지 않습니다. TeamForge가 바꾸기 전 값을 읽지 못했습니다. Host가 Project를 다시 올리면 전달됩니다.");
+            var asset = AssetDatabase.LoadMainAssetAtPath(path);
+            if (asset == null || !(TeamForgeAssetReference.Of(asset) is { } reference) || !Entries.TryGetValue(reference, out var entry)) return;
+            entry.Asset = asset;
+            entry.OnDisk = null;
+            PutSharedBack(entry, null);
         }
+
+        // Its file went to someone who had deleted it, without what was changed in it during the Session.
+        internal static void ShareAll(string reference)
+        {
+            if (!Entries.TryGetValue(reference, out var entry) || entry.Shared == null) return;
+            entry.Shared = null;
+            MarkChanged(reference);
+        }
+
+        // It is made here anew.
+        internal static void Forget(string reference) => Entries.Remove(reference);
+
+        // Where the file still has what it had before, or everywhere without that.
+        private static void PutSharedBack(Entry entry, Values onDisk)
+        {
+            if (entry.Shared == null || !TeamForgeAssetEdits.IsShareable(entry.Asset) || !(TeamForgeAssetEdits.Read(entry.Asset) is { } now)) return;
+            bool IsAsBefore(string path) => onDisk == null || (now.TryGetValue(path, out var value) ? onDisk.TryGetValue(path, out var had) && had.Equals(value) : !onDisk.ContainsKey(path));
+            var values = new List<TeamForgeComponentValueDto>();
+            foreach (var pair in entry.Shared)
+                if (!pair.Value.IsLocal && IsAsBefore(pair.Key) && !(now.TryGetValue(pair.Key, out var here) && here.Equals(pair.Value))) values.Add(DtoOf(pair.Key, pair.Value));
+            if (values.Count == 0) return;
+            NoteOnDisk(entry, now);
+            // A list has its size before its elements.
+            values = values.OrderBy(value => value.path.EndsWith(".Array.size", StringComparison.Ordinal) ? value.path.Length : int.MaxValue).ToList();
+            using (TeamForgeRemoteApplyScope.Enter()) TeamForgeAssetEdits.Write(entry.Asset, values);
+        }
+
+        private static TeamForgeComponentValueDto DtoOf(string path, TeamForgePropertyValue value) =>
+            new TeamForgeComponentValueDto { path = path, kind = value.Kind, value = value.Text };
 
         // Data that painting a Terrain or a bake writes: too large to send while
         // it changes, and nothing in the Scene shows that teammates lack it.
@@ -859,6 +924,7 @@ namespace EunSung.TeamForge
             Dictionary<string, string> refused;
             // Undoing an older edit of it would bring back what it replaced.
             Undo.ClearUndo(entry.Asset);
+            NoteOnDisk(entry, before);
             using (TeamForgeRemoteApplyScope.Enter()) refused = TeamForgeAssetEdits.Write(entry.Asset, values);
             var after = TeamForgeAssetEdits.Read(entry.Asset);
             if (entry.Shared != null && after != null)

@@ -44,6 +44,12 @@ namespace EunSung.TeamForge.Tests
                 // What Unity saves was noticed as it was edited, so saving a teammate's value is no edit of mine.
                 teammate.EditAsset(id, typeof(Material), ("float:_Metallic", Number, "0.75"));
                 yield return Until(() => paint.GetFloat("_Metallic") == 0.75f, "the teammate's value");
+                // That one is not in the file yet, so what is written into it does not take it back for anyone.
+                File.WriteAllText(path, File.ReadAllText(path).Replace("m_CustomRenderQueue: 2450", "m_CustomRenderQueue: 2000"));
+                AssetDatabase.ImportAsset(path);
+                yield return Until(() => teammate.AssetValue(id, "m_CustomRenderQueue") == "2000" && !TeamForgeAssetEditService.HasUnsent, "what was written next");
+                Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.75f));
+                Assert.That(teammate.AssetValue(id, "float:_Metallic"), Is.EqualTo("0.75"));
                 AssetDatabase.SaveAssets();
                 teammate.EditAsset(id, typeof(Material), ("float:_Metallic", Number, "0.5"));
                 yield return UntilAssetsAgree(teammate, id, paint);

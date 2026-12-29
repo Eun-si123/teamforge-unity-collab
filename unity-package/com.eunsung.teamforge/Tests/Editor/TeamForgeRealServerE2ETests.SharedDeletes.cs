@@ -166,6 +166,9 @@ namespace EunSung.TeamForge.Tests
                 bool Has(string guid) => !teammate.Deletes.ContainsKey(guid) &&
                     (teammate.Files.Exists(file => file.asset.StartsWith(guid, StringComparison.Ordinal)) || teammate.ContentsOf(guid) != null);
 
+                var paintId = ids[1] + ":2100000";
+                teammate.EditAsset(paintId, typeof(Material), ("float:_Metallic", Number, "0.75"));
+                yield return Until(() => AssetDatabase.LoadAssetAtPath<Material>(paint).GetFloat("_Metallic") == 0.75f, "the teammate's value");
                 teammate.DeleteAssets((ids[0], prefab), (ids[1], paint));
                 yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 2, "the list");
                 TeamForgeSharedDeletes.KeepHere(TeamForgeSharedDeletes.Offers);
@@ -182,6 +185,8 @@ namespace EunSung.TeamForge.Tests
                 Undo.RecordObject(renderer, "Paint");
                 renderer.sharedMaterial = AssetDatabase.LoadAssetAtPath<Material>(paint);
                 yield return Until(() => Has(ids[1]), "the Material that the Wall uses now");
+                yield return Until(() => teammate.Assets[paintId].Count > 1 && !TeamForgeAssetEditService.HasUnsent, "what was changed in it since the Session began");
+                Assert.That(teammate.AssetValue(paintId, "float:_Metallic"), Is.EqualTo("0.75"));
                 Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);
 
                 // Whoever deleted theirs as well gets it again.
