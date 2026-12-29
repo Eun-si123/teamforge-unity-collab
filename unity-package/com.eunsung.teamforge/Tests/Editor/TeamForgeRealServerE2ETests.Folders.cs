@@ -75,10 +75,17 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.IsAnswered, "the teammate's answer");
                 Assert.That(SharedPlaceOf(sounds), Is.EqualTo(home + "/Noise"), "Nothing of the teammate's went back.");
 
+                // Renamed when the connection goes, and again before it is back.
+                Assert.That(AssetDatabase.MoveAsset(home + "/Pictures", home + "/Drawings"), Is.Empty);
+                yield return live.Leave();
+                Assert.That(AssetDatabase.MoveAsset(home + "/Drawings", home + "/Pictures 2"), Is.Empty);
+                yield return live.Connect("ci-folders");
+                yield return Until(() => SharedPlaceOf(images) == home + "/Pictures 2" && PlaceOf(images) == home + "/Pictures 2", "the last name");
+
                 // Made, renamed and deleted without a connection, with a script that compiles in between.
                 yield return live.Leave();
                 var plans = AssetDatabase.CreateFolder(home, "Plans");
-                Assert.That(AssetDatabase.MoveAsset(home + "/Pictures", home + "/Photos"), Is.Empty);
+                Assert.That(AssetDatabase.MoveAsset(home + "/Pictures 2", home + "/Photos"), Is.Empty);
                 TeamForgeNewAssets.Restore(JsonUtility.FromJson<TeamForgeNewAssets.Kept>(JsonUtility.ToJson(TeamForgeNewAssets.Keep())));
                 AssetDatabase.DeleteAsset(home + "/Noise");
                 teammate.PlaceFolders((brushes, home + "/Colors/Pens"));
@@ -86,7 +93,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => SharedPlaceOf(plans) == home + "/Plans" && SharedPlaceOf(images) == home + "/Photos" && SharedPlaceOf(sounds) == null &&
                     PlaceOf(brushes) == home + "/Colors/Pens", "what both did meanwhile");
                 Assert.That(Directory.Exists(home + "/Noise"), Is.False);
-                Assert.That(Directory.Exists(home + "/Pictures"), Is.False);
+                Assert.That(Directory.Exists(home + "/Pictures 2"), Is.False);
 
                 // Who joins later gets what there is.
                 yield return live.LeaveAndReopen();
