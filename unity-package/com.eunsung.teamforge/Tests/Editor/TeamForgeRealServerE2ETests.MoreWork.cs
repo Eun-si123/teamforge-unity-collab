@@ -15,6 +15,9 @@ namespace EunSung.TeamForge.Tests
         private static string[] MadePrefabs(string folder) => AssetDatabase.FindAssets("t:Prefab", new[] { folder }).Distinct()
             .Select(AssetDatabase.GUIDToAssetPath).OrderBy(path => path, StringComparer.Ordinal).ToArray();
 
+        private static GameObject AnyMadePrefab(Round round, System.Random random) =>
+            MadePrefabs(round.folder) is { Length: > 0 } made ? AssetDatabase.LoadAssetAtPath<GameObject>(made[random.Next(made.Length)]) : null;
+
         // What people do besides: Prefabs of their own, Tags, fog, folders, and copies in another Scene.
         private static string WorkOnMoreHere(Scene place, System.Random random, int number, Round round, GameObject tower, ref int done)
         {
@@ -29,16 +32,15 @@ namespace EunSung.TeamForge.Tests
                 case 0:
                 case 1:
                     // Dragged into the Project window. One that is an instance already becomes a Variant.
-                    if (IsPart(target)) break;
+                    if (IsPart(target)) goto case 4;
                     var path = $"{round.folder}/Made {number}.prefab";
                     var isVariant = PrefabUtility.IsOutermostPrefabInstanceRoot(target);
                     PrefabUtility.SaveAsPrefabAssetAndConnect(target, path, InteractionMode.UserAction, out var isMade);
                     return $"make {(isVariant ? "a Variant" : "a Prefab")} 'Made {number}' of '{target.name}'{(isMade ? "" : ", which Unity refuses")}";
                 case 2:
                 case 3:
-                    var made = MadePrefabs(round.folder);
-                    if (made.Length == 0) break;
-                    var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(made[random.Next(made.Length)]);
+                    var prefab = AnyMadePrefab(round, random);
+                    if (prefab == null) goto case 0;
                     var placed = (GameObject)PrefabUtility.InstantiatePrefab(prefab, place);
                     placed.name = "Placed " + number;
                     if (random.Next(2) == 0) placed.transform.SetParent(other.transform, false);
@@ -68,7 +70,7 @@ namespace EunSung.TeamForge.Tests
                     var to = round.HasTwoScenes && CaveOf(round).isLoaded && random.Next(2) == 0 ? CaveOf(round) : SceneManager.GetSceneByPath(round.scene);
                     // As Copy and Paste does, of two at once.
                     var copies = new[] { target, other }.Distinct().Where(item => !IsPart(item) && !(item == other && other.transform.IsChildOf(target.transform))).ToArray();
-                    if (copies.Length == 0) break;
+                    if (copies.Length == 0) goto case 4;
                     foreach (var item in copies)
                     {
                         var copy = UnityEngine.Object.Instantiate(item);
@@ -83,7 +85,7 @@ namespace EunSung.TeamForge.Tests
                 case 9 when tower != null && AllIn(place).FirstOrDefault(item => PrefabUtility.IsOutermostPrefabInstanceRoot(item)) is { } instance:
                     // One value of an instance, back to what the Prefab has, or into it.
                     var changes = PrefabUtility.GetObjectOverrides(instance).Where(one => one.instanceObject is Component && !(one.instanceObject is Transform)).ToArray();
-                    if (changes.Length == 0) break;
+                    if (changes.Length == 0) goto case 5;
                     var change = changes[random.Next(changes.Length)];
                     var name = change.instanceObject.GetType().Name;
                     if (random.Next(2) == 0) change.Revert(InteractionMode.UserAction);
@@ -101,8 +103,9 @@ namespace EunSung.TeamForge.Tests
                 text.Append($"{path} {AssetDatabase.AssetPathToGUID(path)}\n");
                 if (AssetDatabase.LoadAssetAtPath<GameObject>(path) is { } prefab) add(prefab.transform, "    ");
             }
+            // Two people who make a folder of the same name at once each keep the GUID of their own.
             foreach (var path in AssetDatabase.FindAssets("t:Folder", new[] { round.folder }).Select(AssetDatabase.GUIDToAssetPath).Distinct().OrderBy(path => path, StringComparer.Ordinal))
-                text.Append($"{path} {AssetDatabase.AssetPathToGUID(path)} {Directory.Exists(path)}\n");
+                text.Append($"{path} {Directory.Exists(path)}\n");
             text.Append($"fog {RenderSettings.fog} {Math.Round(RenderSettings.fogDensity, 5)} {Math.Round(RenderSettings.ambientIntensity, 3)}\n");
         }
     }

@@ -281,10 +281,10 @@ namespace EunSung.TeamForge.Tests
                 var isCave = round.HasTwoScenes && random.Next(2) == 0 && CaveOf(round).isLoaded;
                 var place = isCave ? CaveOf(round) : scene;
                 var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
-                    : round.HasMore && random.Next(3) == 0 ? WorkOnMoreHere(place, random, number, round, tower, ref done)
+                    : round.HasMore && random.Next(5) < 2 ? WorkOnMoreHere(place, random, number, round, tower, ref done)
                     : round.HasTwoScenes && random.Next(5) == 0 ? WorkOnScenesHere(scene, random, round, ref done)
                     : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(place, random, number, round, ref done)
-                    : WorkHere(place, random, number, round.Work, tower, ref done);
+                    : WorkHere(place, random, number, round.Work, tower != null && round.HasMore && random.Next(2) == 0 ? AnyMadePrefab(round, random) ?? tower : tower, ref done);
                 if (isCave) what += " in the other Scene";
                 // Unity works out where a moved UI object is anchored when that is read, or later in
                 // the frame. Until then it sees no change to it.
