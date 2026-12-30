@@ -40,7 +40,7 @@ namespace EunSung.TeamForge.Tests
         // A teammate's Game view has another size, and so have the places that their Layout Group gives.
         [TestCase(false)]
         [TestCase(true)]
-        public void WhatALayoutGroupPlacesStaysWhereTheGroupOfThisEditorPutsIt(bool isRaw)
+        [Category("Trial")] public void WhatALayoutGroupPlacesStaysWhereTheGroupOfThisEditorPutsIt(bool isRaw)
         {
             var canvas = new GameObject("Canvas", typeof(Canvas));
             try
