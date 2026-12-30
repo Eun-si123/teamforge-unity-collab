@@ -205,7 +205,7 @@ public static class RuntimeLayoutVerifier
             var current = pending.Pop();
             foreach (var entry in new DirectoryInfo(current).EnumerateFileSystemInfos())
             {
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                if (CloudFolder.IsLink(entry.FullName, entry.Attributes))
                 {
                     throw new InvalidDataException("The runtime contains a symbolic link or reparse point.");
                 }
