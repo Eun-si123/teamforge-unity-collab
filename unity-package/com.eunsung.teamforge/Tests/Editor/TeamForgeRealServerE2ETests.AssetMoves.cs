@@ -104,7 +104,7 @@ namespace EunSung.TeamForge.Tests
                 var secondGuid = AssetDatabase.AssetPathToGUID(secondPath);
                 yield return Until(() => teammate.ContentsOf(secondGuid) != null, "the second file");
                 var newGuid = Guid.NewGuid().ToString("N");
-                teammate.MakeMedia(newGuid, secondPath, new byte[] { 66 }, TeamForgeMediaFiles.ReadMeta(secondPath));
+                teammate.MakeMedia(newGuid, secondPath, new byte[] { 66 }, TeamForgeMediaFiles.ReadMeta(secondPath).Replace(secondGuid, newGuid));
                 yield return Until(() => PlaceOf(newGuid) == secondPath.Insert(secondPath.LastIndexOf('.'), " 1"), "the new file beside the other");
                 bool IsListed() => System.Linq.Enumerable.Any(TeamForgeDifferences.Items, item => item.english.Contains(secondPath));
                 Assert.That(IsListed(), Is.True);
