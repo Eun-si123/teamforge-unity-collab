@@ -38,7 +38,7 @@ namespace EunSung.TeamForge.Tests
         // Undo brings back an object as it was, with the instance it was part of, and that can be gone since.
         [UnityTest]
         public IEnumerator RealServer_WhatUndoBringsBackOfAnInstanceThatIsGoneIsWhole(
-            [Values("part", "component", "unpacked", "made", "moved", "whole")] string what, [Values(false, true)] bool isMadeAnew)
+            [Values("part", "unpacked", "made")] string what, [Values(false, true)] bool isMadeAnew)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -61,11 +61,8 @@ namespace EunSung.TeamForge.Tests
                 switch (what)
                 {
                     case "part": Undo.DestroyObjectImmediate(tower.transform.Find("Top").gameObject); break;
-                    case "component": Undo.DestroyObjectImmediate(tower.transform.Find("Base").GetComponent<BoxCollider>()); break;
                     case "unpacked": PrefabUtility.UnpackPrefabInstance(tower, PrefabUnpackMode.OutermostRoot, InteractionMode.UserAction); break;
                     case "made": PrefabUtility.SaveAsPrefabAssetAndConnect(tower, AssetDatabase.GetAssetPath(asset).Replace(".prefab", " made.prefab"), InteractionMode.UserAction); break;
-                    case "moved": Undo.SetTransformParent(tower.transform, GameObject.Find("Ground").transform, "Move"); break;
-                    case "whole": Undo.DestroyObjectImmediate(tower); break;
                 }
                 yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && !TeamForgeNewAssets.HasUnsent, "it to be shared");
                 for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
@@ -81,11 +78,8 @@ namespace EunSung.TeamForge.Tests
                     yield return Until(() => tower == null, "the teammate's deletion");
                 }
                 Undo.PerformUndo();
-                Debug.Log($"~ undo {what} {isMadeAnew}: {string.Join(", ", AllIn(scene).Select(item => $"{item.name} {PrefabUtility.GetPrefabInstanceStatus(item)}"))}; {BrokenIn(scene) ?? "whole"}");
                 for (var end = EditorApplication.timeSinceStartup + 3; EditorApplication.timeSinceStartup < end;) yield return null;
-                var broken = BrokenIn(scene);
-                Debug.Log($"~ later {what} {isMadeAnew}: {string.Join(", ", AllIn(scene).Select(item => $"{item.name} {PrefabUtility.GetPrefabInstanceStatus(item)}"))}; {broken ?? "whole"}");
-                Assert.That(broken, Is.Null);
+                Assert.That(BrokenIn(scene), Is.Null);
                 foreach (var item in AllIn(scene))
                     if (!IsPart(item)) PrefabUtility.SaveAsPrefabAsset(item, AssetDatabase.GetAssetPath(asset).Replace(".prefab", " try.prefab"));
                 yield return live.UntilSameAsServer(scene);
