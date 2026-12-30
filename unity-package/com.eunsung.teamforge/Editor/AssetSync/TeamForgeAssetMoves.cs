@@ -527,7 +527,11 @@ namespace EunSung.TeamForge
                     var here = AssetDatabase.GUIDToAssetPath(guid);
                     TeamForgeNewAssets.NoteRenamed(guid, here, before[index].Version);
                     if (!before[index].IsUnsent) TeamForgeMediaAssets.NoteMoved(guid, here, before[index].Stamp);
-                    if (!TryGetPlace(guid, out var place) || here != place) Elsewhere[guid] = here;
+                    if (!TryGetPlace(guid, out var place) || here != place)
+                    {
+                        Elsewhere[guid] = here;
+                        if (isLast) Beside.Add(guid);
+                    }
                     else
                     {
                         Elsewhere.Remove(guid);

@@ -142,6 +142,8 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(PlaceOf(imageGuid), Is.EqualTo(takenPath.Insert(takenPath.LastIndexOf('.'), " 1")), "It does not get another number.");
                 Assert.That((teammate.Files.Count, teammate.MovesHeard), Is.EqualTo((files, heard)));
+                Assert.That(AssetDatabase.DeleteAsset(takenPath), Is.True);
+                yield return Until(() => PlaceOf(imageGuid) == takenPath, "the image at its place, which is free now");
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var guid in new[] { paintGuid, clipGuid, imageGuid, takenGuid }) AssetDatabase.DeleteAsset(PlaceOf(guid));
                 foreach (var folder in new[] { newFolder, theirFolder }) AssetDatabase.DeleteAsset(folder);
