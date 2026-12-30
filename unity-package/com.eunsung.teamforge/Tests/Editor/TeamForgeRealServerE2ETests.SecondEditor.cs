@@ -38,7 +38,7 @@ namespace EunSung.TeamForge.Tests
             public string scene, cave = string.Empty, prefab, folder, project, session;
             public int seed;
             internal int Work => seed % 2000;
-            internal bool HasFiles => seed / 2000 % 2 != 0;
+            internal bool HasFiles => seed / 2000 % 2 != 0 || HasMore;
             internal bool HasComponents => seed % 100000 >= 4000;
             internal bool HasTwoScenes => seed % 1000000 >= 100000;
             // And one of them is renamed and put into other folders.
@@ -46,7 +46,9 @@ namespace EunSung.TeamForge.Tests
             internal bool Reloads => seed % 10000000 >= 1000000;
             internal bool Restarts => seed % 10000000 >= 2000000;
             // Something does not fit together now and then, and each joins again by itself.
-            internal bool HasStops => seed >= 10000000;
+            internal bool HasStops => seed / 10000000 % 2 != 0;
+            // Prefabs of their own, Tags, fog and folders.
+            internal bool HasMore => seed >= 20000000;
             // Where it is now.
             internal string Cave => AssetDatabase.GUIDToAssetPath(cave);
         }
@@ -101,7 +103,7 @@ namespace EunSung.TeamForge.Tests
                 var cave = new Round { seed = seed }.HasTwoScenes ? BuildCaveOfTwo(scene, live.Folder + "/Cave.unity") : string.Empty;
                 var round = new Round { scene = scene.path, cave = cave, prefab = tower == null ? string.Empty : AssetDatabase.GetAssetPath(tower), folder = folder, project = live.ProjectId, session = live.SessionId, seed = seed };
                 // Unity says so when a Component cannot be added or gets a value it does not take.
-                LogAssert.ignoreFailingMessages = round.HasComponents;
+                LogAssert.ignoreFailingMessages = round.HasComponents || round.HasMore;
                 // One that a failed test left in the middle of its round never gets to this one.
                 if (_second?.IsWaiting == false) CloseSecondEditor();
                 _second ??= new SecondEditor();
@@ -279,6 +281,7 @@ namespace EunSung.TeamForge.Tests
                 var isCave = round.HasTwoScenes && random.Next(2) == 0 && CaveOf(round).isLoaded;
                 var place = isCave ? CaveOf(round) : scene;
                 var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
+                    : round.HasMore && random.Next(3) == 0 ? WorkOnMoreHere(place, random, number, round, tower, ref done)
                     : round.HasTwoScenes && random.Next(5) == 0 ? WorkOnScenesHere(scene, random, round, ref done)
                     : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(place, random, number, round, ref done)
                     : WorkHere(place, random, number, round.Work, tower, ref done);
@@ -299,6 +302,7 @@ namespace EunSung.TeamForge.Tests
             }
             Selection.activeObject = null;
             if (round.HasTwoScenes && !CaveOf(round).isLoaded) EditorSceneManager.OpenScene(round.Cave, OpenSceneMode.Additive);
+            if (round.HasMore) SceneManager.SetActiveScene(scene);
             if (away > 0) yield return connect();
             if (round.HasStops) yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "to be back after a stop");
         }
@@ -640,6 +644,7 @@ namespace EunSung.TeamForge.Tests
                     // One that was set aside for whoever changed the same file.
                     if (!TeamForgeNewAssets.IsCopy(guid)) text.Append($"{path} {guid} {(path.EndsWith(".txt") ? File.ReadAllText(path) : ValuesOf(AssetDatabase.LoadMainAssetAtPath(path)))}\n");
                 }
+            if (round.HasMore) AddMore(text, round, Add);
             return text.ToString();
         }
 

@@ -518,7 +518,7 @@ namespace EunSung.TeamForge.Tests
             var path = AssetDatabase.GetAssetPath(tower);
             // Unity puts no Prefab into itself.
             bool HoldsAnother(GameObject root) => root.GetComponentsInChildren<Transform>(true).Any(item => item.gameObject != root &&
-                PrefabUtility.IsAnyPrefabInstanceRoot(item.gameObject) && PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(item.gameObject) == path);
+                PrefabUtility.IsAnyPrefabInstanceRoot(item.gameObject) && AssetDatabase.GetDependencies(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(item.gameObject), true).Contains(path));
             var instance = all.Where(item => PrefabUtility.IsOutermostPrefabInstanceRoot(item) && !HoldsAnother(item)).OrderBy(_ => random.Next()).FirstOrDefault();
             if (instance != null && random.Next(3) == 0)
             {
