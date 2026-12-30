@@ -35,7 +35,20 @@ export function inspectLocalCommit(item) {
       problems.push('owner identity trailer does not use public handle');
     if (m[1].toLowerCase()==='co-authored-by' && email===aiMail && /(?:^|\s)Agent$/.test(display)) coauthors.push(display);
   }
-  if (!coauthors.length) problems.push('missing distinct Agent co-author trailer');
+  // Privacy scanning above still examines the full message. Credit, however,
+  // must be recognized by Git in the actual trailer block, not just appear in
+  // the body. Separate -m arguments can silently split a multi-author block.
+  const parsed=execFileSync('git',['interpret-trailers','--parse','--no-divider'],{
+    input:message,encoding:'utf8',stdio:['pipe','pipe','pipe'],maxBuffer:4*1024*1024
+  });
+  const recognized=new Set();
+  for(const line of parsed.split(/\r?\n/)) {
+    const m=/^Co-authored-by:\s*(.*?)\s*<([^<>\s]+@[^<>\s]+)>\s*$/i.exec(line);
+    if(m && norm(m[2])===aiMail && /(?:^|\s)Agent$/.test(m[1])) recognized.add(m[1]);
+  }
+  if (!recognized.size) problems.push('missing distinct Agent co-author trailer');
+  if(coauthors.some(name=>!recognized.has(name)))
+    problems.push('Agent co-author is outside the Git trailer block; keep co-authors together at the end');
   return [...new Set(problems)];
 }
 
