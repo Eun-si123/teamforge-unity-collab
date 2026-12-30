@@ -794,7 +794,7 @@ namespace EunSung.TeamForge
             var isLayers = edit.asset == TeamForgeLayerNames.Reference;
             var isSettings = isLayers || TeamForgeProjectSettings.IsReference(edit.asset);
             if (isSettings) NoteUnseen(edit.asset);
-            var now = (isSettings || TeamForgeAssetEdits.IsShareable(asset)) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == TeamForgeScriptClasses.NowCalled(edit.assetType)
+            var now = (isSettings || TeamForgeAssetEdits.IsShareable(asset) || TeamForgeFontAssets.Is(asset)) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == TeamForgeScriptClasses.NowCalled(edit.assetType)
                 ? TeamForgeAssetEdits.Read(asset) : null;
             if (now == null)
             {

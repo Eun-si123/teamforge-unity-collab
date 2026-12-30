@@ -50,12 +50,14 @@ namespace EunSung.TeamForge
         // What cannot be written here stays as it is and is returned by path with the reason.
         internal static Dictionary<string, string> Write(Object asset, IReadOnlyList<TeamForgeComponentValueDto> values)
         {
+            var drawing = TeamForgeFontAssets.Is(asset) ? TeamForgeFontAssets.DrawingOf(asset) : null;
             var refused = asset is Material material
                 ? TeamForgeMaterialValues.Write(material, values)
                 : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Write(asset, values)
                 : TeamForgeProjectSettings.Is(asset) ? TeamForgeProjectSettings.Write(asset, values)
                 : asset is LightmapSettings ? TeamForgeSceneEnvironment.WriteLighting(values) : TeamForgeComponentProperties.Write(asset, values, null);
             if (refused.Count == values.Count) return refused;
+            if (drawing != null) TeamForgeFontAssets.DrawAgain(asset, drawing);
             if (TeamForgeSceneEnvironment.Is(asset)) TeamForgeSceneEnvironment.AfterWrite();
             else EditorUtility.SetDirty(asset);
             return refused;

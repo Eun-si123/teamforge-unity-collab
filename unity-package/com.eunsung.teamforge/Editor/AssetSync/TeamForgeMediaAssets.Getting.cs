@@ -316,13 +316,16 @@ namespace EunSung.TeamForge
             if (TeamForgeMediaFiles.IsModel(wanted.File.path) || !TeamForgeNewAssets.IsHere(wanted.File.asset)) return false;
             var here = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
             return (AssetImporter.GetAtPath(here) is { } importer && EditorUtility.IsDirty(importer)) ||
-                (TeamForgeMediaFiles.IsData(here) && Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part)));
+                // What is unsaved in a font are values that teammates have, or letters it drew itself.
+                (TeamForgeMediaFiles.IsData(here) && !TeamForgeFontAssets.Is(AssetDatabase.LoadMainAssetAtPath(here)) && Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part)));
         }
 
         // False when it has to wait or cannot be. Adds to `paths` what Unity has to import.
         private static bool TryWrite(Wanted wanted, string here, List<string> paths)
         {
             var file = wanted.File;
+            // Baked by a teammate, whatever it was here.
+            var isFont = here != null && TeamForgeMediaFiles.IsData(here) && TeamForgeFontAssets.Is(AssetDatabase.LoadMainAssetAtPath(here));
             if (here == null)
             {
                 if (wanted.Own != null)
@@ -334,9 +337,9 @@ namespace EunSung.TeamForge
                 }
             }
             // One whose values are shared one by one is here already.
-            else if (TeamForgeMediaFiles.IsData(file.path) && TeamForgeAssetEdits.IsShareable(AssetDatabase.LoadMainAssetAtPath(here))) return true;
+            else if (TeamForgeMediaFiles.IsData(file.path) && !isFont && TeamForgeAssetEdits.IsShareable(AssetDatabase.LoadMainAssetAtPath(here))) return true;
             else if (!here.StartsWith("Assets/", StringComparison.Ordinal) ||
-                !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase) || !IsMedia(here))
+                !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase) || !(isFont || IsMedia(here)))
             {
                 GiveUp(wanted, $"'{here}' has the same GUID and is another kind of asset");
                 return false;

@@ -63,9 +63,36 @@ namespace EunSung.TeamForge.Tests
                 Edit(font, "m_AtlasPadding", property => property.intValue = 7);
                 yield return Until(() => teammate.AssetValue(id, "m_AtlasPadding") == "7", "a setting of the font");
                 teammate.EditAsset(id, type, ("m_AtlasPadding", TeamForgeComponentEdits.Integer, "6"));
-                yield return Until(() => { using (var serialized = new SerializedObject(font)) return serialized.FindProperty("m_AtlasPadding").intValue == 6; }, "the teammate's setting");
-                Assert.That(Count("m_CharacterTable"), Is.EqualTo(8));
+                int Number(string value)
+                {
+                    using (var serialized = new SerializedObject(font)) return serialized.FindProperty(value).intValue;
+                }
+                yield return Until(() => Number("m_AtlasPadding") == 6, "the teammate's setting");
+                Assert.That(Count("m_CharacterTable"), Is.EqualTo(0), "Those that were drawn another way are of no use.");
+                Assert.That(add.Invoke(font, new object[] { "Team", false }), Is.True);
+                EditorUtility.SetDirty(font);
+                AssetDatabase.SaveAssets();
                 Assert.That(Shared(), Does.Not.Contain("Table").And.Not.Contain("Glyph"));
+
+                // A teammate bakes it. This font has new letters again that are not saved.
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                var baked = System.IO.File.ReadAllText(path).Replace("m_AtlasPopulationMode: 1", "m_AtlasPopulationMode: 0");
+                Assert.That(baked, Does.Contain("m_AtlasPopulationMode: 0"));
+                Assert.That(add.Invoke(font, new object[] { "Forge", false }), Is.True);
+                EditorUtility.SetDirty(font);
+                teammate.MakeMedia(guid, path, System.Text.Encoding.UTF8.GetBytes(baked), System.IO.File.ReadAllText(path + ".meta"));
+                yield return Until(() =>
+                {
+                    font = (ScriptableObject)AssetDatabase.LoadMainAssetAtPath(path);
+                    return Number("m_AtlasPopulationMode") == 0;
+                }, "the baked font");
+                Assert.That(Count("m_CharacterTable"), Is.EqualTo(4), "Those of the teammate.");
+
+                // From here it goes the same way, with its picture.
+                Edit(font, "m_AtlasPadding", property => property.intValue = 5);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => teammate.ContentsOf(guid) is { } sent && System.Text.Encoding.UTF8.GetString(sent).Contains("m_AtlasPadding: 5"), "the font baked here");
+                Assert.That(teammate.AssetValue(id, "m_AtlasPadding"), Is.EqualTo("6"), "Only in the file.");
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(path);
             }
