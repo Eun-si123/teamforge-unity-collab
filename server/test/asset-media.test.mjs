@@ -61,14 +61,15 @@ test("text and shaders have the importer that Unity itself has for them, and nev
     ["Assets/a.compute", "ComputeShaderImporter"],
     ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/Hero.aseprite", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")],
     ["Assets/Hero.psb", "ScriptedImporter", layered("b2a9591990af98743ba3ff7cf1000886")], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
+    ["Assets/Tree.glb", "ScriptedImporter", layered("715df9372183c47e389bb6e19fbc3b52")],
     ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`],
     ...["", " ", " Assets/Editor/a.cs", " Scripts/\uC785\uB825 a.cs", " ./a.cs"].map(place =>
       ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath:${place}\n`])]) {
     assert.equal(errorOf(path, importer, settings), null, path);
-    assert.equal(isMediaContent(path, bytes), !/\.(?:png|psb|aseprite)$/.test(path), path);
+    assert.equal(isMediaContent(path, bytes), !/\.(?:png|psb|aseprite|glb)$/.test(path), path);
   }
   for (const [path, importer, settings] of [["Assets/a.json", "ScriptedImporter", graph], ["Assets/a.json", "DefaultImporter"], ["Assets/StreamingAssets/a.json", "TextScriptImporter"],
-    ["Assets/a.psb", "TextureImporter"], ["Assets/a.psb", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")], ["Assets/a.ase", "ScriptedImporter", graph],
+    ["Assets/a.psb", "TextureImporter"], ["Assets/a.glb", "ScriptedImporter", graph], ["Assets/a.psb", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")], ["Assets/a.ase", "ScriptedImporter", graph],
     ["Assets/a.shadergraph", "ScriptedImporter"], ["Assets/a.shadergraph", "ScriptedImporter", input], ["Assets/a.shadergraph", "ScriptedImporter", graph + input],
     ["Assets/a.shadergraph", "ScriptedImporter", graph.replace("625f", "725f")], ["Assets/a.inputactions", "ScriptedImporter", input],
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 2\n`],
@@ -165,7 +166,7 @@ test("what a file begins with has to fit its extension", () => {
     ["OcclusionCullingData.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!363 &36300000\nOcclusionCullingData:\n")],
     ["a.asset", head("%YAML 1.1\r\n%TAG !u! tag:unity3d.com,2011:\r\n--- !u!114 &11400000\r\nMonoBehaviour:\r\n")],
     ["a.mp4", head("\0\0\0\x18ftypmp42")], ["a.mov", head("\0\0\0\x08wide")], ["a.webm", head("\x1a\x45\xdf\xa3")], ["a.avi", head("RIFF\0\0\0\0AVI ")],
-    ["a.dae", Buffer.from("<?xml version=\"1.0\"?>\n<COLLADA")], ["a.spriteatlasv2", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!612988286 &1\nSpriteAtlasAsset:\n")],
+    ["a.glb", head("glTF\x02\0\0\0")], ["a.dae", Buffer.from("<?xml version=\"1.0\"?>\n<COLLADA")], ["a.spriteatlasv2", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!612988286 &1\nSpriteAtlasAsset:\n")],
     ["a.spriteatlas", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!687078895 &4343727234628468602\nSpriteAtlas:\n")],
     ["a.ttf", head("\0\x01\0\0")], ["a.otf", head("OTTO")]])
     assert.equal(isMediaContent(name, start), true, name);
@@ -173,7 +174,7 @@ test("what a file begins with has to fit its extension", () => {
     ["a.asset", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!115 &11500000\nMonoScript:\n")], ["a.ttf", head("PK")], ["a.tga", head("MZ")], ["a.mp3", head("PK")],
     ["a.mp4", head("MZ\0\0\0\0\0\0")], ["a.avi", head("RIFF\0\0\0\0WAVE")], ["a.dae", head("MZ\0")],
     ["a.spriteatlasv2", head("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!114 &1\nMonoBehaviour:\n")], ["a.spriteatlas", head("MZ")],
-    ["a.psb", head("8BPS\0\x01")], ["a.aseprite", head("\xe0\xa5")]])
+    ["a.psb", head("8BPS\0\x01")], ["a.glb", head("glTF\x01\0\0\0")], ["a.glb", head("{\"asset\"")], ["a.aseprite", head("\xe0\xa5")]])
     assert.equal(isMediaContent(name, start), false, name);
   assert.deepEqual([mediaChunkBytes(1_048_576, 1_048_576), mediaChunkBytes(131_072, 1_048_576), mediaChunkBytes(16_384, 1_048_576)], [524_288, 96_768, 0]);
 });

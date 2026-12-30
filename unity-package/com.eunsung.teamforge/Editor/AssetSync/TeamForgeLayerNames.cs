@@ -96,8 +96,10 @@ namespace EunSung.TeamForge
                     {
                         refused[value.path] = "has another name here";
                         if (Notices.Add(value.path + value.value))
-                            TeamForgeDiagnostics.Warning($"{(isRendering ? "Rendering Layer" : "Layer")} {layer} is '{own}' in your Project, but a teammate named it '{value.value}'. " +
-                                "Agree on one name in Project Settings > Tags and Layers, or objects on it work differently for each of you.");
+                            TeamForgeTeammateNews.Tell($"{(isRendering ? "Rendering Layer" : "Layer")} {layer} is '{own}' in your Project, but a teammate named it '{value.value}'. " +
+                                "Agree on one name in Project Settings > Tags and Layers, or objects on it work differently for each of you.",
+                                $"{(isRendering ? "Rendering Layer" : "Layer")} {layer}이(가) 내 Project에서는 '{own}'인데 팀원은 '{value.value}'(으)로 정했어요. " +
+                                "Project Settings > Tags and Layers에서 한 이름으로 맞춰 주세요. 다르면 이 Layer의 오브젝트가 서로 다르게 동작해요.");
                         continue;
                     }
                     property.stringValue = value.value;

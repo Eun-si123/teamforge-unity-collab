@@ -65,10 +65,10 @@ namespace EunSung.TeamForge
             var directory = new DirectoryInfo(Path.GetDirectoryName(path));
             for (var parent = directory; parent != null; parent = parent.Parent)
             {
-                if (parent.Exists && (parent.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
+                if (parent.Exists && TeamForgeLinks.IsLink(parent)) throw new IOException();
             }
             if (create) directory.Create();
-            if (File.Exists(path) && (new FileInfo(path).Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
+            if (File.Exists(path) && TeamForgeLinks.IsLink(new FileInfo(path))) throw new IOException();
         }
     }
 }

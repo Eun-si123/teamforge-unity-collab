@@ -76,7 +76,7 @@ namespace EunSung.TeamForge
                 {
                     if (segment.Length == 0 || segment == "." || segment == "..") return false;
                     full = Path.Combine(full, segment);
-                    if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) return false;
+                    if (TeamForgeLinks.IsLink(full, File.GetAttributes(full))) return false;
                 }
                 using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
                 if (!closing)

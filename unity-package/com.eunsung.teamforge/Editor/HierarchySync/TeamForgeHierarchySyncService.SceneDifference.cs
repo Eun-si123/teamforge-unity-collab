@@ -203,7 +203,8 @@ namespace EunSung.TeamForge
                     if (!_componentOnlyCreationWarningIssued && !isOnItsWay)
                     {
                         _componentOnlyCreationWarningIssued = true;
-                        TeamForgeDiagnostics.Warning(message);
+                        TeamForgeTeammateNews.Tell(message, "새로 놓은 Prefab과 그 새 부모가 팀원에게 가지 않았어요. " +
+                            "Assets에 있는 Prefab이고 TeamForge가 보낼 수 있는 변경만 있을 때 공유돼요. 내 Scene에는 그대로 있어요.");
                     }
                     // A withheld move still occupies its old shared slot. Do
                     // not use shifted source indices in the create pass below.
@@ -415,7 +416,8 @@ namespace EunSung.TeamForge
                         {
                             _componentOnlyCreationWarningIssued = true;
                             SetStatus(message);
-                            TeamForgeDiagnostics.Warning(message);
+                            TeamForgeTeammateNews.Tell(message, "새 GameObject가 팀원에게 가지 않았어요. 그 오브젝트나 아래에 있는 것 가운데 " +
+                                "아직 공유하지 못하는 것이 있어요. 없어진 스크립트가 그 예예요. 내 Scene에는 그대로 있어요.");
                         }
                         // Unsupported local objects stay local, but must not
                         // block independent supported edits in the same Scene.

@@ -113,6 +113,7 @@ test("continuous chunk progress cannot extend the total request budget (#675)", 
   const direct = new DirectTransferClient({
     ...fixture,
     timeoutMilliseconds: 300,
+    expectedSeedConcurrency: 8,
     fetchImplementation: async (_, { signal }) => {
       requestSignal = signal;
       return new Response(new ReadableStream({

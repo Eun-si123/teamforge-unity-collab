@@ -493,7 +493,7 @@ namespace EunSung.TeamForge
                     error = "The selected folder does not exist.";
                     return false;
                 }
-                if ((root.Attributes & FileAttributes.ReparsePoint) != 0)
+                if (TeamForgeLinks.IsLink(root))
                 {
                     error = "The selected Project root cannot be a symbolic link or reparse point.";
                     return false;
@@ -519,7 +519,7 @@ namespace EunSung.TeamForge
                 }
 
                 var descriptorInfo = new FileInfo(descriptorPath);
-                if ((descriptorInfo.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                if (TeamForgeLinks.IsLink(descriptorInfo) ||
                     descriptorInfo.Length <= 0 ||
                     descriptorInfo.Length > MaximumDescriptorBytes)
                 {

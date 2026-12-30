@@ -231,7 +231,7 @@ namespace EunSung.TeamForge.Tests
                 fixture.Set("_componentPreviewPendingMetaSha256", new string('d', 64));
                 fixture.Set("<ComponentRecoveryPreviewAvailable>k__BackingField", true);
                 fixture.Set("<ComponentRecoveryPreviewStatus>k__BackingField", "OBSERVED — old connection");
-                fixture.Invoke("ResetComponentRecoveryPreviewState");
+                fixture.Invoke("ForgetCoordinator");
                 Assert.That(TeamForgeConnectionService.ComponentRecoveryPreviewAvailable, Is.False);
                 Assert.That(TeamForgeConnectionService.ComponentRecoveryPreviewStatus, Does.StartWith("ARMED"));
                 Assert.That(fixture.Get<string>("_componentPreviewPendingRequestId"), Is.Empty);
@@ -245,7 +245,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(fixture.Get<TeamForgeWp6PreviewSourceGate.ProjectPin>(
                     "_componentPreviewCachedProjectPin"), Is.Null);
                 fixture.Set("_componentPreviewOptInForTestLab", false);
-                fixture.Invoke("ResetComponentRecoveryPreviewState");
+                fixture.Invoke("ForgetCoordinator");
                 Assert.That(TeamForgeConnectionService.ComponentRecoveryPreviewStatus, Does.StartWith("OFF"));
             }
         }

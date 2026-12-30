@@ -1694,7 +1694,7 @@ namespace EunSung.TeamForge
                     throw new IOException("Local recovery state exceeds its bounded file budget.");
                 if (!SafeDirectory(library, true) || !SafeDirectory(directory, true))
                     throw new IOException("Local recovery directory is redirected.");
-                if (File.Exists(path) && (new FileInfo(path).Attributes & FileAttributes.ReparsePoint) != 0)
+                if (File.Exists(path) && TeamForgeLinks.IsLink(new FileInfo(path)))
                     throw new IOException("Local recovery file is redirected.");
                 var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -1718,7 +1718,7 @@ namespace EunSung.TeamForge
                     try
                     {
                         if (SafeDirectory(library, false) && SafeDirectory(directory, false) &&
-                            File.Exists(ownedTemporary) && (File.GetAttributes(ownedTemporary) & FileAttributes.ReparsePoint) == 0)
+                            File.Exists(ownedTemporary) && !TeamForgeLinks.IsLink(ownedTemporary, File.GetAttributes(ownedTemporary)))
                             File.Delete(ownedTemporary);
                     }
                     catch (IOException) { }
@@ -1741,7 +1741,7 @@ namespace EunSung.TeamForge
         {
             var directory = new DirectoryInfo(path);
             if (!directory.Exists && create) directory.Create();
-            return directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) == 0;
+            return directory.Exists && !TeamForgeLinks.IsLink(directory);
         }
         private static Dictionary<string, TeamForgeColliderProperty> ReadCheckpointRows(string[] values, string sceneId)
         {
@@ -1764,7 +1764,7 @@ namespace EunSung.TeamForge
                 var file = new FileInfo(path);
                 if (string.IsNullOrEmpty(json) && file.Exists &&
                     SafeDirectory(file.Directory.Parent.FullName, false) && SafeDirectory(file.Directory.FullName, false) &&
-                    (file.Attributes & FileAttributes.ReparsePoint) == 0)
+                    !TeamForgeLinks.IsLink(file))
                 {
                     using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read))
                     {

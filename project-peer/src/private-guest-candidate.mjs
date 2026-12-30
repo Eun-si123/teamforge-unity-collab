@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ChunkStore } from "./content-store.mjs";
-import { DOWNLOAD_STATES, SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN } from "./constants.mjs";
+import { DOWNLOAD_STATES, MAXIMUM_PRIVATE_RECORD_BYTES, SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN } from "./constants.mjs";
 import { fail } from "./errors.mjs";
 import { hasExactOwnKeys } from "./exact-keys.mjs";
 import { assertNoRedirectedDirectorySegments, isPathInsideOrEqual } from "./filesystem-safety.mjs";
@@ -52,7 +52,7 @@ async function buildPrivateGuestContext({ managedRoot, stateRoot, bundleRoot, pr
     await assertNoRedirectedDirectorySegments(metadataRoot);
     let descriptor,manifest;
     if(fromBundle&&bundleFormat==="envelope-v1"){
-      const {value:envelope}=await readPublicationMetadata(path.join(metadataRoot,"candidate.json"),2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES);
+      const {value:envelope}=await readPublicationMetadata(path.join(metadataRoot,"candidate.json"),MAXIMUM_PRIVATE_RECORD_BYTES);
       if(!hasExactOwnKeys(envelope,["descriptor","manifest"]))
         fail("invalid_checkpoint_record","Only canonical signed envelope fields can be transferred.");
       ({descriptor,manifest}=envelope);

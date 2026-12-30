@@ -385,7 +385,7 @@ namespace EunSung.TeamForge
                 }
 
                 var attributes = File.GetAttributes(descriptorPath);
-                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                if (TeamForgeLinks.IsLink(descriptorPath, attributes))
                 {
                     _descriptorError = "The TeamForge descriptor cannot be a symbolic link or reparse point.";
                 }

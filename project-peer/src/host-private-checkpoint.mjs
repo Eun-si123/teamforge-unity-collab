@@ -4,7 +4,7 @@ import { link, lstat, mkdir, open, opendir, realpath, rename, rm, rmdir, unlink 
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ChunkStore } from "./content-store.mjs";
-import { SHA256_PATTERN, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, UUID_PATTERN } from "./constants.mjs";
+import { MAXIMUM_PRIVATE_RECORD_BYTES, SHA256_PATTERN, UUID_PATTERN } from "./constants.mjs";
 import { createDescriptor, validateDescriptor } from "./descriptor.mjs";
 import { fail } from "./errors.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
@@ -250,7 +250,7 @@ export async function preparePrivateHostCheckpoint(input, { directory, maxChunkB
         descriptor, manifest: candidate.manifest }));
       recovery = { expectedManifestHash: candidate.manifestHash, expectedDescriptorHash: descriptor.descriptorHash };
       await replacePrivateCheckpointRecord(root, record, {
-        maxBytes: 2 * SIGNED_PUBLICATION_METADATA_LIMIT_BYTES, signal,
+        maxBytes: MAXIMUM_PRIVATE_RECORD_BYTES, signal,
         async verify(bytes) {
           await assertPrivateDirectories();
           const staged = JSON.parse(bytes);
@@ -382,7 +382,7 @@ async function readCandidate(input, { directory, expectedManifestHash, expectedD
   const sameFile = (a, b) => isOwnerStorageFile(a) && isOwnerStorageFile(b) && a.dev === b.dev && a.ino === b.ino &&
     a.size === b.size && a.uid === b.uid && a.mode === b.mode;
   const bad = () => fail("invalid_checkpoint_record", "Private checkpoint record is invalid or changed.");
-  const limit = 2 * SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
+  const limit = MAXIMUM_PRIVATE_RECORD_BYTES;
   const initial = await lstat(filePath);
   if (!isOwnerStorageFile(initial) ||
       initial.size < 1 || initial.size > limit) bad();
@@ -1871,7 +1871,7 @@ function bundleOutcomeUnconfirmed(error,{bundleId,manifestHash,descriptorHash}) 
 async function exportVerifiedWindowsBundle({descriptor,manifest,store,assertFresh,signal},client,bundleId,maxChunkBytes) {
   const chunks=assertPrivateTransitionMetadata(descriptor,manifest);
   const bytes=Buffer.from(JSON.stringify({descriptor,manifest}));
-  const limit=2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
+  const limit=MAXIMUM_PRIVATE_RECORD_BYTES;
   if(bytes.length>limit)fail("invalid_checkpoint_record","Private bundle metadata exceeds its local limit.");
   const occupied=()=>fail("checkpoint_bundle_occupied","A different or unrecognized private bundle is present.");
   signal?.throwIfAborted();
@@ -1937,7 +1937,7 @@ async function withVerifiedWindowsHostCheckpoint(input,{client,expectedManifestH
     projectId:launch.settings.projectId,projectUuid,manifestHash,descriptorHash,requireApproved:!committed});
   if(!matches(approved.descriptor,pin)||approved.descriptor.ownerKeyId!==before.published.ownerKeyId||
       approved.descriptor.unityVersion!==before.source.descriptor.unityVersion) stale();
-  const limit=2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
+  const limit=MAXIMUM_PRIVATE_RECORD_BYTES;
   const bad=()=>fail("invalid_checkpoint_record","Private checkpoint record is absent, invalid or changed.");
   const bytes=await client.readCheckpointRecord("candidate",limit);
   const intent=await client.readCheckpointRecord("intent",limit);
@@ -2017,7 +2017,7 @@ export async function prepareWindowsHostCheckpointInSlot(input,{client,maxChunkB
     baselineRevision:revision+1,manifestHash:proposed.manifestHash,
     unityVersion:approved.descriptor.unityVersion,ownerIdentity:owner});
   assertPublicationMetadataFits({descriptor,manifest:proposed.manifest});
-  const limit=2*SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
+  const limit=MAXIMUM_PRIVATE_RECORD_BYTES;
   const record=Buffer.from(JSON.stringify({schemaVersion:1,pin,launchSettingsDigest,descriptor,manifest:proposed.manifest}));
   if(record.length>limit) fail("invalid_checkpoint_record","The private checkpoint record exceeds its local limit.");
   await stillPinned(proposed);

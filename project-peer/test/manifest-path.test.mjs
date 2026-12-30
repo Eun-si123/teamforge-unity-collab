@@ -11,7 +11,7 @@ import {
   uniqueManifestChunks,
   validateManifest,
 } from "../src/manifest.mjs";
-import { assertProjectContentUnchanged, discoverProjectContent, discoverProjectFiles, normalizeRelativePath } from "../src/path-policy.mjs";
+import { assertProjectContentUnchanged, discoverProjectContent, discoverProjectFiles, listedEntryKind, normalizeRelativePath } from "../src/path-policy.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 test("manifest is deterministic, sorted, hash-sensitive, and reassembles 1 MiB chunks", async () => {
@@ -389,6 +389,20 @@ test("local Package references use Unity's Packages base and retain fail-closed 
       );
       await assert.rejects(() => discoverProjectFiles(project), { code });
     }
+  } finally {
+    await cleanup(root);
+  }
+});
+
+test("a folder that a listing wrongly calls a link is still a folder", async () => {
+  const root = await temporaryRoot();
+  try {
+    await mkdir(path.join(root, "com.example.synced"));
+    // As Windows lists what OneDrive keeps.
+    const listed = { name: "com.example.synced", isSymbolicLink: () => true, isDirectory: () => false };
+    const kind = await listedEntryKind(root, listed);
+    assert.equal(kind.isSymbolicLink(), false);
+    assert.equal(kind.isDirectory(), true);
   } finally {
     await cleanup(root);
   }

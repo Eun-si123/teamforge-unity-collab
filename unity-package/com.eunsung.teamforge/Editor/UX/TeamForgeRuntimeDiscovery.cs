@@ -148,7 +148,7 @@ namespace EunSung.TeamForge
             var cli = Path.Combine(Path.GetDirectoryName(activeRuntime.BridgePath), "host-checkpoint-preview-cli.mjs");
             var file = new FileInfo(cli);
             var node = new FileInfo(activeRuntime.NodeExecutable);
-            if (!file.Exists || IsReparse(file) || !node.Exists || IsReparse(node)) return null;
+            if (!file.Exists || TeamForgeLinks.IsLink(file) || !node.Exists || TeamForgeLinks.IsLink(node)) return null;
             if (string.IsNullOrEmpty(activeRuntime.PackageRuntimeRoot))
                 return activeRuntime.RuntimeKind == "external_development" ? cli : null;
 
@@ -164,7 +164,7 @@ namespace EunSung.TeamForge
         {
             var manifestPath = Path.Combine(runtimeRoot, "runtime-manifest.json");
             var details = new FileInfo(manifestPath);
-            if (!details.Exists || IsReparse(details))
+            if (!details.Exists || TeamForgeLinks.IsLink(details))
                 throw Failure("runtime_bundle_corrupt", "TeamForge internal runtime manifest is missing or does not match this package.");
             using var stream = File.OpenRead(manifestPath);
             var length = stream.Length;
@@ -197,7 +197,7 @@ namespace EunSung.TeamForge
                 token.ThrowIfCancellationRequested();
                 var file = SafeChild(runtimeRoot, record.path);
                 var details = new FileInfo(file);
-                if (!details.Exists || details.Length != record.size || IsReparse(details) ||
+                if (!details.Exists || details.Length != record.size || TeamForgeLinks.IsLink(details) ||
                     !FixedEquals(Sha256(file), record.sha256))
                     throw Failure("runtime_bundle_corrupt", $"TeamForge internal runtime file failed verification: {record.path}");
             }
@@ -230,7 +230,7 @@ namespace EunSung.TeamForge
                 {
                     if (!Path.IsPathRooted(candidate)) continue;
                     var absolute = Path.GetFullPath(candidate);
-                    if (!File.Exists(absolute) || IsReparse(new FileInfo(absolute))) continue;
+                    if (!File.Exists(absolute) || TeamForgeLinks.IsLink(new FileInfo(absolute))) continue;
                     version = ProbeNode(absolute, supportedMajors);
                     return absolute;
                 }
@@ -275,7 +275,6 @@ namespace EunSung.TeamForge
             return target;
         }
 
-        private static bool IsReparse(FileSystemInfo item) => (item.Attributes & FileAttributes.ReparsePoint) != 0;
         private static string Sha256(string file)
         {
             using (var stream = File.OpenRead(file))

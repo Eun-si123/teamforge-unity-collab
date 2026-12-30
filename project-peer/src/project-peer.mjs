@@ -60,6 +60,7 @@ import {
   LEGACY_CONNECTION_DEFAULTS,
   LEGACY_TRANSFER_DEFAULTS,
 } from "./policy-profile.mjs";
+import { listedEntryKind } from "./path-policy.mjs";
 
 async function exists(filePath) {
   try {
@@ -359,7 +360,7 @@ export class ProjectPeerEngine {
     let found = null;
     let unidentifiedRecord = null;
     for (const entry of await readdir(this.managedRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !UUID_PATTERN.test(entry.name)) {
+      if (!UUID_PATTERN.test(entry.name) || !(await listedEntryKind(this.managedRoot, entry)).isDirectory()) {
         continue;
       }
       const record = await readPublicationMetadata(path.join(this.managedRoot, entry.name, "metadata", "project.json"))
@@ -905,7 +906,11 @@ export class ProjectPeerEngine {
     const transferServer = new DirectTransferServer({
       host, port, sessionId: effectiveSessionId,
       projectUuid: project.projectUuid, manifest, descriptor, store, transferToken, maxBytesPerSecond,
+      authorizedRateLimitPerSecond: LEGACY_TRANSFER_DEFAULTS.authorizedRateLimitPerSecond,
+      verifiedHashes: () => lastVerified?.verifiedHashes(),
     });
+    // Unlike `availability`, it is still known while the Coordinator is away.
+    let lastVerified = null;
     const endpoint = await startAdvertisedTransferServer(transferServer, { advertisedEndpoint, advertisedHost });
     let coordinator = null;
     let stopped = false;
@@ -973,6 +978,7 @@ export class ProjectPeerEngine {
         await announceAvailability();
         if (!isCurrent()) fail("coordinator_closed", "Coordinator closed during Seed registration.");
         availability = verified;
+        lastVerified = verified;
         const scheduleAudit = () => {
           if (!isCurrent() || chunks.length === 0) return;
           auditTimer = setTimeout(async () => {
@@ -1366,10 +1372,12 @@ export class ProjectPeerEngine {
     const partialServer = new DirectTransferServer({
       host, port, sessionId: effectiveSessionId,
       projectUuid: project.projectUuid, manifest, descriptor, store, transferToken, maxBytesPerSecond,
+      authorizedRateLimitPerSecond: LEGACY_TRANSFER_DEFAULTS.authorizedRateLimitPerSecond,
+      verifiedHashes: () => availability?.verifiedHashes(),
     });
-    const endpoint = await startAdvertisedTransferServer(partialServer, { advertisedEndpoint, advertisedHost });
     const chunks = uniqueManifestChunks(manifest);
     const availability = coordinator && new SeedAvailability(chunks, store);
+    const endpoint = await startAdvertisedTransferServer(partialServer, { advertisedEndpoint, advertisedHost });
     let auditTimer;
     let partialUpdatesStopped = false;
     let lastAnnouncedCount = 0;

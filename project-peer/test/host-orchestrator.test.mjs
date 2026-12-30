@@ -1490,7 +1490,7 @@ test("a Host budget refusal retires an older approval before a corrected publica
     fs.lstat = async (candidate, ...args) => {
       const info = await originalLstat(candidate, ...args);
       if (candidate === big && typeof info.size === "bigint") {
-        info.size = 64n * 1024n * 1024n * 1024n;
+        info.size = 256n * 1024n * 1024n * 1024n;
         vstat++;
       }
       return info;
