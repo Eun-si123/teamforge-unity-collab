@@ -63,21 +63,24 @@ namespace EunSung.TeamForge
         internal static (int Fixed, Dictionary<string, string> Failed) Fix()
         {
             var failed = new Dictionary<string, string>(StringComparer.Ordinal);
-            var count = 0;
+            // Each once: a disk can give a file its former name again.
+            var tried = new HashSet<string>(StringComparer.Ordinal);
             while (true)
             {
                 // A folder first, since that changes the paths of all in it.
-                var left = Find().FindAll(path => !failed.ContainsKey(path));
+                var left = Find().FindAll(path => !tried.Contains(path));
                 if (left.Count == 0) break;
                 left.Sort((one, other) => one.Length.CompareTo(other.Length));
                 var folder = left.Find(AssetDatabase.IsValidFolder);
                 foreach (var path in folder != null ? new List<string> { folder } : left)
                 {
+                    tried.Add(path);
                     var error = Rename(path);
-                    if (error.Length == 0) count++;
-                    else failed[path] = error;
+                    if (error.Length != 0) failed[path] = error;
                 }
             }
+            foreach (var path in Find()) if (!failed.ContainsKey(path)) failed[path] = "It has the same name again.";
+            var count = tried.Count - failed.Count;
             foreach (var pair in failed)
                 if (Failed.Add(pair.Key)) TeamForgeDiagnostics.Warning(TeamForgeEditorLanguage.UseKorean()
                     ? $"'{pair.Key}'은(는) Mac에서 만든 이름이라 팀원에게 가지 않습니다. 이름을 바꿔 주세요. ({pair.Value})"
