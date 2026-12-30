@@ -29,6 +29,8 @@ namespace EunSung.TeamForge
         private const double QuickSeconds = 0.1;
         private const double SlowSeconds = 0.25;
         private const double RetrySeconds = 1.0;
+        // Nobody can work while Unity imports. While more files come, it pauses this many times as long as that took.
+        private const double WorkPerImport = 4.0;
         // Another program, such as a virus scanner, can have a file open for a moment.
         private const int MaximumTries = 10;
         internal const int MaximumSeenBytes = 1048576;
@@ -138,6 +140,7 @@ namespace EunSung.TeamForge
         private static double _nextMessage;
         private static double _nextRead;
         private static double _nextImport;
+        private static double _nextImportWhileMoreComes;
         // One arrived or never will, so what waited for it can go on.
         private static bool _isReleaseDue;
 
@@ -995,6 +998,8 @@ namespace EunSung.TeamForge
         {
             if (ToGet.Count == 0 || now < _nextImport || GUIUtility.hotControl != 0 || EditorApplication.isPlayingOrWillChangePlaymode ||
                 EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+            if (now < _nextImportWhileMoreComes)
+                foreach (var wanted in ToGet.Values) if (!wanted.HasContents && !IsUpToUser(wanted)) return;
             var ready = new List<Wanted>();
             foreach (var wanted in ToGet.Values) if (wanted.HasContents && !HasUnsavedChanges(wanted)) ready.Add(wanted);
             // Scripts use each other, so all that were taken come together and compile once.
@@ -1055,6 +1060,8 @@ namespace EunSung.TeamForge
                 }
             }
             finally { Importing.Clear(); }
+            var done = EditorApplication.timeSinceStartup;
+            _nextImportWhileMoreComes = done + (done - now) * WorkPerImport;
             foreach (var wanted in written)
             {
                 Remove(wanted);
