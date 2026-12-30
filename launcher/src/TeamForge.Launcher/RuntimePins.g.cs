@@ -8,4 +8,5 @@ internal static class RuntimePins
     // A source-only build does not contain a verified Host package.
     internal const string HostPackageInventorySha256 = "";
     internal const int HostPackageInventorySize = 0;
+    internal const string HostPackageProductVersion = "";
 }

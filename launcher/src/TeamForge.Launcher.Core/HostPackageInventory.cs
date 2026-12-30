@@ -21,6 +21,7 @@ public sealed class VerifiedHostPackage
 // externally mutable release-manifest. This verifies without changing any project.
 public static class HostPackageInventory
 {
+    public const string PackageName = "com.eunsung.teamforge";
     public static async Task<VerifiedHostPackage> VerifyAsync(
         string packageRoot, string inventoryPath, string inventorySha256, int inventorySize,
         string expectedVersion, CancellationToken cancellationToken = default)
@@ -46,7 +47,7 @@ public static class HostPackageInventory
         var element = inventory.RootElement;
         RequireKeys(element, "schemaVersion", "name", "version", "files");
         if (element.GetProperty("schemaVersion").GetInt32() != 1 ||
-            element.GetProperty("name").GetString() != "com.eunsung.teamforge" ||
+            element.GetProperty("name").GetString() != PackageName ||
             element.GetProperty("version").GetString() != expectedVersion)
             throw new InvalidDataException("Host package inventory has the wrong identity.");
         var files = new List<HostPackageFile>();

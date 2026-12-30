@@ -1,8 +1,37 @@
-# TeamForge Guest Launcher
+# TeamForge Launcher
 
-This directory contains the source and tests for the standalone Windows Guest Launcher.
+This directory contains the source and tests for the standalone Windows Launcher (Guest receive and Host project setup).
 
 This module README describes **Launcher behavior and trust boundaries**, not current release readiness. Use [STATUS.md](../docs/STATUS.md) for live readiness and [`release-contract.json`](../release-contract.json) for exact framework/runtime/candidate selections.
+
+## Host project setup
+
+In the complete extracted release, choose **Hosting? Set up an existing Unity project…**
+and select the actual project root (the folder containing Assets, Packages and
+ProjectSettings). Close that project's Unity Editor first. The Launcher reviews
+the matching package, project version, exact destination and size without
+writing to the project. Confirm **Install TeamForge** to add the verified
+embedded package under Packages/com.eunsung.teamforge. Then open the project
+as usual in Unity and use TeamForge Home.
+
+The initial setup action does not change Assets, ProjectSettings, the manifest
+or packages-lock.json. The Unity Package Manager may update its lock when it
+imports the embedded package. It does not launch Unity, register with Hub, join
+a session, or globally install an Editor plugin. A byte-identical embedded
+package is a verified no-op; a modified/custom package or a pre-existing
+registry/Git/local reference is refused rather than silently replaced. Unity's
+[embedded package behavior](https://docs.unity3d.com/Manual/upm-embed.html)
+makes installing into the project appropriate for portable Git/Guest workflows.
+
+Keep the complete release's launcher and unity-package folders together. The
+Launcher verifies the package against an inventory hash and byte length built
+into the executable before copying. It stages on the selected project's volume,
+rechecks the project and staged files, and moves the package without replacing
+an occupied destination. A cancellation before the final move leaves no newly
+installed package; an interrupted process can leave its temporary stage.
+This is not a cross-process filesystem lock or proof that Unity imported or
+compiled the package; concurrent external editing is not supported. Existing
+release/field evidence requirements remain separate.
 
 ## Source versus packaged output
 
@@ -18,6 +47,7 @@ A packaged candidate is closed over app-owned paths similar to:
 win-x64/
   TeamForge.Launcher.exe
   runtime-loader.mjs
+  host-package-inventory.json
   Runtime/
     runtime-manifest.json
     platforms/win-x64/node.exe

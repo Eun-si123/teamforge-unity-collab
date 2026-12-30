@@ -63,6 +63,8 @@ assert(compiledPinsSource.includes('HostPackageInventorySha256 = "' + hostPackag
   "Host package inventory hash differs from generated Launcher pin.");
 assert(compiledPinsSource.includes("HostPackageInventorySize = " + pinnedHostInventory.length + ";"),
   "Host package inventory size differs from generated Launcher pin.");
+assert(compiledPinsSource.includes('HostPackageProductVersion = "' + releaseContract.productVersion + '";'),
+  "Host package product version differs from generated Launcher pin.");
 
 async function collect(directory, result = []) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
