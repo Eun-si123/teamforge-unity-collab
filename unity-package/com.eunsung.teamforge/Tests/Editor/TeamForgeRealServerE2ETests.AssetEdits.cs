@@ -981,7 +981,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AnAssetPackIsSharedWhole()
+        [Category("Trial")] public IEnumerator RealServer_AnAssetPackIsSharedWhole()
         {
             const int materials = 60;
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
