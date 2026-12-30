@@ -245,22 +245,30 @@ namespace EunSung.TeamForge
                 string.Equals(value, "Remote close: 4001 session_superseded", StringComparison.OrdinalIgnoreCase) ||
                 value.StartsWith("Server error session_superseded:", StringComparison.OrdinalIgnoreCase))
             {
-                return "A newer connection with the same TeamForge User ID replaced this one. " +
-                       "Disconnect the other TeamForge connection, then reconnect here.";
+                return korean
+                    ? "같은 TeamForge 사용자 ID로 새 연결이 생겨서 이 연결이 끊겼습니다. 다른 쪽 TeamForge 연결을 끊은 뒤 여기서 다시 연결하세요."
+                    : "A newer connection with the same TeamForge User ID replaced this one. " +
+                      "Disconnect the other TeamForge connection, then reconnect here.";
             }
             if (value.IndexOf("hierarchy_object_deleted", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                return "An object was deleted while this Editor still had an older local edit. The server kept the deletion and discarded the stale edit.";
+                return korean
+                    ? "여기서 고치던 오브젝트가 그 전에 이미 지워졌습니다. 지운 것을 그대로 두고, 늦게 도착한 수정은 버렸습니다."
+                    : "An object was deleted while this Editor still had an older local edit. The server kept the deletion and discarded the stale edit.";
             }
             if (value.IndexOf("Project registry requires a Project UUID", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 value.IndexOf("non-empty Project registry requires a Project UUID", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                return "Project transfer metadata is incomplete. Re-create or re-sync the Project baseline before using Project Bootstrap.";
+                return korean
+                    ? "Project를 주고받는 데 필요한 정보가 다 있지 않습니다. 호스트가 협업을 다시 시작한 뒤, 새 초대로 Project를 다시 받으세요."
+                    : "Project transfer metadata is incomplete. Re-create or re-sync the Project baseline before using Project Bootstrap.";
             }
             if (value.IndexOf("GlobalObjectId", StringComparison.OrdinalIgnoreCase) >= 0 &&
                 value.IndexOf("missing locally", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                return "This Editor is not on the same saved Scene baseline as the session. Use the host Project copy/sync before joining.";
+                return korean
+                    ? "이 Editor의 저장된 Scene이 세션이 시작된 것과 다릅니다. TeamForge Launcher에서 호스트의 Project를 다시 받은 뒤 참가하세요."
+                    : "This Editor is not on the same saved Scene baseline as the session. Use the host Project copy/sync before joining.";
             }
             if (IsUnauthorized(value))
             {
@@ -268,6 +276,10 @@ namespace EunSung.TeamForge
                     ? "호스트가 접속 코드를 받아들이지 않았습니다. '수동 연결 설정'에서 서버 액세스 코드를 확인하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
                     : "Authentication failed. The Host did not accept the access code. Check the Server access code in Manual connection settings, or save, close this Unity and open the Host's invitation again in the TeamForge Launcher.";
             }
+            if (korean && value == "Unable to connect to the remote server")
+                return "호스트에 연결하지 못했습니다. 호스트가 협업 중인지, 두 PC가 같은 네트워크에 있는지, 호스트 PC의 방화벽이 막지 않는지 확인하세요.";
+            if (korean && value == "Protocol Hello timed out.")
+                return "호스트에 닿았지만 답이 오지 않았습니다. 잠시 뒤 다시 연결합니다.";
             return value;
         }
     }
