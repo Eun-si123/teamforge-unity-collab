@@ -20,7 +20,10 @@ namespace EunSung.TeamForge
             internal readonly EntityId Entity;
             internal readonly Scene Scene;
             internal readonly string SceneGuid;
-            internal Owner(GameObject target, string sceneGuid) => (Entity, Scene, SceneGuid) = (target.GetEntityId(), target.scene, sceneGuid);
+            // The Prefab instance that it is a part of, which outlives its parts.
+            internal readonly EntityId Instance;
+            internal Owner(GameObject target, string sceneGuid) =>
+                (Entity, Scene, SceneGuid, Instance) = (target.GetEntityId(), target.scene, sceneGuid, InstanceOf(target));
         }
 
         private static readonly Dictionary<string, Owner> ById = new Dictionary<string, Owner>(StringComparer.Ordinal);
@@ -66,6 +69,9 @@ namespace EunSung.TeamForge
 
         private static bool Applies(GlobalObjectId id) => id.targetObjectId != 0UL && (_isLeavingEditMode || !EditorApplication.isPlayingOrWillChangePlaymode);
 
+        private static EntityId InstanceOf(GameObject target) =>
+            PrefabUtility.GetPrefabInstanceHandle(target) is { } instance && instance != null ? instance.GetEntityId() : default;
+
         // Prefab instances get new objects for the same parts whenever their
         // asset changes. Only another instance is another object then.
         private static bool IsAnother(GameObject owner, GameObject target, GlobalObjectId id) => owner != target &&
@@ -85,7 +91,7 @@ namespace EunSung.TeamForge
             {
                 if (owner.Entity == entity) return true;
                 if (IsStillThere(owner) ? IsAnother(Find(owner.Entity), target, id)
-                    : id.targetPrefabId == 0UL && owner.Scene == target.scene)
+                    : owner.Scene == target.scene && (id.targetPrefabId == 0UL || owner.Instance != InstanceOf(target)))
                 {
                     Borrowed[entity] = objectId;
                     return false;
