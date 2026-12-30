@@ -4189,3 +4189,101 @@ test("witnessed Prefab child active requires modern peers and fences late legacy
 });
 
 });
+
+async function withLimitedHierarchySession(options, run) {
+  const limited = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: silentLogger, ...options });
+  const address = await limited.start();
+  const url = `ws://127.0.0.1:${address.port}${address.wsPath}`;
+  const clients = [];
+  async function open(userId) {
+    const socket = await openWebSocket(url), inbox = createJsonInbox(socket);
+    clients.push({ socket, inbox });
+    socket.send(JSON.stringify(hierarchyHello({ requestId: `hello-${userId}`, userId, userName: userId })));
+    let snapshot;
+    for (const type of ["hello_ack", "presence_snapshot", "hierarchy_snapshot", "transform_snapshot"]) {
+      const message = await inbox.next();
+      assert.equal(message.type, type);
+      if (type === "hierarchy_snapshot") snapshot = message;
+    }
+    return { socket, inbox, snapshot };
+  }
+  async function request(client, message) {
+    client.socket.send(JSON.stringify(message));
+    for (let i = 0; i < 30; i++) {
+      const reply = await client.inbox.next();
+      if (reply.requestId === message.requestId) return reply;
+    }
+    assert.fail("no correlated Hierarchy reply");
+  }
+  try { await run({ open, request }); }
+  finally {
+    for (const { socket, inbox } of clients) {
+      inbox.dispose();
+      if (socket.readyState !== WebSocket.CLOSED) await closeWebSocket(socket);
+    }
+    await limited.stop();
+  }
+}
+
+// A late Editor must be able to reconcile every object of its saved baseline,
+// not just the most recent deleted identities.
+test("saved deletions stay recoverable when the configured tombstone budget is full (#1143)", async () => {
+  await withLimitedHierarchySession({ maxHierarchyTombstones: 3 }, async ({open, request}) => {
+    const ids = Array.from({ length: 5 }, (_, i) => `GlobalObjectId_V1-2-scene-guid-${1000+i}-0`);
+    const author = await open("editor-a");
+    const seeded = await request(author, hierarchySeed({ requestId: "saved-seed", objects: ids.map((objectId, siblingIndex) =>
+      hierarchyRecord({ objectId, siblingIndex, name: `Saved ${siblingIndex}` })) }));
+    assert.equal(seeded.type, "hierarchy_seed_accepted");
+    let revision = seeded.serverRevision;
+    for (let i = 0; i < 4; i++) {
+      const operationId = `saved-removal-${i}`;
+      const message = hierarchyOperation("delete_object", { requestId: operationId, operationId, objectId: ids[i], baseRevision: revision });
+      const reply = await request(author, message);
+      if (i < 3) { assert.equal(reply.type, "hierarchy_applied"); revision = reply.serverRevision; }
+      else {
+        assert.equal(reply.type, "hierarchy_conflict");
+        assert.equal(reply.reason, "hierarchy_tombstone_limit");
+        assert.equal(reply.serverRevision, revision);
+        const retry = await request(author, { ...message, requestId: "retry-saved-removal" });
+        assert.equal(retry.reason, "hierarchy_tombstone_limit");
+        assert.equal(retry.serverRevision, revision);
+      }
+    }
+    const rename = await request(author, hierarchyOperation("rename_object", { requestId: "rename-after-refusal",
+      operationId: "rename-after-refusal", objectId: ids[4], name: "Teammate can still edit", baseRevision: revision }));
+    assert.equal(rename.type, "hierarchy_applied");
+    const late = await open("editor-b");
+    assert.deepEqual(new Set(late.snapshot.objects.map(row => row.objectId)), new Set(ids.slice(3)));
+    assert.deepEqual(new Set(late.snapshot.tombstones.map(row => row.objectId)), new Set(ids.slice(0,3)));
+    assert.equal(late.snapshot.objects.find(row => row.objectId === ids[4]).name, "Teammate can still edit");
+    assert.equal(late.snapshot.serverRevision, rename.serverRevision);
+  });
+});
+
+test("deleting a saved group reclaims byte capacity without forgetting its baseline on late join (#1143)", async () => {
+  const limit = 16_384;
+  await withLimitedHierarchySession({ maxHierarchySnapshotBytes: limit, maxHierarchyAssembledBytes: limit }, async ({open, request}) => {
+    const records = sceneId => Array.from({ length: 28 }, (_, i) => {
+      const id = n => `GlobalObjectId_V1-2-${sceneId}-${1000+n}-0`;
+      return hierarchyRecord({ objectId: id(i), parentObjectId: i ? id(0) : "", siblingIndex: i ? i-1 : 0,
+        name: `Scene item ${i} 가나다라마바 사아자차카타` });
+    });
+    const aRows = records("scene-a"), bRows = records("scene-b");
+    const author = await open("editor-a");
+    const a = await request(author, hierarchySeed({requestId: "seed-a", sceneId: "scene-a", objects: aRows}));
+    assert.equal(a.type, "hierarchy_seed_accepted");
+    const b = await request(author, hierarchySeed({requestId: "seed-b", sceneId: "scene-b", baseRevision: a.serverRevision, objects: bRows}));
+    assert.equal(b.reason, "hierarchy_snapshot_size_limit");
+    assert.equal(b.serverRevision, a.serverRevision);
+    const removed = await request(author, hierarchyOperation("delete_object", {requestId: "remove-group",
+      operationId: "remove-group", sceneId: "scene-a", objectId: aRows[0].objectId, baseRevision: a.serverRevision}));
+    assert.equal(removed.type, "hierarchy_applied");
+    assert.deepEqual(new Set(removed.deletedObjectIds), new Set(aRows.map(row => row.objectId)));
+    const admitted = await request(author, hierarchySeed({requestId: "retry-seed-b", sceneId: "scene-b", baseRevision: removed.serverRevision, objects: bRows}));
+    assert.equal(admitted.type, "hierarchy_seed_accepted", JSON.stringify(admitted));
+    const late = await open("editor-b");
+    assert.deepEqual(new Set(late.snapshot.objects.map(row => row.objectId)), new Set(bRows.map(row => row.objectId)));
+    assert.deepEqual(new Set(late.snapshot.tombstones.map(row => row.objectId)), new Set(aRows.map(row => row.objectId)));
+    assert.ok(Buffer.byteLength(JSON.stringify(late.snapshot)) <= limit);
+  });
+});

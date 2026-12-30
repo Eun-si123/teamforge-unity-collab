@@ -1532,15 +1532,26 @@ export function prepareHierarchyOperation(
   if (graphError) {
     return { conflict: "invalid_hierarchy", reason: graphError, authoritativeObject: committedObject };
   }
-  // First those that are in no Scene file. Without the record of a saved one, whoever joins later has an object too many.
+  // Only Session-created logical IDs may age out. A saved ID's deletion is
+  // required to reconcile a late Editor's signed baseline. Acknowledging the
+  // next deletion and forgetting a prior saved ID leaves that baseline with
+  // an unexplained object. If the configured budget cannot hold both, retain
+  // the committed history and refuse this edit, not the next Editor's join.
   const evictedTombstoneKeys = [];
-  for (const isAny of [false, true])
-    for (const [tombstoneKey, record] of nextTombstones) {
-      if (nextTombstones.size <= tombstoneLimit) break;
-      if (!isAny && !isLogicalHierarchyObjectId(record.objectId)) continue;
-      nextTombstones.delete(tombstoneKey);
-      evictedTombstoneKeys.push(tombstoneKey);
-    }
+  for (const [tombstoneKey, record] of nextTombstones) {
+    if (nextTombstones.size <= tombstoneLimit) break;
+    if (!isLogicalHierarchyObjectId(record.objectId)) continue;
+    nextTombstones.delete(tombstoneKey);
+    evictedTombstoneKeys.push(tombstoneKey);
+  }
+  if (nextTombstones.size > tombstoneLimit) {
+    return {
+      conflict: "hierarchy_tombstone_limit",
+      reason: `This edit needs ${nextTombstones.size} saved deletion records, above the configured ${tombstoneLimit}-record limit. ` +
+        "Existing shared deletions were preserved. Review and preserve current work before publishing a new Project baseline.",
+      authoritativeObject: committedObject,
+    };
+  }
 
   // Re-serializing every object made each edit in a large Scene cost
   // milliseconds (#1143). Only the entries this edit touched can differ, and

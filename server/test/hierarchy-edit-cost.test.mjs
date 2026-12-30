@@ -199,22 +199,28 @@ test("edits reuse deletion history but never evict from a published Hierarchy (#
 
   const deletion = operation(state, "delete_object", "other");
   const reduced = operation(state, "set_active_state", "live", { activeState: "inactive" });
-  for (const [message, limits, kept] of [
-    [deletion, settings, ["gone", "other"]],
-    [reduced, config({ maxHierarchyTombstones: 1 }), ["gone"]],
+  for (const [message, limits] of [
+    [deletion, settings],
+    [reduced, config({ maxHierarchyTombstones: 1 })],
   ]) {
+    const beforeBytes = measuredFresh(state);
     const proposed = prepare(message, limits);
-    assert.notEqual(proposed.nextTombstones, history);
-    assert.deepEqual([...proposed.nextTombstones.keys()], kept.map(key));
-    const projected = { ...state };
-    commit(projected, proposed);
-    const exact = measuredFresh(projected);
-    assert.equal(hierarchySnapshotAdmissionByteLength(projected), exact);
-    assert.equal(prepare(message, { ...limits, maxHierarchySnapshotBytes: exact - 1 }).conflict, "hierarchy_snapshot_size_limit");
-    assert.equal(prepare(message, { ...limits, maxHierarchySnapshotBytes: exact }).conflict, undefined);
+    assert.equal(proposed.conflict, "hierarchy_tombstone_limit");
+    assert.equal(proposed.nextObjects, undefined);
+    assert.equal(proposed.nextTombstones, undefined);
+    assert.equal(hierarchySnapshotAdmissionByteLength(state), beforeBytes);
     assert.equal(state.hierarchyTombstones, history);
     assert.deepEqual([...history], [...before]);
   }
+  const proposed = prepare(reduced);
+  assert.equal(proposed.conflict, undefined, proposed.reason);
+  assert.equal(proposed.nextTombstones, history);
+  const projected = { ...state };
+  commit(projected, proposed);
+  const exact = measuredFresh(projected);
+  assert.equal(hierarchySnapshotAdmissionByteLength(projected), exact);
+  assert.equal(prepare(reduced, { ...settings, maxHierarchySnapshotBytes: exact - 1 }).conflict, "hierarchy_snapshot_size_limit");
+  assert.equal(prepare(reduced, { ...settings, maxHierarchySnapshotBytes: exact }).conflict, undefined);
 });
 
 test("an edit exactly at the Hierarchy budget is accepted and one byte over is refused with the size it needs (#1143)", () => {
