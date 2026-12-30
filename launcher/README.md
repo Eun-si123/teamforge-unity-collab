@@ -11,13 +11,17 @@ and select the actual project root (the folder containing Assets, Packages and
 ProjectSettings). Close that project's Unity Editor first. The Launcher reviews
 the matching package, project version, exact destination and size without
 writing to the project. Confirm **Install TeamForge** to add the verified
-embedded package under Packages/com.eunsung.teamforge. Then open the project
-as usual in Unity and use TeamForge Home.
+embedded package under Packages/com.eunsung.teamforge. Choose **Open exact Unity version**
+(or select the exact Unity.exe if the standard location is unavailable), wait
+for Unity to import the package, then use TeamForge Home. Opening the project
+normally in Unity is also supported.
 
 The initial setup action does not change Assets, ProjectSettings, the manifest
 or packages-lock.json. The Unity Package Manager may update its lock when it
-imports the embedded package. It does not launch Unity, register with Hub, join
-a session, or globally install an Editor plugin. A byte-identical embedded
+imports the embedded package. Installation does not automatically launch Unity.
+The separate, explicit open action checks the package and project again after
+verifying the Editor version; it does not register with Hub, join a session,
+carry Guest credentials, or globally install an Editor plugin. A byte-identical embedded
 package is a verified no-op; a modified/custom package or a pre-existing
 registry/Git/local reference is refused rather than silently replaced. Unity's
 [embedded package behavior](https://docs.unity3d.com/Manual/upm-embed.html)

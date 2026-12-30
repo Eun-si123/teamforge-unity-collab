@@ -1,5 +1,6 @@
 using Microsoft.Win32;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -15,12 +16,15 @@ internal sealed class HostPackageInstallDialog : Window
     private readonly HostPackagePin _pin;
     private readonly Button _choose = new() { Content = Of("Choose Unity project…") };
     private readonly Button _install = new() { Content = Of("Install TeamForge"), IsEnabled = false };
+    private readonly Button _open = new() { Content = Of("Open exact Unity version"), IsEnabled = false, Visibility = Visibility.Collapsed };
+    private readonly Button _chooseEditor = new() { Content = Of("Select Unity.exe…"), IsEnabled = false, Visibility = Visibility.Collapsed };
     private readonly Button _cancel = new() { Content = Of("Close") };
     private readonly TextBox _project = new() { IsReadOnly = true, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _review = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ProgressBar _progress = new() { Minimum = 0, Maximum = 100, Height = 10, Visibility = Visibility.Collapsed };
     private HostInstallPlan? _plan;
+    private (string Project, string UnityVersion)? _installed;
     private CancellationTokenSource? _operation;
 
     internal HostPackageInstallDialog(string packageRoot, HostPackagePin pin)
@@ -48,6 +52,9 @@ internal sealed class HostPackageInstallDialog : Window
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         _install.Margin = new Thickness(0, 0, 8, 0);
         buttons.Children.Add(_install);
+        _open.Margin = _chooseEditor.Margin = new Thickness(0, 0, 8, 0);
+        buttons.Children.Add(_open);
+        buttons.Children.Add(_chooseEditor);
         buttons.Children.Add(_cancel);
         root.Children.Add(buttons);
         Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -58,6 +65,14 @@ internal sealed class HostPackageInstallDialog : Window
             if (dialog.ShowDialog(this) == true) await ReviewAsync(dialog.FolderName);
         };
         _install.Click += async (_, _) => await InstallReviewedAsync();
+        _open.Click += async (_, _) => await OpenInstalledAsync(null);
+        _chooseEditor.Click += async (_, _) =>
+        {
+            if (_operation is not null || _installed is not { } installed) return;
+            var dialog = new OpenFileDialog { Title = T($"Select Unity {installed.UnityVersion}", $"Unity {installed.UnityVersion} 선택"),
+                Filter = "Unity Editor (Unity.exe)|Unity.exe", CheckFileExists = true, Multiselect = false };
+            if (dialog.ShowDialog(this) == true) await OpenInstalledAsync(dialog.FileName);
+        };
         _cancel.Click += (_, _) => { if (_operation is { } active) RequestCancellation(active); else Close(); };
         Closing += (_, e) =>
         {
@@ -68,12 +83,14 @@ internal sealed class HostPackageInstallDialog : Window
     }
 
     internal bool CanInstall => _install.IsEnabled;
+    internal bool CanOpenInstalled => _open.IsEnabled;
     internal string Status => _status.Text;
 
     internal async Task ReviewAsync(string project)
     {
         if (_operation is not null) return;
         _plan = null;
+        _installed = null;
         _project.Text = project;
         _review.Text = "";
         var operation = Begin(Of("Checking the release package and selected project…"));
@@ -84,6 +101,7 @@ internal sealed class HostPackageInstallDialog : Window
             _review.Text = T($"Unity {_plan.UnityVersion} · {_pin.ProductVersion} · {_plan.PackageBytes / 1048576d:N1} MiB",
                 $"Unity {_plan.UnityVersion} · TeamForge {_pin.ProductVersion} · {_plan.PackageBytes / 1048576d:N1} MiB")
                 + Environment.NewLine + _plan.Destination;
+            if (_plan.AlreadyInstalled) _installed = (_plan.Project, _plan.UnityVersion);
             _status.Text = _plan.AlreadyInstalled
                 ? Of("This exact TeamForge package is already installed. No files were changed.")
                 : Of("Ready to install. Select Install TeamForge to add the package.");
@@ -113,8 +131,9 @@ internal sealed class HostPackageInstallDialog : Window
                     : Of("All bytes copied. Checking the package before committing…");
             });
             var result = await HostPackageInstall.InstallAsync(plan, progress, operation.Token);
+            if (result.Warning is null) _installed = (plan.Project, plan.UnityVersion);
             _status.Text = result.Warning is null
-                ? Of("TeamForge was installed and the package verified. Open the project normally in Unity, then use TeamForge Home.")
+                ? Of("TeamForge was installed and the package verified. Open Unity, wait for import, then use TeamForge Home.")
                 : Of(result.Warning);
         }
         catch (OperationCanceledException) { _status.Text = Of("Installation canceled before committing the package. You can review the project again."); }
@@ -125,11 +144,44 @@ internal sealed class HostPackageInstallDialog : Window
         finally { Finish(operation); }
     }
 
+    internal async Task OpenInstalledAsync(string? chosenEditor)
+    {
+        if (_operation is not null || _installed is not { } installed) return;
+        var operation = Begin(T($"Checking Unity {installed.UnityVersion}…", $"Unity {installed.UnityVersion}을(를) 확인하는 중…"));
+        var checkingInstallation = false;
+        try
+        {
+            var path = chosenEditor ?? UnityLaunchPolicy.FindStandardEditor(installed.UnityVersion);
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                _status.Text = Of("Unity version is not installed or cannot be found.");
+                return;
+            }
+            var editor = await UnityLaunchPolicy.VerifyEditorAsync(path, installed.UnityVersion, operation.Token);
+            checkingInstallation = true;
+            var startInfo = await HostPackageInstall.CreateInstalledProjectOpenStartInfoAsync(_packageRoot, _pin,
+                installed.Project, editor, operation.Token);
+            checkingInstallation = false;
+            operation.Token.ThrowIfCancellationRequested();
+            using var unity = Process.Start(startInfo) ?? throw new InvalidOperationException("Unity did not start.");
+            _installed = null; // Require another explicit review before a second launch.
+            _status.Text = Of("Unity started. Wait for package import to finish, then open TeamForge Home to start hosting.");
+        }
+        catch (OperationCanceledException) { _status.Text = Of("Opening Unity was canceled. The installed package remains."); }
+        catch (Exception exception) when (IsExpectedFailure(exception) || exception is TimeoutException or Win32Exception)
+        {
+            if (checkingInstallation) _installed = null; // Failed project re-review invalidates prior eligibility.
+            _status.Text = T($"Could not open Unity: {Of(exception.Message)}. Select the exact Unity.exe or review the project again.",
+                $"Unity를 열지 못했습니다: {Of(exception.Message)}. 맞는 Unity.exe를 선택하거나 Project를 다시 확인하세요.");
+        }
+        finally { Finish(operation); }
+    }
+
     private CancellationTokenSource Begin(string status)
     {
         var operation = new CancellationTokenSource();
         _operation = operation;
-        _choose.IsEnabled = _install.IsEnabled = false;
+        _choose.IsEnabled = _install.IsEnabled = _open.IsEnabled = _chooseEditor.IsEnabled = false;
         _cancel.Content = Of("Cancel");
         _progress.Value = 0;
         _progress.IsIndeterminate = true;
@@ -144,6 +196,8 @@ internal sealed class HostPackageInstallDialog : Window
         operation.Dispose();
         _choose.IsEnabled = true;
         _install.IsEnabled = _plan is { AlreadyInstalled: false };
+        _open.IsEnabled = _chooseEditor.IsEnabled = _installed is not null;
+        _open.Visibility = _chooseEditor.Visibility = _installed is not null ? Visibility.Visible : Visibility.Collapsed;
         _cancel.Content = Of("Close");
         _progress.Visibility = Visibility.Collapsed;
     }

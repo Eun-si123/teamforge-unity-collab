@@ -64,7 +64,33 @@ internal static class HostPackageInstallTests
             Clean(valid);
             File.WriteAllText(Path.Combine(valid, "Packages", "packages-lock.json"), "{\"dependencies\":{\"com.eunsung.teamforge\":{\"source\":\"embedded\"}}}");
             if (!(await HostPackageInstall.InstallAsync(await Prepare(valid))).AlreadyInstalled) throw new InvalidOperationException("Expected exact no-op.");
+            // This tests the actual process arguments, not launching a fake executable.
+            var editorPath = Path.Combine(fixture, "Unity.exe");
+            File.WriteAllText(editorPath, "not executed");
+            var editor = new VerifiedUnityEditor(editorPath, "6000.3.28f1");
+            const string guestVariable = UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable;
+            var previousGuest = Environment.GetEnvironmentVariable(guestVariable);
+            try
+            {
+                Environment.SetEnvironmentVariable(guestVariable, "synthetic-test-only");
+                var start = await HostPackageInstall.CreateInstalledProjectOpenStartInfoAsync(package, pin, valid, editor);
+                if (start.UseShellExecute || start.FileName != editorPath ||
+                    !start.ArgumentList.SequenceEqual(new[] { "-projectPath", valid }) ||
+                    start.Environment.Keys.Any(EnvironmentPolicy.IsUnsafeInheritedVariable))
+                    throw new InvalidOperationException("Host open used incorrect arguments or inherited Guest credentials.");
+            }
+            finally { Environment.SetEnvironmentVariable(guestVariable, previousGuest); }
+            await Reject(() => HostPackageInstall.CreateInstalledProjectOpenStartInfoAsync(package, pin, valid, editor,
+                new CancellationToken(true)));
+            Directory.CreateDirectory(Path.Combine(valid, "Temp"));
+            using (var openLock = new FileStream(Path.Combine(valid, "Temp", "UnityLockfile"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+                await Reject(() => HostPackageInstall.CreateInstalledProjectOpenStartInfoAsync(package, pin, valid, editor));
+            await Reject(() => HostPackageInstall.CreateInstalledProjectOpenStartInfoAsync(package, pin, valid,
+                new VerifiedUnityEditor(editorPath, "6000.3.21f1")));
+            var uninstalled = Create("uninstalled");
+            await Reject(() => HostPackageInstall.CreateInstalledProjectOpenStartInfoAsync(package, pin, uninstalled, editor));
             File.WriteAllText(Path.Combine(Target(valid), "package.json"), "custom");
+            await Reject(() => HostPackageInstall.CreateInstalledProjectOpenStartInfoAsync(package, pin, valid, editor));
             await Reject(() => Prepare(valid));
             if (File.ReadAllText(Path.Combine(Target(valid), "package.json")) != "custom") throw new InvalidOperationException("Custom project package was replaced.");
 

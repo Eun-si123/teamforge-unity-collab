@@ -37,17 +37,21 @@ internal static class HostSetupDialogTests
         {
             dialog.Show();
             pump();
-            if (dialog.CanInstall) throw new InvalidOperationException("Install enabled before review.");
+            if (dialog.CanInstall || dialog.CanOpenInstalled) throw new InvalidOperationException("Install enabled before review.");
             Wait(dialog.InstallReviewedAsync(), pump);
             if (Directory.Exists(target)) throw new InvalidOperationException("Unreviewed dialog installed files.");
             Wait(dialog.ReviewAsync(project), pump);
-            if (!dialog.CanInstall || Directory.Exists(target)) throw new InvalidOperationException("Review did not leave a pending explicit install.");
+            if (!dialog.CanInstall || dialog.CanOpenInstalled || Directory.Exists(target)) throw new InvalidOperationException("Review did not leave a pending explicit install.");
             Wait(dialog.InstallReviewedAsync(), pump);
-            if (dialog.CanInstall || !Directory.Exists(target) || !dialog.Status.Contains("installed", StringComparison.OrdinalIgnoreCase)
+            if (dialog.CanInstall || !dialog.CanOpenInstalled || !Directory.Exists(target) || !dialog.Status.Contains("installed", StringComparison.OrdinalIgnoreCase)
                 || File.ReadAllText(manifest) != "{\"dependencies\":{}}" || File.ReadAllText(Path.Combine(project, "Assets", "ordinary.txt")) != "keep")
                 throw new InvalidOperationException("Host install dialog did not publish the verified package while preserving local work.");
+            Wait(dialog.OpenInstalledAsync(Path.Combine(root, "missing", "Unity.exe")), pump);
+            if (!dialog.CanOpenInstalled || !dialog.Status.Contains("cannot be found", StringComparison.OrdinalIgnoreCase)
+                || !Directory.Exists(target))
+                throw new InvalidOperationException("A missing Editor lost the installed project or retry action.");
             Wait(dialog.ReviewAsync(project), pump);
-            if (dialog.CanInstall || !dialog.Status.Contains("already installed", StringComparison.OrdinalIgnoreCase))
+            if (dialog.CanInstall || !dialog.CanOpenInstalled || !dialog.Status.Contains("already installed", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The exact installed package should be a verified no-op.");
         }
         finally { dialog.Close(); pump(); LauncherLanguage.KoreanForTests = previousLanguage; Directory.Delete(root, recursive: true); }

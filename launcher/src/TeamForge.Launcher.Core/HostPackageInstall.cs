@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -62,6 +63,31 @@ public static class HostPackageInstall
             throw new InvalidDataException("The project already references TeamForge. Review that dependency before installation.");
         return new HostInstallPlan(package, pin, project, snapshot.UnityVersion, destination,
             snapshot.VersionHash, snapshot.ManifestHash, snapshot.LockHash, exists);
+    }
+
+    // Explicit post-install open: a fresh review after the Editor probe proves the
+    // project still contains the exact package and has not been opened or replaced.
+    public static async Task<ProcessStartInfo> CreateInstalledProjectOpenStartInfoAsync(
+        string packageRoot, HostPackagePin pin, string selectedProject, VerifiedUnityEditor editor,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(editor);
+        var plan = await PrepareAsync(packageRoot, pin, selectedProject, cancellationToken).ConfigureAwait(false);
+        if (!plan.AlreadyInstalled || !string.Equals(plan.UnityVersion, editor.Version, StringComparison.Ordinal))
+            throw new InvalidDataException("The installed package or exact Unity version changed. Review the project again.");
+        cancellationToken.ThrowIfCancellationRequested();
+        if (UnityLaunchPolicy.IsOpenInUnity(plan.Project))
+            throw new InvalidDataException("Close Unity for this project before installing TeamForge.");
+        var executable = PathSafety.NormalizeAbsolute(editor.ExecutablePath, "Unity Editor");
+        PathSafety.RequireRegularFile(executable, 4L * 1024 * 1024 * 1024);
+        var info = new ProcessStartInfo
+        {
+            FileName = executable, WorkingDirectory = Path.GetDirectoryName(executable)!, UseShellExecute = false,
+        };
+        info.ArgumentList.Add("-projectPath");
+        info.ArgumentList.Add(plan.Project);
+        EnvironmentPolicy.Scrub(info.Environment);
+        return info;
     }
 
     public static async Task<HostInstallResult> InstallAsync(HostInstallPlan plan, IProgress<long>? progress = null, CancellationToken cancellationToken = default)
