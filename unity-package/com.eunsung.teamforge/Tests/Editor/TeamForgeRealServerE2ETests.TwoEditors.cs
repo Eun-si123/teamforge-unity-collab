@@ -633,10 +633,11 @@ namespace EunSung.TeamForge.Tests
                 var place = target.transform.parent == null ? target.transform.GetSiblingIndex() : PlaceOf(target.transform);
                 if (target.name != row.name || parent != row.parentObjectId || place != row.siblingIndex)
                     return $"'{target.name}' at {place} is '{row.name}' at {row.siblingIndex}, or has another parent";
-                // What a layout group places is not shared.
-                var isPlaced = target.transform is RectTransform rect && rect.drivenByObject != null;
-                if (!isPlaced && Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
-                    return $"'{target.name}' is at {target.transform.localPosition}, not {PositionOf(row)}";
+                // What a Canvas or a Layout Group places is not shared, and where the rest of a UI is depends on their sizes.
+                var isUi = target.transform is RectTransform && row.hasRectLayout;
+                var isPlaced = target.transform is RectTransform rect && (rect.drivenByObject != null || target.TryGetComponent<Canvas>(out _));
+                var (here, there) = isUi ? (((RectTransform)target.transform).anchoredPosition3D, PlaceInUiOf(row)) : (target.transform.localPosition, PositionOf(row));
+                if (!isPlaced && Vector3.Distance(here, there) > 0.001f) return $"'{target.name}' is at {here}, not {there}";
                 if (!row.hasComponentEdits) continue;
                 foreach (var edit in row.componentEdits)
                 {
@@ -659,6 +660,9 @@ namespace EunSung.TeamForge.Tests
 
         private static Vector3 PositionOf(TeamForgeHierarchyObjectRecord row) =>
             new Vector3(row.localPosition.x, row.localPosition.y, row.localPosition.z);
+
+        private static Vector3 PlaceInUiOf(TeamForgeHierarchyObjectRecord row) =>
+            new Vector3(row.rectLayout.anchoredPosition.x, row.rectLayout.anchoredPosition.y, row.rectLayout.anchoredPosition.z);
 
         // Someone in the same Session with a copy of the Hierarchy of their own.
         private sealed class ProtocolTeammate : IDisposable

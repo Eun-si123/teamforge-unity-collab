@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -178,6 +179,15 @@ namespace EunSung.TeamForge.Tests
         }
 
         private static readonly string[] Groups = { "HorizontalLayoutGroup", "VerticalLayoutGroup", "GridLayoutGroup" };
+
+        // Nobody can move what a Layout Group places, but a test can.
+        private static void LayOutAgain(IEnumerable<GameObject> all)
+        {
+            var mark = Ui("LayoutRebuilder").GetMethod("MarkLayoutForRebuild", new[] { typeof(RectTransform) });
+            foreach (var item in all)
+                if (item.transform is RectTransform { drivenByObject: { } by } rect && !(by is Canvas)) mark.Invoke(null, new object[] { rect });
+            Canvas.ForceUpdateCanvases();
+        }
 
         // A Canvas as the menu makes it, and what people do in one with the Rect tool, the anchors and Layout Groups.
         private static string WorkOnUiHere(Scene place, System.Random random, int number, ref int done)

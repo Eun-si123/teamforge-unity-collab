@@ -620,7 +620,7 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.SaveAssets();
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
             }
-            if (round.HasUi) Canvas.ForceUpdateCanvases();
+            if (round.HasUi) LayOutAgain(round.HasTwoScenes ? AllIn(scene).Concat(AllIn(CaveOf(round))) : AllIn(scene));
             var text = new StringBuilder();
             // It heals, but something did not fit together, and never should.
             if (TeamForgeHierarchySyncService.PausedLately != 0 && !round.HasStops) text.AppendLine($"The Hierarchy stopped {TeamForgeHierarchySyncService.PausedLately} times, last with process {System.Diagnostics.Process.GetCurrentProcess().Id}.");
