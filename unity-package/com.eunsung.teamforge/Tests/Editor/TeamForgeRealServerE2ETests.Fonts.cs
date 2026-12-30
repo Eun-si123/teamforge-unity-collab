@@ -100,13 +100,13 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(Count("m_CharacterTable"), Is.EqualTo(8), "One for each letter.");
                     AssetDatabase.SaveAssets();
                     for (var end = EditorApplication.timeSinceStartup + 3.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                    Assert.That(Shared(), Does.Not.Contain("Table").And.Not.Contain("Glyph").And.Not.Contain("m_Atlas"));
+                    Assert.That(Shared(), Does.Not.Contain("Table").And.Not.Contain("Glyph").And.Not.Contain("m_AtlasTexture"));
 
                     // What a person sets in it is for everyone, and leaves the letters here as they are.
                     Edit(font, "m_AtlasPadding", property => property.intValue = 7);
                     yield return Until(() => teammate.AssetValue(id, "m_AtlasPadding") == "7", "a setting of the font");
                     Debug.Log($"~ font shared with a setting: {Shared()}");
-                    Assert.That(Shared(), Does.Not.Contain("Table").And.Not.Contain("Glyph").And.Not.Contain("m_Atlas"));
+                    Assert.That(Shared(), Does.Not.Contain("Table").And.Not.Contain("Glyph").And.Not.Contain("m_AtlasTexture"));
                     teammate.EditAsset(id, type, ("m_AtlasPadding", TeamForgeComponentEdits.Integer, "6"));
                     int Number(string value)
                     {
