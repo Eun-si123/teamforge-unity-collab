@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { constants, lstatSync, mkdirSync, readdirSync, rmSync, statfsSync } from "node:fs";
 import { open, rename } from "node:fs/promises";
 import path from "node:path";
 import { HEAD_BYTES } from "./asset-media.mjs";
@@ -12,6 +12,8 @@ import { HEAD_BYTES } from "./asset-media.mjs";
 const CONTENT = /^[0-9a-f]{64}$/;
 const PART = ".part";
 const READ_BYTES = 1_048_576;
+// Unity, the Project and the Session itself are on that disk too.
+const DISK_KEPT_FREE_BYTES = 1_073_741_824;
 const MAXIMUM_UPLOADS = 32;
 // Someone whose connection dropped goes on where it stopped until then.
 const UPLOAD_KEPT_MS = 120_000;
@@ -65,6 +67,20 @@ export class MediaStore {
     let bytes = 0;
     for (const [sha256, upload] of this.#uploads) if (sha256 !== except) bytes += upload.size;
     return bytes;
+  }
+
+  /** Whether the disk can take these contents too, besides what others are sending. */
+  hasRoomFor(sha256, size) {
+    if (!this.#directory || this.#uploads.has(sha256)) return true;
+    let folder = this.#directory;
+    while (!lstatSync(folder, { throwIfNoEntry: false }) && folder !== path.dirname(folder)) folder = path.dirname(folder);
+    // Where that cannot be told, writing tells.
+    try {
+      const { bavail, bsize } = statfsSync(folder);
+      let coming = size;
+      for (const upload of this.#uploads.values()) coming += upload.size - upload.received;
+      return bavail * bsize >= coming + DISK_KEPT_FREE_BYTES;
+    } catch { return true; }
   }
 
   /** Where to go on with these contents. */

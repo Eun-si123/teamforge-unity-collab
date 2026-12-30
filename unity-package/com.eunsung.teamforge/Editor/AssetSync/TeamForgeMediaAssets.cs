@@ -622,6 +622,8 @@ namespace EunSung.TeamForge
             return null;
         }
 
+        private static (string English, string Korean) DiskFull => ("the disk of the Host's computer is almost full", "Host PC의 디스크가 거의 가득 찼습니다");
+
         private static (string English, string Korean) TooLarge => ($"it is larger than {TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB",
             $"{TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB보다 큽니다");
 
@@ -910,7 +912,8 @@ namespace EunSung.TeamForge
             // For the other, the teammate's file came first and takes its place.
             if (error.code == "asset_media_limit") TeamForgeNewAssets.NoticeFull(path);
             else if (error.code != "asset_media_outdated")
-                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge : TeamForgeNewAssets.NotTaken);
+                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge
+                    : error.code == "asset_media_disk_full" ? DiskFull : TeamForgeNewAssets.NotTaken);
             TeamForgeNewAssets.MediaSettled();
         }
 

@@ -1077,6 +1077,7 @@ export class SessionAuthority {
     if (outcome === "wanted") return { effects: [], wanted: true };
     if (outcome === "asset_media_outdated") return refuse(outcome, "A teammate changed this file first.");
     if (outcome === "asset_media_too_large") return refuse(outcome, `A media file can be at most ${this.config.maxAssetMediaFileBytes} bytes.`);
+    if (outcome === "asset_media_disk_full") return refuse(outcome, "The Host's disk has no room for this file.");
     if (outcome === "asset_media_limit") return refuse(outcome, "This Session cannot hold more media files.");
     if (outcome !== "kept" && message.path !== "") forgetAssetDelete(active.session, message.asset);
     const file = active.session.assetMedia.get(message.asset) ?? { asset: message.asset, path: "", sha256: "", size: 0, meta: "" };

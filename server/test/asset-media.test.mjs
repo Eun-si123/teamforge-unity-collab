@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { statfsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -232,7 +233,26 @@ test("one file, all of a Session's files and their settings have limits", () => 
   assert.ok(count > 60 && count < 110, String(count));
   assert.deepEqual([configFromEnv({}).maxAssetMediaFileBytes, configFromEnv({ TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES: "0",
     TEAMFORGE_MAX_ASSET_MEDIA_SESSION_BYTES: "1000" }).maxAssetMediaSessionBytes], [67_108_864, 1_000]);
+  const folder = path.resolve("/teamforge"), onDisk = { TEAMFORGE_DURABLE_SESSION_DB: path.join(folder, "s.sqlite"), TEAMFORGE_COMPONENT_PROJECT_ROOT: folder };
+  const limitsOf = env => { const { maxAssetMediaFileBytes, maxAssetMediaSessionBytes } = configFromEnv(env); return [maxAssetMediaFileBytes, maxAssetMediaSessionBytes]; };
+  assert.deepEqual(limitsOf(onDisk), [268_435_456, 4_294_967_296], "a Session on disk takes no memory for them");
+  assert.deepEqual(limitsOf({ ...onDisk, TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES: "0" }), [0, 4_294_967_296]);
+  assert.deepEqual(limitsOf({ ...onDisk, TEAMFORGE_MAX_ASSET_MEDIA_SESSION_BYTES: "1000" }), [268_435_456, 1_000]);
   assert.throws(() => configFromEnv({ TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES: "-1" }), /TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES/);
+});
+
+test("a file is not asked for when it would fill the Host's disk", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "teamforge-media-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { bavail, bsize } = statfsSync(root), free = bavail * bsize;
+  const store = new MediaStore(path.join(root, "not", "yet"));
+  assert.equal(store.hasRoomFor("a".repeat(64), free), false, "some of it stays free");
+  assert.equal(new MediaStore().hasRoomFor("a".repeat(64), free), true, "nothing of it is on the disk");
+  store.begin("b".repeat(64), free, 0);
+  assert.equal(store.hasRoomFor("b".repeat(64), free), true, "one that is coming goes on");
+  assert.equal(store.hasRoomFor("c".repeat(64), 1), false, "what is coming counts");
+  const session = { ...holding(), mediaStore: { has: () => false, uploadingBytes: () => 0, hasRoomFor: () => false } };
+  assert.equal(commit(session, media(1, png(100))), "asset_media_disk_full");
 });
 
 for (const kind of ["memory", "disk"])
