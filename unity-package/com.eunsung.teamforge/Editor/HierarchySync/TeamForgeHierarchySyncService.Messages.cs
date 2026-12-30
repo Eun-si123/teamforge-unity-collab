@@ -125,6 +125,12 @@ namespace EunSung.TeamForge
             }
 
             var firstSnapshot = !_receivedSnapshot;
+            if (firstSnapshot && !DeletionHistoryHoldsMatchSnapshot(states, snapshot.tombstones))
+            {
+                PauseHierarchyRecovery("A rejected saved deletion is still unresolved. " +
+                    "Restore the original identity or verify the Host baseline before connecting again.", false);
+                return;
+            }
             PrefabParts.ForgetOutdated();
             if (firstSnapshot) ForgetSavedScenesOfAnotherSession(states, snapshot.tombstones, snapshot.serverRevision);
             var deleted = WithoutBroughtBack(firstSnapshot ? WithoutUndoneDeletion(snapshot.tombstones) : snapshot.tombstones, states);
@@ -175,6 +181,7 @@ namespace EunSung.TeamForge
             ClosedInspectorFlags.Clear();
             ReopenedSceneIds.Clear();
             _receivedSnapshot = true;
+            if (firstSnapshot) DeletionHistoryHolds.Clear();
             NoteOpenScenesJoined();
             _appliedHierarchyRevision = snapshot.serverRevision;
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
@@ -507,6 +514,7 @@ namespace EunSung.TeamForge
             {
                 var rejected = _pendingOperation;
                 FinishPending();
+                if (PauseRejectedDeletionHistoryLimit(rejected, message.reason, message.detail)) return;
                 if (SendsAgain(rejected, message) || StaysForLackOfRoom(rejected, message.reason)) return;
                 if (MarkRenameForReview(rejected, "The Coordinator rejected the rename (" + message.reason + ").") ||
                     MarkReparentForReview(rejected, "The Coordinator rejected the reparent (" + message.reason + ").") ||
@@ -531,6 +539,9 @@ namespace EunSung.TeamForge
             }
             else
             {
+                // A repeated or late response must not replace the actionable
+                // capacity hold with a generic conflict status.
+                if (DeletionHistoryHolds.Count != 0 && message.reason == "hierarchy_tombstone_limit") return;
                 SetStatus($"Hierarchy conflict ({message.reason}) at server revision {message.serverRevision}.");
             }
             TeamForgeDiagnostics.Warning(
@@ -648,6 +659,7 @@ namespace EunSung.TeamForge
                 if (_pendingOperation == pending) FinishPending();
                 else ForgetPending(pending);
                 _conflictCount += 1;
+                if (PauseRejectedDeletionHistoryLimit(pending, message.code, message.message)) return;
                 if (MarkRenameForReview(pending, "The Coordinator rejected the rename (" + message.code + ").") ||
                     MarkReparentForReview(pending, "The Coordinator rejected the reparent (" + message.code + ").") ||
                     MarkSiblingForReview(pending, "The Coordinator rejected the sibling move (" + message.code + ").")) return;
@@ -675,6 +687,24 @@ namespace EunSung.TeamForge
                 SetStatus($"Hierarchy baseline seed rejected ({message.code}). Reconnect after resolving the Scene state.");
                 ResumeAfterSeedBatch();
             }
+        }
+
+        // The Coordinator cannot safely retain the additional saved deletion
+        // history. Reconnecting automatically cannot create that capacity,
+        // and could replay the same locally missing object as another delete.
+        private static bool PauseRejectedDeletionHistoryLimit(TeamForgePendingHierarchyOperation pending, string reason, string detail)
+        {
+            if (reason != "hierarchy_tombstone_limit" || pending.Kind != "delete_object" ||
+                pending.AuthorityBeforeLocalMutation || Authoritative.IsTombstoned(pending.SceneId, pending.ObjectId))
+                return false;
+
+            RememberDeletionHistoryHold(pending);
+            if (!string.IsNullOrEmpty(detail)) TeamForgeDiagnostics.Warning($"Hierarchy conflict {reason}: {detail}");
+            var knownBaseline = AuthoritativeSceneIds.Contains(pending.SceneId) &&
+                Authoritative.TryPeekByKey(Key(pending.SceneId, pending.ObjectId), out _);
+            PauseHierarchyRecoveryCore("The local deletion was not committed (hierarchy_tombstone_limit). " +
+                "The Coordinator preserved previous saved deletion records. Automatic reconnect will not fix this.", false, knownBaseline);
+            return true;
         }
 
         private static void RevertLastLocalHierarchyChange(TeamForgePendingHierarchyOperation pending, string reason)

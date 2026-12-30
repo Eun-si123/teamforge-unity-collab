@@ -400,6 +400,19 @@ disconnect/reconnect to obtain a fresh authoritative snapshot. Recovery does
 not fabricate saved objects or discard local Component data to get past a
 conflict.
 
+When the Coordinator refuses a deletion to preserve its saved deletion history,
+TeamForge stops automatic rejoining and identifies the affected saved subtree.
+Within the current Editor session, reconnecting to the same collaboration does
+not clear that recovery state until a fresh authoritative snapshot confirms the
+original identities are restored locally or have authoritative tombstones.
+When the refusal leaves a verified shared baseline intact, ordinary reconnect
+reconciliation can use that baseline rather than treating unrelated unsaved
+edits as an unknown first join. Unrelated recovery failures still invalidate it.
+Preserve other local work and use Unity's own Undo only when appropriate.
+If the limit remains, review a new verified Project baseline with the Host;
+reconnecting cannot create additional history capacity. Restarting the Editor
+is not a verified recovery of this unresolved deletion.
+
 ## Diagnostics and recovery
 
 Diagnostics/recovery UX should explain failures and offer state-driven recovery actions without bypassing:

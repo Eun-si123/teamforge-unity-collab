@@ -899,8 +899,15 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static void PauseHierarchyRecovery(string detail, bool canRejoin = true)
+        private static void PauseHierarchyRecovery(string detail, bool canRejoin = true) =>
+            PauseHierarchyRecoveryCore(detail, canRejoin, false);
+
+        private static void PauseHierarchyRecoveryCore(string detail, bool canRejoin, bool preserveKnownBaseline)
         {
+            // Only the first known, non-mutating refusal can preserve the
+            // baseline. A later unrelated failure must revoke that exception.
+            _pausePreservesKnownBaseline = preserveKnownBaseline && _receivedSnapshot &&
+                (!_recoveryBlocked || _pausePreservesKnownBaseline);
             if (!_recoveryBlocked) TeamForgeDiagnostics.Warning($"Hierarchy is paused: {detail}");
             NotePause(canRejoin);
             _recoveryBlocked = true;
