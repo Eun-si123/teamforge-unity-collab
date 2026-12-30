@@ -94,6 +94,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
     ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
     ("known folder defaults", TestKnownFoldersAsync),
+    ("Host package is verified against its compiled inventory before use", HostPackageInventoryTests.PinnedPackageAsync),
     ("launcher uses the known profile when Documents is unavailable", TestMissingDocumentsDefaultsAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),
