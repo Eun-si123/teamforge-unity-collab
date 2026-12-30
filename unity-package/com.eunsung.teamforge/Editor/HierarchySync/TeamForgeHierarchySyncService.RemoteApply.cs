@@ -433,6 +433,8 @@ namespace EunSung.TeamForge
             bool keepsUnsent = false,
             bool primePrefabChildScale = false)
         {
+            target = null;
+            error = string.Empty;
             if (!TryFindOrMakeObject(state, out target, out var scene, out var parentTransform, out var exists, out error)) return false;
             if (parentTransform != null && (!exists || target.transform.parent != parentTransform)) KeepFromUndo(parentTransform);
 
