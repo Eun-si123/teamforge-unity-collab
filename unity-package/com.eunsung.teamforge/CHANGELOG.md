@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- A Guest no longer waits for Unity to import the whole Project again each time the Host publishes it. Every publication is a Project folder of its own, so that saved work in the one before stays, and the new folder now takes over what Unity imported there: only what changed is imported. This needs the same version of Unity and the earlier Project closed when the new one has arrived. Nor does each earlier folder keep that data, which is often larger than the Project. (#1143)
 - The images, sounds, models and other files that a Session received are removed from the Host's disk once two newer publications of the same Project were started. Until now every publication left its own there for good. (#1143)
 - During a Session that the Host keeps on disk, as the Editor's own Host does, one image, sound, model, video or other file can now have 256 MB instead of 64 MB and all of them together 4 GB instead of 512 MB, for a large asset pack. A file that would leave less than 1 GB free on the Host's disk is not taken, and whoever added it is told why. Files go up to twice as fast while little else is sent. (#1143)
 - The TeamForge window says in Korean, when that is its language, why a connection failed. Until now some of the reasons were in English. (#1143)
