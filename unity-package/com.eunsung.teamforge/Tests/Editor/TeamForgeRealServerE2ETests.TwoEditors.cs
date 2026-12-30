@@ -460,8 +460,9 @@ namespace EunSung.TeamForge.Tests
 
         // Unity can give a new Prefab instance the number of one that is gone, and it chooses only when it is asked.
         [UnityTest]
-        public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo)
+        public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo, [Values] bool isOld)
         {
+            TeamForgeSavedIdentityOwners.IsOld = isOld;
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
             {
@@ -500,6 +501,7 @@ namespace EunSung.TeamForge.Tests
                 using (var edited = new PrefabUtility.EditPrefabContentsScope(path))
                     edited.prefabContentsRoot.transform.Find("Base").localPosition = new Vector3(0f, 2f, 0f);
                 yield return live.UntilSameAsServer(second.scene);
+                Debug.Log("DIAG before " + string.Join(" ", ids) + "\nafter " + string.Join(" ", teammate.Rows.Values.OrderBy(row => row.objectId, StringComparer.Ordinal).Select(row => row.objectId + "=" + row.name)));
                 Assert.That(teammate.Rows.Keys.OrderBy(id => id, StringComparer.Ordinal), Is.EqualTo(ids));
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(path);
