@@ -344,7 +344,7 @@ namespace EunSung.TeamForge
                     return;
                 }
                 AssetDatabase.SaveAssets();
-                if (!TryCheckSavedScenesForPublish(out saveError))
+                if (!FixesFileNamesInteractive(out saveError) || !TryCheckSavedScenesForPublish(out saveError))
                 {
                     SetState(TeamForgeHostFlowState.NeedsAction, saveError);
                     return;

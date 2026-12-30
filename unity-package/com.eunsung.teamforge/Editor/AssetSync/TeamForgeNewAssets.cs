@@ -494,6 +494,8 @@ namespace EunSung.TeamForge
                 // Unity can write the new name into the file. One from outside Assets is new.
                 var changed = new HashSet<string>(imported, StringComparer.Ordinal);
                 changed.UnionWith(moved);
+                // These are shared under the name they get in a moment.
+                if (changed.RemoveWhere(TeamForgeFileNames.IsDue) != 0) TeamForgeFileNames.FixSoon();
                 Note(changed, deleted);
                 TeamForgeHierarchySyncService.NoteAssetsChanged(deleted.Length != 0 || new List<string>(changed).Exists(
                     path => IsScene(path) || AssetDatabase.GetMainAssetTypeAtPath(path) == typeof(GameObject)));
