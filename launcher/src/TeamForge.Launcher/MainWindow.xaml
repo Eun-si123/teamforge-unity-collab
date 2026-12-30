@@ -72,6 +72,9 @@
                     <Button x:Name="RecoverSavedWorkButton" Content="Recover saved work from an older revision…" Click="RecoverSavedWork_Click" IsEnabled="False" />
                     <Button x:Name="CancelSavedWorkRecoveryButton" Content="Cancel recovery" Click="CancelSavedWorkRecovery_Click" Visibility="Collapsed" IsEnabled="False" />
                 </WrapPanel>
+                <TextBlock x:Name="EarlierProjectsText" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+                <Button x:Name="OpenEarlierProjectsButton" Content="Show the earlier versions" Margin="0,8,0,0" HorizontalAlignment="Left"
+                        Click="OpenEarlierProjects_Click" Visibility="Collapsed" />
             </StackPanel>
 
             <Border Grid.Row="5" x:Name="FailureBorder" Margin="0,20,0,0" Padding="14" Background="#FFF4E5" CornerRadius="4" Visibility="Collapsed">

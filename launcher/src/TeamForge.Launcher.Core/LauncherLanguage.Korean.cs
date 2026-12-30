@@ -267,6 +267,8 @@ public static partial class LauncherLanguage
         ["Choose the older saved project and the current approved revision it will be compared with."] =
             "저장한 작업이 있는 이전 버전과, 그것을 비교할 지금 버전을 고르세요.",
         ["Choose revision"] = "선택",
+        ["Show the earlier versions"] = "이전 버전 폴더 열기",
+        ["Windows could not open the folder of the earlier versions."] = "이전 버전이 있는 폴더를 열지 못했습니다.",
         ["Browse for folder…"] = "폴더 직접 찾기…",
 
         // Labels of what an invite says
