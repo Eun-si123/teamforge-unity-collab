@@ -15,9 +15,8 @@ namespace EunSung.TeamForge.Tests
 
         // Unity gives the number of an instance that is gone to the next one that it is asked about.
         [Test]
-        [Category("Trial")] public void APrefabInstanceKeepsItsIdWhileItsPrefabChangesAndTheNextOneDoesNotGetIt([Values] bool isUndone, [Values] bool isOld)
+        public void APrefabInstanceKeepsItsIdWhileItsPrefabChangesAndTheNextOneDoesNotGetIt([Values] bool isUndone)
         {
-            TeamForgeSavedIdentityOwners.IsOld = isOld;
             EnsureTemporaryFolder();
             var folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, Guid.NewGuid().ToString("N")));
             try

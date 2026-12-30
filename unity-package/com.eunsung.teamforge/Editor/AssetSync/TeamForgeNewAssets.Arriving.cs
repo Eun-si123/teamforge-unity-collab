@@ -97,7 +97,8 @@ namespace EunSung.TeamForge
                         {
                             // It differs from what everyone has, so it is sent like any other change.
                             File.WriteAllText(here, Named(merged.Text, file.asset, here));
-                            TeamForgeDiagnostics.Info($"A teammate changed '{here}' while you did. It has the work of both now.");
+                            TeamForgeTeammateNews.Tell($"A teammate changed '{here}' while you did. It has the work of both now.",
+                                $"'{here}'을(를) 팀원도 동시에 바꿨어요. 두 사람이 한 것을 모두 넣었어요.", false);
                         }
                         paths.Add(here);
                         replaced |= IsPrefab(here);
@@ -130,7 +131,8 @@ namespace EunSung.TeamForge
                 }
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
                 {
-                    TeamForgeDiagnostics.Warning($"A teammate's asset '{file.path}' could not be written: {exception.Message}");
+                    TeamForgeTeammateNews.Tell($"A teammate's asset '{file.path}' could not be written: {exception.Message}",
+                        $"팀원의 에셋 '{file.path}'을(를) 저장하지 못했어요: {exception.Message}");
                 }
             }
             if (paths.Count == 0) return;
@@ -186,7 +188,8 @@ namespace EunSung.TeamForge
             _copy = copy;
             try { make(copy); }
             finally { _copy = null; }
-            TeamForgeDiagnostics.Warning($"A teammate changed '{path}', which you changed too. It has their version now, and yours is in '{copy}'. Teammates get that copy when you change or rename it.");
+            TeamForgeTeammateNews.Tell($"A teammate changed '{path}', which you changed too. It has their version now, and yours is in '{copy}'. Teammates get that copy when you change or rename it.",
+                $"'{path}'을(를) 팀원도 바꿨어요. 지금은 팀원이 바꾼 내용이고, 내가 바꾼 것은 '{copy}'에 있어요. 그 사본을 고치거나 이름을 바꾸면 팀원에게도 가요.");
         }
 
         // A shared instance was made from a version that waits for unsaved

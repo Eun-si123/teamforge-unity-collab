@@ -47,7 +47,12 @@ namespace EunSung.TeamForge.Tests
         [TestCase("host_stopped", "The Host ended", "호스트가 협업을 끝냈습니다")]
         [TestCase("Remote close: EndpointUnavailable host_stopped", "The Host ended", "호스트가 협업을 끝냈습니다")]
         [TestCase("Server error session_replaced: The Host started a new Session.", "new invitation", "새 초대")]
-        public void SaysWhatTheHostDid(string error, string english, string korean)
+        [TestCase("session_superseded", "same TeamForge User ID", "같은 TeamForge 사용자 ID")]
+        [TestCase("Server error hierarchy_object_deleted: gone", "kept the deletion", "이미 지워졌습니다")]
+        [TestCase("Saved baseline object GlobalObjectId_V1-2-ab-0-0 is missing locally", "same saved Scene baseline", "Project를 다시 받은 뒤")]
+        [TestCase("Unable to connect to the remote server", "Unable to connect", "연결하지 못했습니다")]
+        [TestCase("Protocol Hello timed out.", "timed out", "답이 오지 않았습니다")]
+        [Category("Trial")] public void SaysWhatHappened(string error, string english, string korean)
         {
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.Contain(english));
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error, true), Does.Contain(korean));

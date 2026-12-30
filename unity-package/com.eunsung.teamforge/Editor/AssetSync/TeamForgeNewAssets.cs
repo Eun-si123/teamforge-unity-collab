@@ -463,8 +463,9 @@ namespace EunSung.TeamForge
         // How its instances there would change is only known with the Scene.
         internal static void WaitForScene(string guid, string path)
         {
-            if (AfterScene.Add(guid)) TeamForgeDiagnostics.Warning(
-                $"'{path}' is not shared yet: a shared Scene that is not open here has an instance with other parts. Teammates get it once you open that Scene.");
+            if (AfterScene.Add(guid)) TeamForgeTeammateNews.Tell(
+                $"'{path}' is not shared yet: a shared Scene that is not open here has an instance with other parts. Teammates get it once you open that Scene.",
+                $"'{path}'은(는) 아직 팀원에게 가지 않았어요. 지금 열려 있지 않은 공유 Scene에 구성이 다른 인스턴스가 있어요. 그 Scene을 열면 팀원에게 가요.");
         }
 
         internal static void SceneOpened()

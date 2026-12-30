@@ -479,9 +479,9 @@ namespace EunSung.TeamForge
             if (now >= _nextMessage && (_isDownloadsTurn ? Get() || Send() : Send() || Get()))
             {
                 _isDownloadsTurn = !_isDownloadsTurn;
-                // A tenth of a second by default: a sixth of what the Coordinator takes from one Editor.
+                // A tenth of a second by default: a sixth of what the Coordinator takes from one Editor. Half of that while little else goes out.
                 var limit = TeamForgeConnectionService.ServerRateLimitPerSecond;
-                _nextMessage = now + (limit > 0 ? Math.Max(0.05, 6.0 / limit) : 0.1);
+                _nextMessage = now + (limit > 0 ? Math.Max(0.05, (TeamForgeConnectionService.HasRoomForFiles ? 3.0 : 6.0) / limit) : 0.1);
             }
             Import(now);
             if (!_isReleaseDue) return;
@@ -621,6 +621,8 @@ namespace EunSung.TeamForge
             if (Encoding.UTF8.GetByteCount(JsonUtility.ToJson(FileOf(guid, path, version))) > MaximumStateBytes) return ("it has too many import settings", "import 설정이 너무 많습니다");
             return null;
         }
+
+        private static (string English, string Korean) DiskFull => ("the disk of the Host's computer is almost full", "Host PC의 디스크가 거의 가득 찼습니다");
 
         private static (string English, string Korean) TooLarge => ($"it is larger than {TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB",
             $"{TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB보다 큽니다");
@@ -910,7 +912,8 @@ namespace EunSung.TeamForge
             // For the other, the teammate's file came first and takes its place.
             if (error.code == "asset_media_limit") TeamForgeNewAssets.NoticeFull(path);
             else if (error.code != "asset_media_outdated")
-                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge : TeamForgeNewAssets.NotTaken);
+                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge
+                    : error.code == "asset_media_disk_full" ? DiskFull : TeamForgeNewAssets.NotTaken);
             TeamForgeNewAssets.MediaSettled();
         }
 

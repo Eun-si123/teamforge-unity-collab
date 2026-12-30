@@ -221,6 +221,12 @@ export const LEGACY_SERVER_CONNECTION_DEFAULTS = Object.freeze({
   maxAssetMediaSessionBytes: 536_870_912,
 });
 
+// With a durable store they are on the Host's disk, where a large asset pack and a long video fit.
+export const STORED_ASSET_MEDIA_DEFAULTS = Object.freeze({
+  maxAssetMediaFileBytes: 268_435_456,
+  maxAssetMediaSessionBytes: 4_294_967_296,
+});
+
 export function legacyServerProfile(connectionValues = LEGACY_SERVER_CONNECTION_DEFAULTS) {
   return new TeamForgeProfile({
     connectionPolicy: new ConnectionPolicy(connectionValues),

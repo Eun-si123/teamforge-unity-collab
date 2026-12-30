@@ -17,6 +17,8 @@ namespace EunSung.TeamForge
             if (SceneView.lastActiveSceneView is { } view) view.ShowNotification(new GUIContent(message), NotificationSeconds);
         }
 
+        internal static void Tell(string english, string korean, bool isProblem = true) => Tell(TeamForgeEditorLanguage.T(english, korean), isProblem);
+
         // Each name once.
         internal static string Who(IEnumerable<string> senders, bool isKorean)
         {

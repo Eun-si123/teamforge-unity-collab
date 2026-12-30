@@ -33,7 +33,8 @@ namespace EunSung.TeamForge
             var current = OwnPose();
             if (current != null && !_lastConfirmedState.ApproximatelyEquals(current) &&
                 TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState))
-                TeamForgeDiagnostics.Warning("Local Transform edit was restored before selection changed because the lock limit was reached.");
+                TeamForgeTeammateNews.Tell("Local Transform edit was restored before selection changed because the lock limit was reached.",
+                    "한꺼번에 잡을 수 있는 오브젝트 수를 넘어서, 내가 옮긴 것을 되돌렸어요.");
         }
 
         private static bool SendLockRequest(bool renewal)
@@ -334,8 +335,8 @@ namespace EunSung.TeamForge
             {
                 TeamForgeTransformState.ApplyRemote(_selectedObject, _lastConfirmedState);
                 _lastObservedState = _lastConfirmedState.Clone();
-                TeamForgeDiagnostics.Warning(
-                    $"Local Transform edit was restored because {message.lockState.ownerDisplayName} owns the lock.");
+                TeamForgeTeammateNews.Tell($"Local Transform edit was restored because {message.lockState.ownerDisplayName} owns the lock.",
+                    $"{message.lockState.ownerDisplayName} 님이 이 오브젝트를 잡고 있어서 내가 옮긴 것을 되돌렸어요.");
             }
             SetStatus($"Locked by {message.lockState.ownerDisplayName}.");
         }

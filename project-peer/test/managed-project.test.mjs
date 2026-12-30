@@ -440,3 +440,30 @@ test("staging advisory leaves ENOSPC and the previous Active unchanged", async (
   assert.deepEqual(await readFile(managed.currentPath), before);
   assert.equal(await readFile(local, "utf8"), "keep this edit");
 });
+
+test("the next publication goes on with what Unity imported for the current one (#1143)", async () => {
+  const root = await temporaryRoot();
+  try {
+    const fixture = await publicationFixture(root);
+    const managed = new ManagedProjectStore({ managedRoot: path.join(root, "guest"), projectUuid: fixture.projectUuid, chunkStore: fixture.store });
+    const first = await managed.activate({ ...fixture, trustApproval: async () => true });
+    const library = path.join(first.activePath, "Library");
+    await mkdir(path.join(library, "TeamForge"), { recursive: true });
+    for (const name of ["ArtifactDB", "Artifacts", "LibraryFormatVersion.txt", "SourceAssetDB", "TeamForge/mine"]) await writeFile(path.join(library, name), name);
+    const next = { ...withoutFile(fixture, "Assets/Test.txt", 2), trustApproval: async () => true };
+    if (process.platform !== "win32") {
+      // It is still open in Unity. Once it is closed, opening the same invitation is enough.
+      await mkdir(path.join(first.activePath, "Temp"));
+      await writeFile(path.join(first.activePath, "Temp", "UnityLockfile"), "");
+      const open = await managed.activate(next);
+      assert.equal(readdirSync(open.activePath).includes("Library"), false);
+      unlinkSync(path.join(first.activePath, "Temp", "UnityLockfile"));
+    }
+    const second = await managed.activate(next);
+    assert.deepEqual(readdirSync(path.join(second.activePath, "Library")).sort(), ["ArtifactDB", "Artifacts", "LibraryFormatVersion.txt", "SourceAssetDB"]);
+    assert.deepEqual(readdirSync(library), ["TeamForge"]);
+    assert.equal((await managed.current()).activePath, second.activePath);
+  } finally {
+    await cleanup(root);
+  }
+});

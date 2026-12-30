@@ -210,7 +210,8 @@ export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, ma
   for (const size of sizes.values()) bytes += size;
   if (bytes > maxAssetMediaSessionBytes || (!prior && session.assetMedia.size >= MAXIMUM_FILES) ||
       session.assetMediaStateBytes + bytesOf(file) - (prior ? bytesOf(prior) : 0) > MAXIMUM_ASSET_MEDIA_STATE_BYTES) return "asset_media_limit";
-  if (!session.mediaStore.has(file.sha256, file.size)) return "wanted";
+  if (!session.mediaStore.has(file.sha256, file.size))
+    return session.mediaStore.hasRoomFor(file.sha256, file.size) ? "wanted" : "asset_media_disk_full";
   if (commit) put(session, message.asset, prior, file);
   return prior ? "changed" : "added";
 }

@@ -2,6 +2,7 @@
 // NOT an atomic distributed lock and NOT permission to run unattended or merge.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const PRIORITIES = ["p0", "p1", "p2", "p3"];
 const READINESS = ["agent-ready", "needs-decision", "needs-field-test", "blocked", "triage"];
@@ -11,7 +12,20 @@ const TASK_RE = /<!--[^\S\r\n]*teamforge-task-v1[^\S\r\n]+(\{[^\r\n]*\})[^\S\r\n
 const TASK_PREFIX_RE = /<!--\s*teamforge-task-v1\b/gu;
 const CLAIM_PREFIX_RE = /<!--\s*teamforge-agent-(?:claim|release)-v1\b/gu;
 const MAX_LEASE_MS = 6 * 60 * 60 * 1000;
-const API_PAGE_LIMIT = 5;
+const API_PAGE_SIZE = 100; // GitHub REST per_page maximum
+
+// Validate literal branch names with Git rather than assuming one agent's
+// branch prefix. Never expand previous-checkout syntax or interpolate into a shell.
+function isBranchName(branch) {
+  if (typeof branch !== "string" || !branch || branch.includes("\0") ||
+      branch === "HEAD" || branch.startsWith("-")) return false;
+  const result = spawnSync("git", ["check-ref-format", "refs/heads/" + branch],
+    { shell: false, stdio: "ignore" });
+  if (result.error || result.signal || ![0, 1].includes(result.status)) {
+    throw Error("Git branch validation unavailable; refusing to infer idle work.");
+  }
+  return result.status === 0;
+}
 
 function hasCompleteClaimComments(comments) {
   return Array.isArray(comments) && comments.every(comment =>
@@ -82,6 +96,7 @@ export function evaluateClaims(comments, nowIso = new Date().toISOString()) {
   // Keep every claimant independently. A later, shorter lease or release
   // for the same branch must not erase another agent's still-active claim.
   const byClaimant = new Map();
+  const branchValidity = new Map();
   let rejectedEvents = 0;
   const sorted = [...comments].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
   for (const comment of sorted) {
@@ -95,8 +110,8 @@ export function evaluateClaims(comments, nowIso = new Date().toISOString()) {
       catch { rejectedEvents++; continue; }
       const branch = event.branch, actor = event.agent, expiry = Date.parse(event.expiresAt);
       const created = Date.parse(comment.created_at);
-      if (typeof branch !== "string" || !/^agent\/[A-Za-z0-9._/-]{3,110}$/u.test(branch) ||
-          branch.includes("..") || branch.includes("//") ||
+      if (!branchValidity.has(branch)) branchValidity.set(branch, isBranchName(branch));
+      if (!branchValidity.get(branch) ||
           typeof actor !== "string" || !/^[A-Za-z0-9._-]{2,80}$/u.test(actor) ||
           !Number.isFinite(created) || !Number.isFinite(expiry) ||
           expiry <= created || expiry - created > MAX_LEASE_MS) {
@@ -144,6 +159,9 @@ export function checkIssue(issue, pulls, comments, nowIso) {
 export function summarizeAudit(issues, pulls, commentsByIssue = {}, nowIso = new Date().toISOString()) {
   const rows = planQueue(issues, pulls);
   const checked = rows.map(row => {
+    // An observed open PR reference is evidence even when the Issue is not
+    // ready. Do not erase it merely because no claim comments were fetched.
+    if (row.activePRs.length) return { ...row, result: "OPEN_PR_REFERENCE_OBSERVED" };
     if (row.selection !== "CHECK_CLAIMS_BEFORE_WORK") {
       return { ...row, result: "NOT_READY_OR_UNCERTAIN" };
     }
@@ -154,11 +172,12 @@ export function summarizeAudit(issues, pulls, commentsByIssue = {}, nowIso = new
   const counts = {
     openIssues: checked.length,
     classified: checked.filter(r => r.priority !== "untriaged" && !r.metadataConflict).length,
-    triageOrBlocked: checked.filter(r => r.selection !== "CHECK_CLAIMS_BEFORE_WORK").length,
+    triageOrBlocked: checked.filter(r => r.selection !== "CHECK_CLAIMS_BEFORE_WORK" && !r.activePRs.length).length,
     claimChecksPerformed: checked.filter(r => r.selection === "CHECK_CLAIMS_BEFORE_WORK" &&
       r.result !== "CLAIM_CHECK_MISSING_FAIL_CLOSED").length,
     noClaimObserved: checked.filter(r => r.result === "NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM").length,
-    activeOrConflicting: checked.filter(r => r.result === "CONFLICT_OR_OWNED").length,
+    activeOrConflicting: checked.filter(r => r.result === "CONFLICT_OR_OWNED" ||
+      r.result === "OPEN_PR_REFERENCE_OBSERVED").length,
     uncertain: checked.filter(r => r.result === "CLAIM_CHECK_MISSING_FAIL_CLOSED" ||
       (r.selection === "CHECK_CLAIMS_BEFORE_WORK" && r.result === "NOT_READY_OR_UNCERTAIN")).length,
   };
@@ -176,13 +195,13 @@ export function auditMarkdown(report) {
     "",
     "Observed (UTC): " + safeMarkdown(report.observedAt),
     "",
-    "| Open Issues | Classified | Needs triage/decision/field work | Claim checks | No claim observed | Active/conflicting | Uncertain |",
+    "| Open Issues | Classified | Needs triage/decision/field work | Claim checks | No claim observed | Active claim or PR reference | Uncertain |",
     "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     "| " + [c.openIssues, c.classified, c.triageOrBlocked, c.claimChecksPerformed,
       c.noClaimObserved, c.activeOrConflicting, c.uncertain].join(" | ") + " |",
     "",
     "**This run does not claim an issue, modify code, start an AI developer or authorize merges.**",
-    "Even NO_CLAIM_OBSERVED is not an exclusive lock; validate current source and claims again before user-authorized work.",
+    "Even NO_CLAIM_OBSERVED is not an exclusive lock; validate current source, claims and GitHub Development links again before user-authorized work. PR title/body references are advisory and may not reflect explicit links.",
     "",
     "| Issue | Priority | Readiness | Result |",
     "| --- | --- | --- | --- |",
@@ -209,15 +228,24 @@ async function fetchJson(repo, path) {
   if (!response.ok) throw Error("GitHub read failed (HTTP " + response.status + "). No claim can be inferred.");
   return response.json();
 }
-async function fetchPages(repo, path) {
-  const items = [];
-  for (let page = 1; page <= API_PAGE_LIMIT; page++) {
-    const response = await fetchJson(repo, path + (path.includes("?") ? "&" : "?") + "per_page=100&page=" + page);
-    if (!Array.isArray(response)) throw Error("Unexpected GitHub list response; refusing stale selection.");
-    items.push(...response);
-    if (response.length < 100) return items;
+async function fetchPages(repo, path, identity) {
+  const items = [], seen = new Set();
+  for (let page = 1; ; page++) {
+    const response = await fetchJson(repo, path + (path.includes("?") ? "&" : "?") +
+      "per_page=" + API_PAGE_SIZE + "&page=" + page);
+    if (!Array.isArray(response) || response.length > API_PAGE_SIZE) {
+      throw Error("Unexpected GitHub list response; refusing stale selection.");
+    }
+    for (const row of response) {
+      const key = row?.[identity];
+      if (!Number.isSafeInteger(key) || key <= 0 || seen.has(key)) {
+        throw Error("Repeated or invalid list identity; refusing incomplete selection.");
+      }
+      seen.add(key);
+      items.push(row);
+    }
+    if (response.length < API_PAGE_SIZE) return items;
   }
-  throw Error("GitHub list exceeded bounded page budget; refusing incomplete selection.");
 }
 function flag(args, name, fallback) {
   const idx = args.indexOf(name);
@@ -241,8 +269,8 @@ export async function runCli(args) {
   // A targeted check still needs all open PRs and every claim comment,
   // but unrelated issues cannot affect its result.
   let issues = fixture?.issues;
-  if (!fixture && command !== "check") issues = await fetchPages(repo, "issues?state=open");
-  const pulls = fixture ? fixture.pulls : await fetchPages(repo, "pulls?state=open");
+  if (!fixture && command !== "check") issues = await fetchPages(repo, "issues?state=open", "number");
+  const pulls = fixture ? fixture.pulls : await fetchPages(repo, "pulls?state=open", "number");
   let result;
   if (command === "audit") {
     const numbers = planQueue(issues, pulls).filter(row =>
@@ -250,7 +278,7 @@ export async function runCli(args) {
     const comments = {};
     for (const number of numbers) {
       comments[String(number)] = fixture ? fixture.comments?.[String(number)] :
-        await fetchPages(repo, "issues/" + number + "/comments");
+        await fetchPages(repo, "issues/" + number + "/comments", "id");
     }
     result = { repository: repo, source: fixture ? "OFFLINE_FIXTURE" : "LIVE_GITHUB",
       ...summarizeAudit(issues, pulls, comments, fixture?.now || new Date().toISOString()) };
@@ -260,7 +288,7 @@ export async function runCli(args) {
   } else {
     const issue = fixture ? issues.find(i => i.number === number) : await fetchJson(repo, "issues/" + number);
     const comments = fixture ? fixture.comments?.[String(number)] :
-      await fetchPages(repo, "issues/" + number + "/comments");
+      await fetchPages(repo, "issues/" + number + "/comments", "id");
     if (!Array.isArray(comments)) {
       throw Error("Missing or invalid claim comments for Issue #" + number + "; refusing to infer idle work.");
     }
