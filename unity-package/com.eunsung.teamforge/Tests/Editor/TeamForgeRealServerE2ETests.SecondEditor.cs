@@ -296,9 +296,14 @@ namespace EunSung.TeamForge.Tests
                 // Unity tells of a changed file at the end of the frame.
                 if (isFile) yield return null;
                 Debug.Log($"~ {round.seed}.{step}: {(_isSecondEditor ? "they" : "I")} {what}");
+                if (round.HasMore) LookForBroken(round, "after own step");
                 // Nobody sees and changes a Scene in the moment that it opens.
                 if (what == OpenedScene && away == 0) yield return Until(() => TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene as it is now");
-                for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
+                for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.06; EditorApplication.timeSinceStartup < end;)
+                {
+                    yield return null;
+                    if (round.HasMore) LookForBroken(round, "after a frame");
+                }
             }
             Selection.activeObject = null;
             if (round.HasTwoScenes && !CaveOf(round).isLoaded) EditorSceneManager.OpenScene(round.Cave, OpenSceneMode.Additive);

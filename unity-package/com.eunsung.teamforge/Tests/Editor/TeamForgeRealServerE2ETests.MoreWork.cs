@@ -18,6 +18,29 @@ namespace EunSung.TeamForge.Tests
         private static GameObject AnyMadePrefab(Round round, System.Random random) =>
             MadePrefabs(round.folder) is { Length: > 0 } made ? AssetDatabase.LoadAssetAtPath<GameObject>(made[random.Next(made.Length)]) : null;
 
+        // An object that still names the instance it was part of, which is gone. Unity itself
+        // closes when such a one is made into a Prefab.
+        private static string BrokenIn(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded) return null;
+            foreach (var target in AllIn(scene))
+                foreach (var item in new UnityEngine.Object[] { target, target.transform })
+                    using (var serialized = new SerializedObject(item))
+                        if (serialized.FindProperty("m_PrefabInstance") is { } instance && instance.objectReferenceValue == null && serialized.FindProperty("m_CorrespondingSourceObject") is { } source &&
+                            (TeamForgeAssetReference.IsMissing(instance) || TeamForgeAssetReference.IsMissing(source) || source.objectReferenceValue != null))
+                            return $"{(TeamForgeAssetReference.IsMissing(instance) ? "gone" : "no")} instance, source {source.objectReferenceValue}: '{target.name}' ({item.GetType().Name}) in '{target.transform.parent?.name}' {PrefabUtility.GetPrefabInstanceStatus(target)} {TeamForgeHierarchyIdentityRegistry.TryGetKnownId(target, out var id)} {id}";
+            return null;
+        }
+
+        private static string _brokenBefore;
+
+        private static void LookForBroken(Round round, string when)
+        {
+            var broken = BrokenIn(SceneManager.GetSceneByPath(round.scene)) ?? (round.HasTwoScenes ? BrokenIn(CaveOf(round)) : null);
+            if (broken != _brokenBefore) Debug.Log($"~ {round.seed} BROKEN {when}: {broken ?? "nothing now"}");
+            _brokenBefore = broken;
+        }
+
         // What people do besides: Prefabs of their own, Tags, fog, folders, and copies in another Scene.
         private static string WorkOnMoreHere(Scene place, System.Random random, int number, Round round, GameObject tower, ref int done)
         {
@@ -32,9 +55,13 @@ namespace EunSung.TeamForge.Tests
                 case 0:
                 case 1:
                     // Dragged into the Project window. One that is an instance already becomes a Variant.
-                    if (IsPart(target)) goto case 4;
+                    if (IsPart(target) || BrokenIn(place) != null) goto case 4;
                     var path = $"{round.folder}/Made {number}.prefab";
                     var isVariant = PrefabUtility.IsOutermostPrefabInstanceRoot(target);
+                    // Unity can close at this, and then this is the last that it said.
+                    Debug.Log($"~ about to make a Prefab of '{target.name}': {PrefabUtility.GetPrefabInstanceStatus(target)}, {PrefabUtility.GetPrefabAssetType(target)}, handle {PrefabUtility.GetPrefabInstanceHandle(target)}, " +
+                        $"source {PrefabUtility.GetCorrespondingObjectFromSource(target)}, part {PrefabUtility.IsPartOfPrefabInstance(target)}, variant {isVariant}, " +
+                        $"within {string.Join(", ", target.GetComponentsInChildren<Transform>(true).Select(item => $"{item.name} {PrefabUtility.GetPrefabInstanceStatus(item.gameObject)} {PrefabUtility.GetPrefabInstanceHandle(item.gameObject)}"))}");
                     PrefabUtility.SaveAsPrefabAssetAndConnect(target, path, InteractionMode.UserAction, out var isMade);
                     return $"make {(isVariant ? "a Variant" : "a Prefab")} 'Made {number}' of '{target.name}'{(isMade ? "" : ", which Unity refuses")}";
                 case 2:
@@ -98,6 +125,8 @@ namespace EunSung.TeamForge.Tests
 
         private static void AddMore(StringBuilder text, Round round, Action<Transform, string> add)
         {
+            if ((BrokenIn(SceneManager.GetSceneByPath(round.scene)) ?? (round.HasTwoScenes ? BrokenIn(CaveOf(round)) : null)) is { } broken)
+                text.Append($"Broken with process {System.Diagnostics.Process.GetCurrentProcess().Id}: {broken}\n");
             foreach (var path in MadePrefabs(round.folder))
             {
                 text.Append($"{path} {AssetDatabase.AssetPathToGUID(path)}\n");
