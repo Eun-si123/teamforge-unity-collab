@@ -4,7 +4,7 @@ This is a **contributor/maintainer workflow**, not a new product capability. It 
 
 ## Read-only live planning
 
-From a checked-out source tree with Node 22 or 24:
+From a checked-out source tree with Git and Node 22 or 24:
 
 ```powershell
 npm run agent:queue -- plan
@@ -69,7 +69,7 @@ Example comment markers:
 <!-- teamforge-agent-release-v1 {"agent":"runner-a","branch":"agent/wp6-safe-task","expiresAt":"2026-10-20T15:00:00Z"} -->
 ```
 
-Markers must be one line and public-safe. Never include auth tokens, private machine details, secrets, or raw private logs. A release must match the latest claiming agent/branch; otherwise it cannot silently release another agent's work. Invalid/out-of-range markers cause the checker to return an uncertain state. Expired comments are historical breadcrumbs, not proof work has stopped. Renew by publishing a **new claim** only after checking ownership and scoped progress.
+Markers must be one line and public-safe. Use the actual literal Git branch name; there is no required agent-specific prefix. The checker validates the ref with Git (without checkout shorthand expansion); if Git is unavailable, the check fails rather than inferring an idle task. Never include auth tokens, private machine details, secrets, or raw private logs. A release must match the latest claiming agent/branch; otherwise it cannot silently release another agent's work. Invalid/out-of-range markers cause the checker to return an uncertain state. Expired comments are historical breadcrumbs, not proof work has stopped. Renew by publishing a **new claim** only after checking ownership and scoped progress.
 
 **Important race limitation:** GitHub comments and labels are not an atomic compare-and-swap distributed mutex; two agents can race, post claims simultaneously, or write before observing another. This helper **does not enforce exclusive ownership**. It fails closed on known claims and known open PRs, but an unobserved claim is `NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM`, never `LOCK_ACQUIRED`. For truly autonomous concurrent writes, use an independently verified atomic lease/queue service or a GitHub ref-based compare-and-swap protocol with crash/recovery tests before enabling unattended mutation. Branch separation protects commits but not semantic conflicts.
 
