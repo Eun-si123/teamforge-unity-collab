@@ -78,23 +78,26 @@ function run(seed) {
     now += next(3_000);
     const session = authority.sessions.get(sessionKey), editor = editors[next(2)], rows = [...session.hierarchyObjects.values()], target = pick(rows);
     const send = (type, fields) => deliver(authority.dispatch({ type, connection: editor, nowUnixMs: now,
-      message: { requestId: `request-${++count}`, userId: editor.userId, sceneId: "scene", objectId: target?.objectId, ...fields } }).effects);
+      message: { requestId: `request-${++count}`, userId: editor.userId, sceneId, objectId: target?.objectId, ...fields } }).effects);
     const edit = (kind, fields) => send("hierarchy_operation", { kind, operationId: `operation-${++count}`,
       baseRevision: Math.max(0, session.revision - (chance(80) ? 0 : next(4))), ...fields });
+    // One of two Scenes.
+    const sceneId = target?.sceneId ?? "scene";
     const parentObjectId = chance(50) ? pick(rows)?.objectId ?? "" : "", place = { parentObjectId, siblingIndex: next(4), ...pose() };
     const [first, second, root] = [newId(), newId(), newId()];
     const move = () => { send("lock_request"); send("transform_update", { operationId: `operation-${++count}`, baseRevision: session.revision, ...pose(), ...(chance(40) ? layout() : {}) }); };
-    if (step === 0) send("hierarchy_seed", { baseRevision: 0, objects: ["Floor", "Lamp"].map((name, siblingIndex) => ({ objectId: name, name, parentObjectId: "", siblingIndex, ...pose() })) });
+    if (step < 2) send("hierarchy_seed", { sceneId: ["scene", "another"][step], baseRevision: session.revision, objects: ["Floor", "Lamp"].map((name, siblingIndex) => ({ objectId: name + step, name, parentObjectId: "", siblingIndex, ...pose() })) });
     else if (chance(5)) join(pick(editors));
     else if (chance(3)) {
       authority = createSessionAuthority(config);
       authority.sessions.set(sessionKey, restoreRealtimeCheckpoint(JSON.parse(JSON.stringify(captureRealtimeCheckpoint(session))), config));
       editors.forEach(join);
-    } else if (!target || chance(25)) edit("create_object", { objectId: root, name: "New", ...place, ...(chance(50) ? {} : { prefabAssetGuid: "1".repeat(32),
+    } else if (!target || chance(25)) edit("create_object", { ...(chance(20) ? { sceneId: "another" } : {}), objectId: root, name: "New", ...place, ...(chance(50) ? {} : { prefabAssetGuid: "1".repeat(32),
       prefabSourceOrderHash: "a6".repeat(32), prefabParts: [part(first, root, 0), part(second, first, 0)], prefabChildScaleIds: [first], prefabChildActiveIds: [second] }) });
     else pick([move, move, move, () => edit("delete_object", target.prefabPart ? { prefabOverrides: true } : {}), () => edit("reparent_object", place),
       () => edit("reorder_sibling", { siblingIndex: next(5) }), () => edit("rename_object", { name: "이름".repeat(1 + next(9)) }),
-      () => edit("set_materials", { hasMaterials: true, materials: [""] }), () => edit("set_component_edits", { hasComponentEdits: true, componentEdits: component() })])();
+      () => edit("set_active_state", { activeState: pick(["active", "inactive"]) }),
+      () => edit("set_object_settings", { tag: pick(["Untagged", "Player"]), layer: next(32), staticFlags: next(9) }), () => edit("set_materials", { hasMaterials: true, materials: [""] }), () => edit("set_component_edits", { hasComponentEdits: true, componentEdits: component() })])();
 
     const live = authority.sessions.get(sessionKey), snapshot = hierarchySnapshotMessage(live), at = `seed ${seed}, step ${step}`;
     assert.deepEqual(sorted(replica.rows.values()).map(built), sorted(snapshot.objects).map(built), at);
