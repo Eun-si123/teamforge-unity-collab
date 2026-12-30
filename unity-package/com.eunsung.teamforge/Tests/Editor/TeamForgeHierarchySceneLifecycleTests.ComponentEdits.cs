@@ -169,6 +169,54 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ALocalReferenceCanBecomeSharedAfterScriptReload(bool sharedBeforeRestore)
+        {
+            var (owner, target) = (new GameObject("Owner"), new GameObject("Late shared target"));
+            try
+            {
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var shared = false;
+                const string id = "tf:00000000000000000000000000000042";
+                string SharedId(GameObject value) => shared && value == target ? id : null;
+                GameObject Resolve(string value) => shared && value == id ? target : null;
+                var before = new TeamForgeComponentEditTracker(SharedId, Resolve, _ => false);
+                before.Observe(probe);
+                probe.target = target;
+                before.NoteChanged(probe);
+                Assert.That(before.Take(probe, out var local, out _), Is.Null);
+                Assert.That(local, Is.EqualTo("target"));
+                Assert.That(before.HasLocalDifference(probe), Is.True);
+                var references = before.LocalRetryReferences(probe);
+                Assert.That(references.Keys, Is.EqualTo(new[] { "target" }));
+                var refused = before.RefusedValues(probe);
+                var differences = before.Differences(probe);
+                shared = sharedBeforeRestore;
+                var after = new TeamForgeComponentEditTracker(SharedId, Resolve, _ => false);
+                after.Restore(probe, false, differences, refused, references);
+                if (!sharedBeforeRestore) Assert.That(after.HasLocalDifference(probe), Is.True);
+                // The Coordinator still has the old empty target and an
+                // independent field edited by a teammate during the reload.
+                Assert.That(after.Apply(probe, ProbeEdit(Value("target", TeamForgeComponentEdits.Reference, ""),
+                    Value("speed", TeamForgeComponentEdits.Number, "3")).Single(), _ => { }), Is.Null);
+                Assert.That(probe.target, Is.SameAs(target));
+                Assert.That(probe.speed, Is.EqualTo(3f));
+                shared = true;
+                after.RetryLocalValues();
+                Assert.That(after.IsChanged(probe), Is.True);
+                var sent = after.Take(probe, out _, out _);
+                Assert.That(sent.Values.values.Select(value => value.path + "=" + value.value),
+                    Is.EqualTo(new[] { "target=object:" + id }));
+                Assert.That(after.HasLocalDifference(probe), Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(target);
+            }
+        }
+
         [TestCase(1024, false)]
         [TestCase(1025, true)]
         public void SharedInspectorEditKeepsLocalOnlyNestedListAndStillAppliesSibling(int count, bool local)
@@ -918,6 +966,52 @@ namespace EunSung.TeamForge.Tests
                 {
                     SessionState.EraseString(saved);
                     Field(EditState, "Kept").SetValue(null, null);
+                }
+            }
+        }
+
+        [Test]
+        public void LocalReferenceRetryIntentIsWrittenWithTheReloadState()
+        {
+            const string saved = "TeamForge.ComponentEdits.Kept";
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var root = scenario.FirstRoot;
+                var target = new GameObject("Not shared yet");
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(target, root.scene);
+                var key = (string)InvokeHierarchy("Key", scenario.FirstSceneId, scenario.FirstRootId);
+                var probe = root.AddComponent<TeamForgeComponentEditProbe>();
+                RecordStructure(root, scenario, scenario.FirstRootId);
+                EditTracker.Observe(probe);
+                probe.target = target;
+                EditTracker.NoteChanged(probe);
+                Assert.That(EditTracker.Take(probe, out var local, out _), Is.Null);
+                Assert.That(local, Is.EqualTo("target"));
+                Assert.That(EditTracker.IsChanged(probe), Is.False);
+                Field(EditState, "Session").SetValue(null, "session");
+                try
+                {
+                    InvokeHierarchy("KeepEditsForReload");
+                    var json = SessionState.GetString(saved, string.Empty);
+                    Assert.That(json, Does.Contain("retryReferences"));
+                    using (new ComponentEditScope())
+                    {
+                        var kept = Field(EditState, "Kept");
+                        kept.SetValue(null, JsonUtility.FromJson(json, kept.FieldType));
+                        InvokeHierarchy("RestoreKeptEdits", key, root);
+                        Assert.That(EditTracker.HasLocalDifference(probe), Is.True);
+                        Assert.That(EditTracker.IsChanged(probe), Is.False);
+                        EditTracker.RetryLocalValues();
+                        Assert.That(EditTracker.IsChanged(probe), Is.True);
+                        Assert.That(probe.target, Is.SameAs(target));
+                    }
+                }
+                finally
+                {
+                    SessionState.EraseString(saved);
+                    Field(EditState, "Kept").SetValue(null, null);
+                    Object.DestroyImmediate(target);
                 }
             }
         }

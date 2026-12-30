@@ -48,6 +48,7 @@ namespace EunSung.TeamForge
             public bool isKnown;
             public List<TeamForgeComponentValueDto> values;
             public List<TeamForgeComponentValueDto> refused;
+            public List<TeamForgeComponentValueDto> retryReferences;
         }
 
         // How many Components of each type others have on an object.
@@ -124,6 +125,7 @@ namespace EunSung.TeamForge
                     key = Key(state.SceneId, state.ObjectId), type = TeamForgeComponentProperties.TypeNameOf(component), index = index, count = count,
                     isChanged = tracker.IsChanged(component), isKnown = differences != null,
                     values = ToKept(differences), refused = ToKept(tracker.RefusedValues(component)),
+                    retryReferences = ToKept(tracker.LocalRetryReferences(component)),
                 });
             }
         }
@@ -187,7 +189,8 @@ namespace EunSung.TeamForge
             }
             foreach (var entry in kept.components)
                 if (entry.key == key && TeamForgeComponentProperties.Find(target, entry.type, entry.index, entry.count) is { } component && component != null)
-                    ComponentEdits.Tracker.Restore(component, entry.isChanged, entry.isKnown ? FromKept(entry.values) : null, FromKept(entry.refused));
+                    ComponentEdits.Tracker.Restore(component, entry.isChanged, entry.isKnown ? FromKept(entry.values) : null, FromKept(entry.refused),
+                        entry.retryReferences == null ? null : FromKept(entry.retryReferences));
         }
 
         private static List<TeamForgeComponentValueDto> ToKept(Dictionary<string, TeamForgePropertyValue?> values)

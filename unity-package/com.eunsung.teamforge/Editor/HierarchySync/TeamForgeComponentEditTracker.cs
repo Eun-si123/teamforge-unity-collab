@@ -305,15 +305,50 @@ namespace EunSung.TeamForge
         internal Dictionary<string, TeamForgePropertyValue?> RefusedValues(Component component) =>
             _refused.TryGetValue(component, out var refused) ? refused : null;
 
+        // A known reference can stay local until its target is shared. Keep
+        // that retry intent and its local baseline through an assembly reload.
+        internal Dictionary<string, TeamForgePropertyValue?> LocalRetryReferences(Component component)
+        {
+            var values = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
+            if (!_withLocalValues.Contains(component) || !_baselines.TryGetValue(component, out var baseline) ||
+                !_refused.TryGetValue(component, out var refused)) return values;
+            foreach (var pair in refused)
+                if (pair.Value is { } shared && shared.Kind == TeamForgeComponentEdits.Reference &&
+                    baseline.TryGetValue(pair.Key, out var local) && local.IsLocal && local.Text != TeamForgeComponentProperties.Missing)
+                    values[pair.Key] = local;
+            return values;
+        }
+
         internal void Restore(Component component, bool isChanged, Dictionary<string, TeamForgePropertyValue?> differences,
-            Dictionary<string, TeamForgePropertyValue?> refused)
+            Dictionary<string, TeamForgePropertyValue?> refused, Dictionary<string, TeamForgePropertyValue?> retryReferences = null)
         {
             if (refused.Count != 0) _refused[component] = refused;
-            if (differences != null && Read(component) is { } baseline)
+            if ((differences != null || retryReferences?.Count > 0) && Read(component) is { } baseline)
             {
-                foreach (var pair in differences)
-                    if (pair.Value is { } before) baseline[pair.Key] = before;
-                    else baseline.Remove(pair.Key);
+                if (retryReferences != null)
+                    foreach (var pair in retryReferences)
+                    {
+                        if (!(pair.Value is { } local) || !local.IsLocal || local.Text == TeamForgeComponentProperties.Missing ||
+                            !refused.TryGetValue(pair.Key, out var shared) || !(shared is { } known) || known.Kind != TeamForgeComponentEdits.Reference ||
+                            !baseline.TryGetValue(pair.Key, out var now)) continue;
+                        if (now.IsLocal && now.Text != TeamForgeComponentProperties.Missing)
+                        {
+                            _withLocalValues.Add(component);
+                            if (!_onlyHere.TryGetValue(component, out var paths)) _onlyHere[component] = paths = new HashSet<string>(StringComparer.Ordinal);
+                            paths.Add(pair.Key);
+                        }
+                        else if (now.Kind == TeamForgeComponentEdits.Reference && !string.IsNullOrEmpty(now.Text))
+                        {
+                            // It became shareable before restoration; compare against
+                            // the actual local value, not a newly sampled shared baseline.
+                            baseline[pair.Key] = local;
+                            isChanged = true;
+                        }
+                    }
+                if (differences != null)
+                    foreach (var pair in differences)
+                        if (pair.Value is { } before) baseline[pair.Key] = before;
+                        else baseline.Remove(pair.Key);
                 _baselines[component] = baseline;
             }
             if (isChanged) NoteChanged(component);
