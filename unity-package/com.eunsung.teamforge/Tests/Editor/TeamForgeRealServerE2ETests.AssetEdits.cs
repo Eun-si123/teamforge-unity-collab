@@ -597,7 +597,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhichLayersCollideIsTheSameForEveryone()
+        [Category("Trial")] public IEnumerator RealServer_WhichLayersCollideIsTheSameForEveryone()
         {
             var gravity = Physics.gravity;
             var isIgnored = Physics.GetIgnoreLayerCollision(29, 30);

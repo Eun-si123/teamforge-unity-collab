@@ -142,7 +142,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate changes a file and deletes it, while it is deleted here too: before that, in between, after, or with the connection away.
         [UnityTest]
-        public IEnumerator RealServer_AFileThatBothDeletedIsGoneForBoth([Values(".anim", ".txt")] string kind,
+        [Category("Trial")] public IEnumerator RealServer_AFileThatBothDeletedIsGoneForBoth([Values(".anim", ".txt")] string kind,
             [Values("at once", "teammate later", "teammate first", "away", "taken back")] string order)
         {
             string path = null;
