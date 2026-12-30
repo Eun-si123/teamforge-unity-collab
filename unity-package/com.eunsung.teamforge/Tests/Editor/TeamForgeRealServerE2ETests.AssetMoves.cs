@@ -99,6 +99,25 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(File.ReadAllBytes(takenPath), Is.EqualTo(Image(8, 21)));
                 Assert.That(AssetDatabase.IsValidFolder(newFolder), Is.True, "The teammate has it still, although it is empty.");
 
+                // The same for a new one, until the file that is there leaves.
+                var secondPath = NewFile("Second.txt", new byte[] { 65 });
+                var secondGuid = AssetDatabase.AssetPathToGUID(secondPath);
+                yield return Until(() => teammate.ContentsOf(secondGuid) != null, "the second file");
+                var newGuid = Guid.NewGuid().ToString("N");
+                teammate.MakeMedia(newGuid, secondPath, new byte[] { 66 }, TeamForgeMediaFiles.ReadMeta(secondPath));
+                yield return Until(() => PlaceOf(newGuid) == secondPath.Insert(secondPath.LastIndexOf('.'), " 1"), "the new file beside the other");
+                bool IsListed() => System.Linq.Enumerable.Any(TeamForgeDifferences.Items, item => item.english.Contains(secondPath));
+                Assert.That(IsListed(), Is.True);
+                heard = teammate.MovesHeard;
+                Assert.That(AssetDatabase.MoveAsset(secondPath, live.Folder + "/Second mine.txt"), Is.Empty);
+                yield return Until(() => PlaceOf(newGuid) == secondPath, "the new file at its place");
+                Assert.That(File.ReadAllBytes(secondPath), Is.EqualTo(new byte[] { 66 }));
+                yield return Until(() => SharedPlaceOf(secondGuid) == live.Folder + "/Second mine.txt" && !IsListed(), "the other one's new name");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.MovesHeard, Is.EqualTo(heard + 1), "Teammates have the new one there already.");
+                Assert.That(teammate.Moves.ContainsKey(newGuid), Is.False);
+                foreach (var guid in new[] { secondGuid, newGuid }) AssetDatabase.DeleteAsset(PlaceOf(guid));
+
                 // Both go on while the connection is gone.
                 yield return live.Drop();
                 var minePath = live.Folder + "/Mine.anim";

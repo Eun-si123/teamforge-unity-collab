@@ -891,9 +891,13 @@ namespace EunSung.TeamForge
             $"'{path}'은(는) 아직 공유되지 않았습니다. {reason.Korean}. Host가 Project를 다시 올리면 전달됩니다.");
 
         // Teammates have it at `place`, where another file is here.
-        internal static void NoteOtherName(string guid, string place, string path) => TeamForgeDifferences.Warn(guid,
-            $"A teammate's '{place}' is '{path}' in your Project, because you have another file there. What looks for it by name finds yours. Rename one of the two.",
-            $"팀원의 '{place}'이(가) 내 프로젝트에는 '{path}'(으)로 들어왔습니다. 그 자리에 내 파일이 이미 있습니다. 이름으로 찾는 코드는 내 파일을 찾습니다. 둘 중 하나의 이름을 바꾸세요.");
+        internal static void NoteOtherName(string guid, string place, string path)
+        {
+            TeamForgeAssetMoves.NoteBeside(guid, place, path);
+            TeamForgeDifferences.Warn(guid,
+                $"A teammate's '{place}' is '{path}' in your Project, because you have another file there. What looks for it by name finds yours. Rename one of the two.",
+                $"팀원의 '{place}'이(가) 내 프로젝트에는 '{path}'(으)로 들어왔습니다. 그 자리에 내 파일이 이미 있습니다. 이름으로 찾는 코드는 내 파일을 찾습니다. 둘 중 하나의 이름을 바꾸세요.");
+        }
 
         // Once, and not for each file of a large pack.
         internal static void NoticeFull(string path) =>

@@ -40,8 +40,13 @@ namespace EunSung.TeamForge
         private static readonly HashSet<string> ToPlace = new HashSet<string>(StringComparer.Ordinal);
         // By GUID: where one is instead of its shared place.
         private static readonly Dictionary<string, string> Elsewhere = new Dictionary<string, string>(StringComparer.Ordinal);
+        // By GUID: the shared place of a new one that nobody moved, when another file was there.
+        private static readonly Dictionary<string, string> Named = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Under another name beside their place, until the file that is there leaves.
+        private static readonly HashSet<string> Beside = new HashSet<string>(StringComparer.Ordinal);
         private static readonly HashSet<string> Placing = new HashSet<string>(StringComparer.Ordinal);
         private static double _nextTry;
+        private static double _nextLook;
 
         internal static bool IsPlacing(string guid) => Placing.Contains(guid);
 
@@ -55,7 +60,10 @@ namespace EunSung.TeamForge
             _requestId = null;
             ToPlace.Clear();
             Elsewhere.Clear();
+            Named.Clear();
+            Beside.Clear();
             _nextTry = 0;
+            _nextLook = 0;
         }
 
         // It is sent again in any case, and what a teammate did after it is news then.
@@ -86,6 +94,9 @@ namespace EunSung.TeamForge
             public List<string> toPlace = new List<string>();
             public List<string> elsewhere = new List<string>();
             public List<string> elsewherePaths = new List<string>();
+            public List<string> named = new List<string>();
+            public List<string> namedPaths = new List<string>();
+            public List<string> beside = new List<string>();
             public List<string> unanswered = new List<string>();
             public List<string> unansweredPaths = new List<string>();
         }
@@ -101,6 +112,9 @@ namespace EunSung.TeamForge
             kept.toPlace.AddRange(ToPlace);
             kept.elsewhere.AddRange(Elsewhere.Keys);
             kept.elsewherePaths.AddRange(Elsewhere.Values);
+            kept.named.AddRange(Named.Keys);
+            kept.namedPaths.AddRange(Named.Values);
+            kept.beside.AddRange(Beside);
             kept.unanswered.AddRange(Unanswered.Keys);
             kept.unansweredPaths.AddRange(Unanswered.Values);
             return kept;
@@ -114,6 +128,8 @@ namespace EunSung.TeamForge
             ToForget.AddRange(kept.toForget);
             ToPlace.UnionWith(kept.toPlace);
             for (var index = 0; index < kept.elsewhere.Count; index++) Elsewhere[kept.elsewhere[index]] = kept.elsewherePaths[index];
+            for (var index = 0; index < kept.named.Count; index++) Named[kept.named[index]] = kept.namedPaths[index];
+            Beside.UnionWith(kept.beside);
             for (var index = 0; index < kept.unanswered.Count; index++) Unanswered[kept.unanswered[index]] = kept.unansweredPaths[index];
         }
 
@@ -130,6 +146,17 @@ namespace EunSung.TeamForge
         }
 
         internal static void PlaceLater(string guid) => ToPlace.Add(guid);
+
+        // Made here as `path`, because this Project has another file at `place`. A script would compile again.
+        internal static void NoteBeside(string guid, string place, string path)
+        {
+            if (TeamForgeMediaFiles.IsCode(path)) return;
+            Named[guid] = place;
+            Elsewhere[guid] = path;
+            Beside.Add(guid);
+        }
+
+        private static bool TryGetPlace(string guid, out string place) => Paths.TryGetValue(guid, out place) || Named.TryGetValue(guid, out place);
 
         // Below Assets, at a place every computer has.
         internal static bool IsMovedPath(string path) => TeamForgeNewAssets.IsAssetPath(path) && TeamForgeMediaFiles.IsPortablePath(path) &&
@@ -155,6 +182,8 @@ namespace EunSung.TeamForge
                 var isQueued = ToSend.Remove(guid) | ToForget.Remove(guid) | IsInFlight(guid);
                 ToPlace.Remove(guid);
                 Elsewhere.Remove(guid);
+                Named.Remove(guid);
+                Beside.Remove(guid);
                 if (!isQueued && Paths.TryGetValue(guid, out var shared) && shared == path) continue;
                 mine.Add((guid, path));
                 if (IsMovedPath(path) && IsSameKind(path, movedFrom[index]) && (!TeamForgeMediaFiles.IsCode(path) || IsCodeShared)) continue;
@@ -228,6 +257,7 @@ namespace EunSung.TeamForge
                 return;
             }
             Send();
+            LookForFreed();
             Place();
         }
 
@@ -340,9 +370,26 @@ namespace EunSung.TeamForge
             ToSend.Remove(guid);
             ToForget.Remove(guid);
             Elsewhere.Remove(guid);
+            Named.Remove(guid);
+            Beside.Remove(guid);
             // A script waits for the user, also when they took it for another place before.
             if (move.path.Length != 0 && !TeamForgeMediaFiles.IsCode(move.path)) ToPlace.Add(guid);
             else ToPlace.Remove(guid);
+        }
+
+        // The user gave the other file another name, or deleted it.
+        private static void LookForFreed()
+        {
+            var now = EditorApplication.timeSinceStartup;
+            if (Beside.Count == 0 || now < _nextLook) return;
+            _nextLook = now + RetrySeconds;
+            Beside.RemoveWhere(guid =>
+            {
+                if (!Elsewhere.TryGetValue(guid, out var here) || AssetDatabase.GUIDToAssetPath(guid) != here || !TryGetPlace(guid, out var place)) return true;
+                if (File.Exists(place) || File.Exists(place + ".meta") || Directory.Exists(place) || GuidAt(place).Length != 0) return false;
+                ToPlace.Add(guid);
+                return true;
+            });
         }
 
         // Never while a script compiles or in the middle of a drag.
@@ -357,7 +404,7 @@ namespace EunSung.TeamForge
             {
                 var from = AssetDatabase.GUIDToAssetPath(guid);
                 // One that is not here yet is made at its place.
-                if (!TeamForgeNewAssets.IsHere(guid) || !Paths.TryGetValue(guid, out var path) || from == path)
+                if (!TeamForgeNewAssets.IsHere(guid) || !TryGetPlace(guid, out var path) || from == path)
                 {
                     ToPlace.Remove(guid);
                     continue;
@@ -380,6 +427,7 @@ namespace EunSung.TeamForge
                 {
                     ToPlace.Remove(guid);
                     Elsewhere[guid] = from;
+                    Beside.Add(guid);
                 }
                 else if (to != null && taken.Add(to)) steps.Add((guid, from, to, isLast));
             }
@@ -392,6 +440,7 @@ namespace EunSung.TeamForge
         {
             ToPlace.Remove(guid);
             Elsewhere[guid] = from;
+            if (!Paths.ContainsKey(guid)) return;
             TeamForgeDifferences.Warn("move " + guid, $"A teammate moved '{from}' to '{Paths[guid]}'. It stays where it is in your Project: {reason}.",
                 $"팀원이 '{from}'을(를) '{Paths[guid]}'(으)로 옮겼지만, 내 프로젝트에서는 옮기지 못해 그대로 뒀습니다.");
         }
@@ -478,8 +527,13 @@ namespace EunSung.TeamForge
                     var here = AssetDatabase.GUIDToAssetPath(guid);
                     TeamForgeNewAssets.NoteRenamed(guid, here, before[index].Version);
                     if (!before[index].IsUnsent) TeamForgeMediaAssets.NoteMoved(guid, here, before[index].Stamp);
-                    if (here != Paths[guid]) Elsewhere[guid] = here;
-                    else Elsewhere.Remove(guid);
+                    if (!TryGetPlace(guid, out var place) || here != place) Elsewhere[guid] = here;
+                    else
+                    {
+                        Elsewhere.Remove(guid);
+                        // It says that the name is another one.
+                        if (Named.Remove(guid)) TeamForgeDifferences.Remove(guid);
+                    }
                     if (!isLast) continue;
                     ToPlace.Remove(guid);
                     done.Add($"'{from}' to '{here}'");

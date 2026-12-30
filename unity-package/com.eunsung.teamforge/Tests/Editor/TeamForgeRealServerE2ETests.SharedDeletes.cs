@@ -169,7 +169,8 @@ namespace EunSung.TeamForge.Tests
                     if (kind == ".anim") teammate.MakeAsset(guid + ":7400000", path, text.Replace("m_SampleRate: 30", "m_SampleRate: 48"), TeamForgeNewAssets.HashOf(text));
                     else teammate.MakeMedia(guid, path, System.Text.Encoding.ASCII.GetBytes("newer"), TeamForgeMediaFiles.ReadMeta(path), TeamForgeMediaFiles.Read(path).Hash);
                 }
-                bool HasTheirs() => teammate.Files.Exists(file => file.asset.StartsWith(guid, StringComparison.Ordinal)) || teammate.ContentsOf(guid) != null;
+                // The Session has a media file only once all of it arrived.
+                bool HasTheirs() => kind == ".anim" || teammate.IsAnswered;
                 IEnumerator Wait(double seconds)
                 {
                     for (var end = EditorApplication.timeSinceStartup + seconds; EditorApplication.timeSinceStartup < end;) yield return null;
@@ -179,6 +180,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     case "at once":
                         ChangeTheirs();
+                        if (!HasTheirs()) yield return Until(HasTheirs, "their version");
                         teammate.DeleteAssets((guid, path));
                         yield return null;
                         Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
@@ -192,6 +194,7 @@ namespace EunSung.TeamForge.Tests
                         break;
                     case "teammate first":
                         ChangeTheirs();
+                        if (!HasTheirs()) yield return Until(HasTheirs, "their version");
                         teammate.DeleteAssets((guid, path));
                         yield return Until(() => teammate.Deletes.ContainsKey(guid), "their deletion");
                         Assert.That(!File.Exists(path) || AssetDatabase.DeleteAsset(path), Is.True);
@@ -199,7 +202,7 @@ namespace EunSung.TeamForge.Tests
                     case "away":
                         yield return live.Drop();
                         ChangeTheirs();
-                        yield return Until(HasTheirs, "their version");
+                        yield return Until(() => teammate.IsAnswered, "their version");
                         teammate.DeleteAssets((guid, path));
                         yield return Until(() => teammate.Deletes.ContainsKey(guid), "their deletion");
                         Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
@@ -217,8 +220,10 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => teammate.Deletes.ContainsKey(guid) && !TeamForgeNewAssets.HasUnsent, "both deletions");
                 yield return Wait(2.0);
                 Assert.That(teammate.Deletes.ContainsKey(guid), Is.True, "Whoever still has it is asked.");
+                // Their version can be faster than their deletion of it. It is here then, and I am asked.
+                Assert.That(TeamForgeSharedDeletes.Offers.Count, Is.EqualTo(File.Exists(path) ? 1 : 0));
+                TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers, isToTrash: false);
                 Assert.That(TeamForgeNewAssets.IsHere(guid) || File.Exists(path), Is.False);
-                Assert.That(TeamForgeSharedDeletes.Offers, Is.Empty);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
         }
