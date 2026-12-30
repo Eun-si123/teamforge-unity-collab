@@ -31,6 +31,8 @@ namespace EunSung.TeamForge
         private const double RetrySeconds = 1.0;
         // Nobody can work while Unity imports. While more files come, it pauses this many times as long as that took.
         private const double WorkPerImport = 4.0;
+        // But what a teammate just saved should not take minutes because a pack is on its way.
+        private const double LongestImportPause = 30.0;
         // Another program, such as a virus scanner, can have a file open for a moment.
         private const int MaximumTries = 10;
         internal const int MaximumSeenBytes = 1048576;
@@ -1061,7 +1063,7 @@ namespace EunSung.TeamForge
             }
             finally { Importing.Clear(); }
             var done = EditorApplication.timeSinceStartup;
-            _nextImportWhileMoreComes = done + (done - now) * WorkPerImport;
+            _nextImportWhileMoreComes = done + Math.Min(LongestImportPause, (done - now) * WorkPerImport);
             foreach (var wanted in written)
             {
                 Remove(wanted);
