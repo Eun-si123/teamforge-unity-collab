@@ -1,6 +1,10 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -10,6 +14,29 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed partial class TeamForgeRealServerE2ETests
     {
+        // From the package file that its importer window opens: a tar with "<GUID>/pathname" and "<GUID>/asset".
+        private static IEnumerable<(string Name, byte[] Bytes)> EssentialsOfTextMeshPro(params string[] names)
+        {
+            var (assets, places) = (new Dictionary<string, byte[]>(), new Dictionary<string, string>());
+            using (var file = File.OpenRead(Path.GetFullPath("Packages/com.unity.ugui/Package Resources/TMP Essential Resources.unitypackage")))
+            using (var unpacked = new MemoryStream())
+            {
+                using (var zip = new GZipStream(file, CompressionMode.Decompress)) zip.CopyTo(unpacked);
+                var tar = unpacked.ToArray();
+                for (var at = 0; at + 512 <= tar.Length && tar[at] != 0;)
+                {
+                    var entry = Encoding.ASCII.GetString(tar, at, 100).TrimEnd('\0').Split('/');
+                    var size = Convert.ToInt32(Encoding.ASCII.GetString(tar, at + 124, 12).Trim('\0', ' '), 8);
+                    var bytes = new ArraySegment<byte>(tar, at + 512, size).ToArray();
+                    at += 512 + (size + 511) / 512 * 512;
+                    if (entry.Length < 2) continue;
+                    if (entry[entry.Length - 1] == "asset") assets[entry[entry.Length - 2]] = bytes;
+                    if (entry[entry.Length - 1] == "pathname") places[Path.GetFileName(Encoding.UTF8.GetString(bytes).Split('\n')[0].Trim())] = entry[entry.Length - 2];
+                }
+            }
+            return names.Select(name => (name, assets[places[name]])).ToList();
+        }
+
         // A dynamic font of TextMesh Pro draws each letter into its atlas once some text needs it, in every Editor
         // its own (#1143). Where a letter is in that picture is nothing for others, who have another picture.
         [UnityTest]
@@ -21,8 +48,15 @@ namespace EunSung.TeamForge.Tests
             LogAssert.ignoreFailingMessages = true;
             using (var live = new SavedSceneSession(() =>
             {
-                var made = (ScriptableObject)type.GetMethod("CreateFontAsset", new[] { typeof(Font) }).Invoke(null, new object[] { Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf") });
-                Assert.That(made != null, Is.True, "Unity makes a font asset of its own font.");
+                // Without the shader the package makes no font asset.
+                foreach (var (name, bytes) in EssentialsOfTextMeshPro("TMPro_Properties.cginc", "TMP_SDF-Mobile.shader", "LiberationSans.ttf"))
+                {
+                    File.WriteAllBytes($"{TemporaryFolder}/{name}", bytes);
+                    AssetDatabase.ImportAsset($"{TemporaryFolder}/{name}");
+                }
+                var letters = AssetDatabase.LoadAssetAtPath<Font>($"{TemporaryFolder}/LiberationSans.ttf");
+                var made = (ScriptableObject)type.GetMethod("CreateFontAsset", new[] { typeof(Font) }).Invoke(null, new object[] { letters });
+                Assert.That(made != null, Is.True, "a font asset of " + letters);
                 path = AssetDatabase.GenerateUniqueAssetPath($"{TemporaryFolder}/Letters.asset");
                 var (atlas, look) = ((Texture2D)type.GetProperty("atlasTexture").GetValue(made), (Material)type.BaseType.GetField("m_Material", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(made));
                 AssetDatabase.CreateAsset(made, path);
@@ -56,7 +90,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(Count("m_CharacterTable"), Is.EqualTo(8), "One for each letter.");
                 AssetDatabase.SaveAssets();
                 for (var end = EditorApplication.timeSinceStartup + 3.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                Debug.Log($"~ font shared after letters: {Shared()}; file {new System.IO.FileInfo(path).Length}; notices {TeamForgeAssetEditService.Pending}");
+                Debug.Log($"~ font shared after letters: {Shared()}; file {new FileInfo(path).Length}; notices {TeamForgeAssetEditService.Pending}");
                 Assert.That(Shared(), Does.Not.Contain("Table").And.Not.Contain("Glyph").And.Not.Contain("m_Atlas"));
 
                 // What a person sets in it is for everyone, and leaves the letters here as they are.
@@ -76,11 +110,11 @@ namespace EunSung.TeamForge.Tests
 
                 // A teammate bakes it. This font has new letters again that are not saved.
                 var guid = AssetDatabase.AssetPathToGUID(path);
-                var baked = System.IO.File.ReadAllText(path).Replace("m_AtlasPopulationMode: 1", "m_AtlasPopulationMode: 0");
+                var baked = File.ReadAllText(path).Replace("m_AtlasPopulationMode: 1", "m_AtlasPopulationMode: 0");
                 Assert.That(baked, Does.Contain("m_AtlasPopulationMode: 0"));
                 Assert.That(add.Invoke(font, new object[] { "Forge", false }), Is.True);
                 EditorUtility.SetDirty(font);
-                teammate.MakeMedia(guid, path, System.Text.Encoding.UTF8.GetBytes(baked), System.IO.File.ReadAllText(path + ".meta"));
+                teammate.MakeMedia(guid, path, Encoding.UTF8.GetBytes(baked), File.ReadAllText(path + ".meta"));
                 yield return Until(() =>
                 {
                     font = (ScriptableObject)AssetDatabase.LoadMainAssetAtPath(path);
@@ -91,10 +125,11 @@ namespace EunSung.TeamForge.Tests
                 // From here it goes the same way, with its picture.
                 Edit(font, "m_AtlasPadding", property => property.intValue = 5);
                 AssetDatabase.SaveAssets();
-                yield return Until(() => teammate.ContentsOf(guid) is { } sent && System.Text.Encoding.UTF8.GetString(sent).Contains("m_AtlasPadding: 5"), "the font baked here");
+                yield return Until(() => teammate.ContentsOf(guid) is { } sent && Encoding.UTF8.GetString(sent).Contains("m_AtlasPadding: 5"), "the font baked here");
                 Assert.That(teammate.AssetValue(id, "m_AtlasPadding"), Is.EqualTo("6"), "Only in the file.");
                 Assert.That(teammate.Refusals, Is.Empty);
-                AssetDatabase.DeleteAsset(path);
+                foreach (var made in new[] { path, $"{TemporaryFolder}/LiberationSans.ttf", $"{TemporaryFolder}/TMP_SDF-Mobile.shader", $"{TemporaryFolder}/TMPro_Properties.cginc" })
+                    AssetDatabase.DeleteAsset(made);
             }
             LogAssert.ignoreFailingMessages = false;
         }

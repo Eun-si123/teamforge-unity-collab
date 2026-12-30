@@ -55,15 +55,17 @@ namespace EunSung.TeamForge.Tests
                 yield return null;
                 var id = TeamForgeAssetReference.Of(asset);
                 Undo.RegisterCompleteObjectUndo(asset, "Add nodes");
-                for (var index = 0; index < 60; index++) Add(GraphOf(asset), "Say hello, number " + index);
+                for (var index = 0; index < 200; index++) Add(GraphOf(asset), "Say hello, number " + index);
                 EditorUtility.SetDirty(asset);
-                yield return Until(() => teammate.AssetValue(id, Json) is { Length: > 16384 } text && text.Contains("number 59"), "the graph of 60 nodes");
+                for (var end = EditorApplication.timeSinceStartup + 2.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Debug.Log($"~ graph shared: {teammate.AssetValue(id, Json)?.Length} characters, {string.Join(" ", teammate.Assets.Keys)}");
+                yield return Until(() => teammate.AssetValue(id, Json) is { Length: > 16384 } text && text.Contains("number 199"), "the graph of 200 nodes");
 
                 // A teammate changes one of them.
-                teammate.EditAsset(id, type, (Json, TeamForgeComponentEdits.Text, teammate.AssetValue(id, Json).Replace("number 59", "the last one")));
+                teammate.EditAsset(id, type, (Json, TeamForgeComponentEdits.Text, teammate.AssetValue(id, Json).Replace("number 199", "the last one")));
                 yield return Until(() => NodesOf(GraphOf(asset)).Cast<object>().Any(node => Equals(literal.GetProperty("value").GetValue(node), "Say hello, the last one")),
                     "the teammate's node in the graph itself");
-                Assert.That(NodesOf(GraphOf(asset)).Count, Is.EqualTo(60));
+                Assert.That(NodesOf(GraphOf(asset)).Count, Is.EqualTo(200));
 
                 // The same for a graph in the Scene.
                 var embedded = door.GetComponents<Component>().Last();
@@ -72,11 +74,11 @@ namespace EunSung.TeamForge.Tests
                 yield return null;
                 Undo.RegisterCompleteObjectUndo(embedded, "Add nodes");
                 var graph = GraphOf(embedded.GetType().GetProperty("nest").GetValue(embedded));
-                for (var index = 0; index < 60; index++) Add(graph, "In the Scene, number " + index);
+                for (var index = 0; index < 200; index++) Add(graph, "In the Scene, number " + index);
                 EditorUtility.SetDirty(embedded);
                 string Row() => teammate.Rows.TryGetValue(SharedRow(door).ObjectId, out var row) ? row.componentEdits?.FirstOrDefault(edit => edit.type.Contains("ScriptMachine,"))
                     ?.values.FirstOrDefault(value => value.path == Json)?.value : null;
-                yield return Until(() => Row() is { } text && text.Contains("number 59"), "the graph in the Scene");
+                yield return Until(() => Row() is { } text && text.Contains("number 199"), "the graph in the Scene");
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
