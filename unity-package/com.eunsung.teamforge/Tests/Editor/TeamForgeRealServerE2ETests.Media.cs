@@ -53,10 +53,24 @@ namespace EunSung.TeamForge.Tests
                 var guid = Guid.NewGuid().ToString("N");
                 var path = $"{live.Folder}/Team {guid.Substring(0, 6)}/Theirs.tga";
                 var theirs = Image(200, 70);
-                teammate.EditAsset(TeamForgeAssetReference.Of(paint), typeof(Material), ("texture:_MainTex", TeamForgeComponentEdits.Reference, $"asset:{guid}:2800000"));
-                yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+                var paintId = TeamForgeAssetReference.Of(paint);
+                var pendingTexture = $"asset:{guid}:2800000";
+                teammate.EditAsset(paintId, typeof(Material), ("texture:_MainTex", TeamForgeComponentEdits.Reference, pendingTexture));
+                yield return Until(() => teammate.IsAnswered && TeamForgeAssetEditService.Pending.Contains(pendingTexture), "the unresolved texture assignment");
+                Assert.That(paint.mainTexture, Is.Null);
+                // A normal Inspector edit of another property must not publish
+                // the temporarily unresolved texture as an intentional null.
+                yield return Select(GameObject.Find("Wall"));
+                Undo.RecordObject(paint, "Metallic");
+                paint.SetFloat("_Metallic", 0.25f);
+                yield return Until(() => teammate.AssetValue(paintId, "float:_Metallic") == "0.25" &&
+                    !TeamForgeAssetEditService.HasUnsent, "the unrelated material edit");
+                Assert.That(teammate.AssetValue(paintId, "texture:_MainTex"), Is.EqualTo(pendingTexture));
                 teammate.MakeMedia(guid, path, theirs, TeamForgeMediaFiles.ReadMeta(freshPath).Replace(freshGuid, guid));
-                yield return Until(() => paint.mainTexture != null && AssetDatabase.GetAssetPath(paint.mainTexture) == path, "the teammate's image to be used");
+                yield return Until(() => paint.mainTexture != null && TeamForgeAssetReference.Of(paint.mainTexture) == guid + ":2800000" &&
+                    AssetDatabase.GetAssetPath(paint.mainTexture) == path, "the exact teammate's image to be used");
+                Assert.That(teammate.AssetValue(paintId, "texture:_MainTex"), Is.EqualTo(pendingTexture));
+                Assert.That(paint.GetFloat("_Metallic"), Is.EqualTo(0.25f));
                 Assert.That(AssetDatabase.AssetPathToGUID(path), Is.EqualTo(guid));
                 Assert.That(File.ReadAllBytes(path), Is.EqualTo(theirs));
                 Assert.That(((TextureImporter)AssetImporter.GetAtPath(path)).maxTextureSize, Is.EqualTo(64));

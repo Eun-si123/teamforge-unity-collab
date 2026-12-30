@@ -146,6 +146,35 @@ test("a script goes with its sender's name, and only to Editors that ask before 
   assert.deepEqual(await files(await connect("after", scripts)), [[guid(6), undefined], [guid(3), undefined]]);
 });
 
+test("a media-only Editor cannot withdraw or replace a stored script by omitting its code path", async t => {
+  const connect = await memoryServer(t);
+  const scripts = { supportsAssetScripts: true };
+  const owner = await connect("author", scripts);
+  const mediaOnly = await connect("media-only");
+  const bytes = Buffer.from("public class Player {}\n");
+  const code = media(41, bytes, { path: "Assets/Player.cs", meta: packed(metaText(41, "", "MonoImporter")) });
+  const generated = media(42, bytes, { path: "Assets/Input.inputactions", meta: packed(metaText(42,
+    "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}\n  generateWrapperCode: 1\n  wrapperCodePath: \n", "ScriptedImporter")) });
+  for (const file of [code, generated]) assert.equal((await owner.share(file, bytes)).outcome, "added");
+  const picture = png(100);
+  const ordinary = media(43, picture);
+  assert.equal((await mediaOnly.share(ordinary, picture)).outcome, "added");
+  const withdraw = (file, changes = {}) => ({ type: "asset_media", requestId: "withdraw-" + file.asset, asset: file.asset, sha256: "", ...changes });
+  for (const file of [code, generated]) {
+    const reply = await mediaOnly.share(withdraw(file));
+    assert.equal(reply.code, "asset_scripts_not_negotiated", "pathless withdrawal must use the stored classification");
+    assert.equal((await mediaOnly.share(withdraw(file, { path: "Assets/NotCode.png" }))).code, "asset_scripts_not_negotiated");
+    const replacement = media(Number.parseInt(file.asset, 16), picture, { changedFrom: assetMediaHash(file) });
+    assert.equal((await mediaOnly.share(replacement, picture)).code, "asset_scripts_not_negotiated", "a non-code offer is not permission to replace stored code");
+  }
+  const late = await connect("late", scripts);
+  const { files } = await late.next(message => message.type === "asset_media_snapshot");
+  assert.deepEqual(files.filter(file => file.asset !== ordinary.asset).map(file => file.asset), [code.asset, generated.asset]);
+  assert.deepEqual(await late.fetch(files.find(file => file.asset === code.asset)), bytes);
+  assert.equal((await mediaOnly.share(withdraw(ordinary))).outcome, "removed");
+  for (const file of [code, generated]) assert.equal((await owner.share(withdraw(file))).outcome, "removed");
+});
+
 test("a Session with a script comes back whatever its sender is called", () => {
   const name = "가".repeat(64);
   const session = createSessionState();

@@ -1073,6 +1073,10 @@ export class SessionAuthority {
     if (isCode(message) && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
+    // Withdrawals can omit their path, and a replacement can change importer type.
+    // Classify the existing asset too, not just the offered description.
+    const prior = active.session.assetMedia.get(message.asset);
+    if (prior && isCode(prior) && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const result = assetMediaOutcome(active.session, message, this.config, true);
     // A withdrawal need not include a path. Keeping a dependency isn't a re-share.
     const outcome = isMediaWithdrawal(message) ? result : orBack(active.session, message, result);
