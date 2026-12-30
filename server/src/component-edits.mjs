@@ -21,7 +21,8 @@ import { ASSET_REFERENCE, componentValueField } from "./component-value-field.mj
 // A path of 1,000 points, or a spline or list as long, fits.
 export const MAXIMUM_ROW_EDIT_BYTES = 262_144;
 const MAXIMUM_COMPONENTS = 64;
-const MAXIMUM_VALUE_LENGTH = 16_384;
+// A graph of Visual Scripting is one text, of some hundred characters for each node.
+const MAXIMUM_VALUE_LENGTH = 131_072;
 
 // "<namespace>.<type>, <assembly>"
 export const TYPE_NAME = /^[^\s,|:][^,|\p{Cc}]{0,383}, [^\s,|][^,|\p{Cc}]{0,126}$/u;

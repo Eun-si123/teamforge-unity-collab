@@ -21,7 +21,7 @@ must be reported separately. Do not infer either from Node/static validation.
 ## URP stock surface verification
 
 The project does not list Universal RP and High Definition RP, because they more than double the time of
-every other test. `node scripts/add-render-pipelines.mjs` adds both, ProBuilder, Timeline and the importers of Aseprite, `.psb` and `.glb` files, and the tests in `Assets/SurfacePipelines`
+every other test. `node scripts/add-render-pipelines.mjs` adds both, ProBuilder, Timeline, Visual Scripting and the importers of Aseprite, `.psb` and `.glb` files, and the tests in `Assets/SurfacePipelines`
 exist only then. In CI, Unity 6000.3.28f1 runs with them. The realtime EditMode suite
 uses `-teamforgeCiE2E -teamforgePrimitiveE2E` on a disposable checkout with Node and the server
 and project-peer dependencies already staged. The two
