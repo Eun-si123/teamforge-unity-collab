@@ -490,8 +490,9 @@ namespace EunSung.TeamForge
                     row.Transform.LocalRotation = parent.Transform.LocalRotation * row.Transform.LocalRotation;
                     row.Transform.LocalScale = Vector3.Scale(scale, row.Transform.LocalScale);
                 }
-                TeamForgeDiagnostics.Warning($"While you were disconnected, a teammate put '{row.Name}' in '{top.Name}', which you had deleted. " +
-                    $"It was kept, and is now next to where '{top.Name}' was.");
+                TeamForgeTeammateNews.Tell($"While you were disconnected, a teammate put '{row.Name}' in '{top.Name}', which you had deleted. " +
+                    $"It was kept, and is now next to where '{top.Name}' was.",
+                    $"연결이 끊긴 동안 내가 지운 '{top.Name}' 안에 팀원이 '{row.Name}'을(를) 넣었어요. '{row.Name}'은(는) 남겨서 '{top.Name}'이(가) 있던 자리 옆에 두었어요.");
             }
             foreach (var id in gone.Keys) LastShared.Plan.DeletedKeys.Add(Key(sceneId, id));
         }
@@ -626,8 +627,9 @@ namespace EunSung.TeamForge
             foreach (var (state, target) in plan.Poses)
                 if (target != null) TeamForgeTransformSyncService.ShareKeptPose(state, target);
             if (plan.Overruled.Count != 0)
-                TeamForgeDiagnostics.Warning("While you were disconnected, a teammate changed the same thing. Theirs was kept on: " +
-                    string.Join(", ", plan.Overruled) + ".");
+                TeamForgeTeammateNews.Tell("While you were disconnected, a teammate changed the same thing. Theirs was kept on: " +
+                    string.Join(", ", plan.Overruled) + ".",
+                    "연결이 끊긴 동안 팀원도 같은 것을 바꿨어요. 팀원이 바꾼 쪽으로 맞춘 오브젝트: " + string.Join(", ", plan.Overruled));
         }
     }
 }

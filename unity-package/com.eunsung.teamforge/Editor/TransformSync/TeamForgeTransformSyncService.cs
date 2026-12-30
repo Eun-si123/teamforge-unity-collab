@@ -1117,8 +1117,8 @@ namespace EunSung.TeamForge
                 _lastObservedState = _lastConfirmedState.Clone();
                 _dirty = false;
                 SetStatus($"Edit reverted before selection changed: locked by {knownLock.ownerDisplayName}.");
-                TeamForgeDiagnostics.Warning(
-                    $"Local Transform edit was restored before selection changed because {knownLock.ownerDisplayName} owns the lock.");
+                TeamForgeTeammateNews.Tell($"Local Transform edit was restored before selection changed because {knownLock.ownerDisplayName} owns the lock.",
+                    $"{knownLock.ownerDisplayName} 님이 이 오브젝트를 잡고 있어서 내가 옮긴 것을 되돌렸어요.");
             }
         }
 
