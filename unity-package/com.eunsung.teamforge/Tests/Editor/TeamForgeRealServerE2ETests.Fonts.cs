@@ -50,6 +50,8 @@ namespace EunSung.TeamForge.Tests
             var settings = Type.GetType("TMPro.TMP_Settings, Unity.TextMeshPro", true);
             var current = settings.GetField("s_Instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
             var ownSettings = ScriptableObject.CreateInstance(settings);
+            // A new Scene would take it.
+            ownSettings.hideFlags = HideFlags.HideAndDontSave;
             Assert.That(current, Is.Not.Null);
             current.SetValue(null, ownSettings);
             try
