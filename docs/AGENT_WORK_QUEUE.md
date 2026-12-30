@@ -4,7 +4,7 @@ This is a **contributor/maintainer workflow**, not a new product capability. It 
 
 ## Read-only live planning
 
-From a checked-out source tree with Node 22 or 24:
+From a checked-out source tree with Git and Node 22 or 24:
 
 ```powershell
 npm run agent:queue -- plan
@@ -13,13 +13,13 @@ npm run agent:queue -- plan --repo Eun-si123/teamforge-unity-collab
 npm run test:agent-queue
 ```
 
-The helper reads the **current public GitHub Issues, open PRs, and (for check) Issue comments**, not locally cached memory. Optional `GITHUB_TOKEN` / `GH_TOKEN` increases API rate capacity; it is only sent to the GitHub API, never printed. Failures/timeouts/pagination limits cause a nonzero exit, **not** an empty “all free” queue. There are no write permissions or auto-merge operations in this helper. Output is JSON; `--fixture path.json` supports offline, explicitly labelled fixtures for tests. A fixture is never current GitHub proof.
+The helper reads the **current public GitHub Issues, open PRs, and (for check) Issue comments**, not locally cached memory. Optional `GITHUB_TOKEN` / `GH_TOKEN` increases API rate capacity; it is only sent to the GitHub API, never printed. Reads follow numeric pages until complete; repeated/invalid records, failures or timeouts cause a nonzero exit, **not** an empty “all free” queue. There are no write permissions or auto-merge operations in this helper. Output is JSON; `--fixture path.json` supports offline, explicitly labelled fixtures for tests. A fixture is never current GitHub proof.
 
 ## Unattended GitHub Actions audit
 
 [TeamForge agent queue audit](../.github/workflows/agent-workqueue-audit.yml) is scheduled **at minute 00 of every hour** (`0 * * * *`, UTC; also 00 minutes past the hour in KST) and can also be launched with `workflow_dispatch`. The audit now executes on the shared miniPC's **registered Linux self-hosted runner** (`runs-on: [self-hosted, Linux, shared-minipc]`), not GitHub-hosted `ubuntu-latest`. The miniPC is a shared **physical execution host**; because these repositories belong to an individual GitHub account, GitHub registers a separate runner identity per repository, with separate low-privilege OS users/work directories. Only this trusted scheduled/manual audit uses that runner; never run untrusted public-fork PR content on the persistent miniPC. **The runner machine and its GitHub runner service must be online** and permitted to run jobs for this repository; otherwise the job stays queued and does not silently move to a paid runner. A self-hosted runner is not created or registered by this workflow. No Unity Editor or separately run `npm` command is needed on the user's device.
 
-The workflow uses a short-lived GitHub Actions token restricted to `contents:read`, `issues:read`, `pull-requests:read` and checks the live Issues, open PRs and candidate Issue claim comments. Its evidence appears in the Actions job summary and a 14-day JSON artifact. It runs `npm run test:agent-queue` before the live audit, with a bounded timeout and no npm dependency installation. The `audit` subcommand is also available manually:
+The workflow uses a short-lived GitHub Actions token restricted to `contents:read`, `issues:read`, `pull-requests:read` and checks the live Issues, open PRs and candidate Issue claim comments. Its evidence appears in the Actions job summary and a 14-day JSON artifact. Issues with observed open-PR references are reported as active/conflicting even when not ready or when claim comments were not read; those references are textual hints, not verified GitHub Development links or proof of exclusive ownership. Check explicit links and actual scope before selecting work. It runs `npm run test:agent-queue` before the live audit, with a bounded timeout and no npm dependency installation. The `audit` subcommand is also available manually:
 
 ```powershell
 npm run agent:queue -- audit
@@ -69,7 +69,7 @@ Example comment markers:
 <!-- teamforge-agent-release-v1 {"agent":"runner-a","branch":"agent/wp6-safe-task","expiresAt":"2026-10-20T15:00:00Z"} -->
 ```
 
-Markers must be one line and public-safe. Never include auth tokens, private machine details, secrets, or raw private logs. A release must match the latest claiming agent/branch; otherwise it cannot silently release another agent's work. Invalid/out-of-range markers cause the checker to return an uncertain state. Expired comments are historical breadcrumbs, not proof work has stopped. Renew by publishing a **new claim** only after checking ownership and scoped progress.
+Markers must be one line and public-safe. Use the actual literal Git branch name; there is no required agent-specific prefix. The checker validates the ref with Git (without checkout shorthand expansion); if Git is unavailable, the check fails rather than inferring an idle task. Never include auth tokens, private machine details, secrets, or raw private logs. A release must match the latest claiming agent/branch; otherwise it cannot silently release another agent's work. Invalid/out-of-range markers cause the checker to return an uncertain state. Expired comments are historical breadcrumbs, not proof work has stopped. Renew by publishing a **new claim** only after checking ownership and scoped progress.
 
 **Important race limitation:** GitHub comments and labels are not an atomic compare-and-swap distributed mutex; two agents can race, post claims simultaneously, or write before observing another. This helper **does not enforce exclusive ownership**. It fails closed on known claims and known open PRs, but an unobserved claim is `NO_CLAIM_OBSERVED_RECHECK_AND_CONFIRM`, never `LOCK_ACQUIRED`. For truly autonomous concurrent writes, use an independently verified atomic lease/queue service or a GitHub ref-based compare-and-swap protocol with crash/recovery tests before enabling unattended mutation. Branch separation protects commits but not semantic conflicts.
 
