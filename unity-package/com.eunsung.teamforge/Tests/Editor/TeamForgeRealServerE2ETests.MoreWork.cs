@@ -1,10 +1,13 @@
 using System;
+using System.Collections;
 using System.IO;
 using System.Linq;
 using System.Text;
+using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
 {
@@ -30,6 +33,63 @@ namespace EunSung.TeamForge.Tests
                             (TeamForgeAssetReference.IsMissing(instance) || TeamForgeAssetReference.IsMissing(source) || source.objectReferenceValue != null))
                             return $"{(TeamForgeAssetReference.IsMissing(instance) ? "gone" : "no")} instance, source {source.objectReferenceValue}: '{target.name}' ({item.GetType().Name}) in '{target.transform.parent?.name}' {PrefabUtility.GetPrefabInstanceStatus(target)} {TeamForgeHierarchyIdentityRegistry.TryGetKnownId(target, out var id)} {id}";
             return null;
+        }
+
+        // Undo brings back an object as it was, with the instance it was part of, and that can be gone since.
+        [UnityTest]
+        public IEnumerator RealServer_WhatUndoBringsBackOfAnInstanceThatIsGoneIsWhole(
+            [Values("part", "component", "unpacked", "made", "moved", "whole")] string what, [Values(false, true)] bool isMadeAnew)
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                new GameObject("Ground");
+                new GameObject("Plain", typeof(BoxCollider));
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-undo-gone");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null && teammate.Rows.Count == 8, "the saved Scene");
+                teammate.SceneId = SharedRow(GameObject.Find("Ground")).SceneId;
+                Undo.ClearAll();
+                var tower = GameObject.Find(what == "made" ? "Plain" : "Saved");
+                var scene = tower.scene;
+                Undo.IncrementCurrentGroup();
+                switch (what)
+                {
+                    case "part": Undo.DestroyObjectImmediate(tower.transform.Find("Top").gameObject); break;
+                    case "component": Undo.DestroyObjectImmediate(tower.transform.Find("Base").GetComponent<BoxCollider>()); break;
+                    case "unpacked": PrefabUtility.UnpackPrefabInstance(tower, PrefabUnpackMode.OutermostRoot, InteractionMode.UserAction); break;
+                    case "made": PrefabUtility.SaveAsPrefabAssetAndConnect(tower, AssetDatabase.GetAssetPath(asset).Replace(".prefab", " made.prefab"), InteractionMode.UserAction); break;
+                    case "moved": Undo.SetTransformParent(tower.transform, GameObject.Find("Ground").transform, "Move"); break;
+                    case "whole": Undo.DestroyObjectImmediate(tower); break;
+                }
+                yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && !TeamForgeNewAssets.HasUnsent, "it to be shared");
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                if (isMadeAnew)
+                {
+                    // Other parts in the Prefab: every instance of it is made anew.
+                    using (var edit = new PrefabUtility.EditPrefabContentsScope(AssetDatabase.GetAssetPath(asset))) new GameObject("Extra").transform.SetParent(edit.prefabContentsRoot.transform);
+                    for (var end = EditorApplication.timeSinceStartup + 3; EditorApplication.timeSinceStartup < end;) yield return null;
+                }
+                else if (tower != null && SharedRow(tower) is { } row)
+                {
+                    teammate.Delete(row.ObjectId);
+                    yield return Until(() => tower == null, "the teammate's deletion");
+                }
+                Undo.PerformUndo();
+                Debug.Log($"~ undo {what} {isMadeAnew}: {string.Join(", ", AllIn(scene).Select(item => $"{item.name} {PrefabUtility.GetPrefabInstanceStatus(item)}"))}; {BrokenIn(scene) ?? "whole"}");
+                for (var end = EditorApplication.timeSinceStartup + 3; EditorApplication.timeSinceStartup < end;) yield return null;
+                var broken = BrokenIn(scene);
+                Debug.Log($"~ later {what} {isMadeAnew}: {string.Join(", ", AllIn(scene).Select(item => $"{item.name} {PrefabUtility.GetPrefabInstanceStatus(item)}"))}; {broken ?? "whole"}");
+                Assert.That(broken, Is.Null);
+                foreach (var item in AllIn(scene))
+                    if (!IsPart(item)) PrefabUtility.SaveAsPrefabAsset(item, AssetDatabase.GetAssetPath(asset).Replace(".prefab", " try.prefab"));
+                yield return live.UntilSameAsServer(scene);
+            }
         }
 
         private static string _brokenBefore;
