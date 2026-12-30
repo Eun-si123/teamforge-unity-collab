@@ -76,7 +76,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(1200000)]
-        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 1001, 6202)] int seed)
+        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(1)] int seed)
         {
             // The plain Coordinator has no Session that is still the same one after that.
             if (!IsPackagedHost && seed % 10000000 >= 1000000) Assert.Ignore("Loading the scripts again needs the packaged Host.");

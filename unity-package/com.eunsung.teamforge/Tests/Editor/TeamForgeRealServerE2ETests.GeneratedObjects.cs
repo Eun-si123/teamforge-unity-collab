@@ -44,7 +44,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_TextWithASecondFontIsSharedLikeAnyOther()
+        [Category("Trial")] public IEnumerator RealServer_TextWithASecondFontIsSharedLikeAnyOther()
         {
             // It asks for its resources.
             LogAssert.ignoreFailingMessages = true;
