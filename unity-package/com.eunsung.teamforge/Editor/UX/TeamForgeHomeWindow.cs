@@ -773,8 +773,8 @@ namespace EunSung.TeamForge
             parent.Add(languageRow);
 
             var info = InfoLabel(T(
-                "Language affects the Collaboration home and Scene view lock notices. Auto follows the operating-system language when Korean is detected; otherwise it uses English.",
-                "언어는 Collaboration 홈과 Scene 뷰 잠금 안내에 적용됩니다. 자동은 운영체제가 한국어면 한국어를 사용하고, 그 외에는 영어를 사용합니다."));
+                "This is the language of the Collaboration home, its dialogs and what TeamForge says while you work. Auto follows the operating-system language when Korean is detected; otherwise it uses English.",
+                "Collaboration 홈과 확인 창, 작업 중에 뜨는 알림에 쓰는 언어입니다. 자동은 운영체제가 한국어면 한국어를 사용하고, 그 외에는 영어를 사용합니다."));
             info.style.marginRight = 6;
             languageRow.Add(info);
 
@@ -786,8 +786,8 @@ namespace EunSung.TeamForge
             {
                 choices = choices,
                 tooltip = T(
-                    "Choose Auto, English, or Korean for the TeamForge home and Scene view lock notices.",
-                    "TeamForge 홈과 Scene 뷰 잠금 안내 언어를 자동, 영어, 한국어 중에서 선택합니다."),
+                    "Choose Auto, English, or Korean for the TeamForge home, its dialogs and notices.",
+                    "TeamForge 홈과 확인 창, 알림의 언어를 자동, 영어, 한국어 중에서 선택합니다."),
             };
             language.SetValueWithoutNotify(choices[index]);
             language.style.minWidth = 170;
