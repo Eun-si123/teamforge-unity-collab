@@ -145,6 +145,7 @@ export class DirectTransferServer {
     rateLimitPerSecond = LEGACY_TRANSFER_DEFAULTS.rateLimitPerSecond,
     authorizedRateLimitPerSecond = rateLimitPerSecond,
     maxBytesPerSecond = LEGACY_TRANSFER_DEFAULTS.maxBytesPerSecond,
+    verifiedHashes = undefined,
   }) {
     if (!UUID_PATTERN.test(projectUuid ?? "")) {
       fail("invalid_project_uuid", "Direct transfer Project UUID is invalid.");
@@ -163,6 +164,9 @@ export class DirectTransferServer {
     }
     if (typeof transferToken !== "string" || transferToken.length < 16 || transferToken.length > 512) {
       fail("invalid_transfer_token", "Direct transfer token must contain 16-512 characters.");
+    }
+    if (verifiedHashes !== undefined && typeof verifiedHashes !== "function") {
+      fail("invalid_chunk_store", "The verified hashes of a direct transfer server come from a function.");
     }
     for (const [name, value, minimum, maximum] of [
       ["port", port, 0, 65_535],
@@ -193,6 +197,7 @@ export class DirectTransferServer {
     this.manifest = manifest;
     this.descriptor = descriptor;
     this.store = store;
+    this.verifiedHashes = verifiedHashes;
     this.transferToken = transferToken;
     this.maxJsonBytes = maxJsonBytes;
     this.maxChunkBytes = maxChunkBytes;
@@ -398,7 +403,9 @@ export class DirectTransferServer {
         return;
       }
       if (pathname === inventoryPath) {
-        const chunks = await raceWithAbort(this.store.inventory(this.allowedChunks.keys(), {
+        // Reading a large Project again for every question takes longer than the one who asks waits.
+        // Each chunk is checked again when it is sent.
+        const chunks = this.verifiedHashes?.() ?? await raceWithAbort(this.store.inventory(this.allowedChunks.keys(), {
           signal,
           expectedSizes: this.allowedChunks,
           readBudget: this.#inventoryReadBudget,

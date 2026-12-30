@@ -9,6 +9,7 @@ import { MAXIMUM_CHUNK_SIZE } from "../src/constants.mjs";
 import { sha256 } from "../src/hash.mjs";
 import { DirectTransferServer, createTransferToken } from "../src/direct-transfer-server.mjs";
 import { uniqueManifestChunks } from "../src/manifest.mjs";
+import { SeedAvailability } from "../src/seed-availability.mjs";
 import { SwarmDownloader } from "../src/swarm-downloader.mjs";
 import { cleanup, publicationFixture, temporaryRoot } from "./helpers.mjs";
 
@@ -1020,6 +1021,44 @@ test("inventory advertises only hash-verified chunks", async () => {
     const inventory = await client.inventory();
     assert.equal(inventory.chunks.includes(corrupt.hash), false);
     assert.equal(inventory.complete, false);
+  } finally {
+    await running?.server.stop();
+    await cleanup(root);
+  }
+});
+
+test("a Seed that checked its chunks lists them without reading them again", async () => {
+  const root = await temporaryRoot();
+  let running;
+  try {
+    const fixture = await publicationFixture(root);
+    const chunks = uniqueManifestChunks(fixture.manifest);
+    const availability = new SeedAvailability(chunks, fixture.store);
+    let isChecked = false;
+    running = await runningServer(fixture, { verifiedHashes: () => isChecked ? availability.verifiedHashes() : undefined });
+    const client = new DirectTransferClient({
+      endpoint: running.endpoint,
+      transferToken: running.transferToken,
+      sessionId: "editors",
+      projectUuid: fixture.projectUuid,
+      manifestHash: fixture.manifest.manifestHash,
+    });
+    assert.equal((await client.inventory()).complete, true, "Until then they are read.");
+
+    await availability.refresh(() => true, { full: true });
+    isChecked = true;
+    fixture.store.has = async () => { throw new Error("The chunks were read again."); };
+    const inventory = await client.inventory();
+    assert.equal(inventory.complete, true);
+    assert.deepEqual(inventory.chunks, chunks.map(chunk => chunk.hash).sort());
+
+    // One that is damaged later is not sent, and the next check takes it from the list.
+    const [corrupt] = chunks;
+    await writeFile(fixture.store.pathForHash(corrupt.hash), Buffer.alloc(corrupt.size, 0xff));
+    await assert.rejects(client.chunk(corrupt.hash, corrupt.size));
+    delete fixture.store.has;
+    await availability.refresh(() => true, { full: true });
+    assert.equal((await client.inventory()).chunks.includes(corrupt.hash), false);
   } finally {
     await running?.server.stop();
     await cleanup(root);
