@@ -34,17 +34,21 @@ import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-// A Host that is stopped and started again needs its port a second time. Test files that run
-// meanwhile get theirs from the system, which gives none of these.
+// A Host that is stopped and started again needs its port a second time.
+// Keep the ports selected by this fixture process distinct even before the
+// Hosts start. Probing a free port cannot reserve it against other processes.
+const assignedHostFixturePorts = new Set();
 async function unusedPort() {
   for (;;) {
     const port = randomInt(20_000, 32_000);
+    if (assignedHostFixturePorts.has(port)) continue;
+    assignedHostFixturePorts.add(port);
     const server = net.createServer();
     const isFree = await new Promise((resolve) => {
       server.once("error", () => resolve(false));
       server.listen(port, "127.0.0.1", () => resolve(true));
     });
-    if (!isFree) continue;
+    if (!isFree) { assignedHostFixturePorts.delete(port); continue; }
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     return port;
   }
