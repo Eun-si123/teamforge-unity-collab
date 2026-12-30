@@ -111,7 +111,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        [Category("Trial")] public void AClassIsFollowedUntilAnotherHasItsEarlierName()
+        public void AClassIsFollowedUntilAnotherHasItsEarlierName()
         {
             Dictionary<string, string> Scripts(params string[] pairs)
             {

@@ -345,7 +345,10 @@ export class SwarmDownloader {
         waitUntil = Math.max(peer.cooldownUntil, peer.nextRequestAt);
         await this.#sleep(Math.max(0, waitUntil - Date.now()), signal);
       } while (peer.cooldownUntil > waitUntil);
-      peer.nextRequestAt = Date.now() + this.minimumPeerIntervalMilliseconds;
+      // Four fifths of what the Seed allows, so that a clock a little off doesn't reach the limit.
+      const allowed = peer.client.requestsPerSecond;
+      peer.nextRequestAt = Date.now() + (allowed
+        ? Math.min(this.minimumPeerIntervalMilliseconds, 1_250 / allowed) : this.minimumPeerIntervalMilliseconds);
     } finally {
       release();
     }

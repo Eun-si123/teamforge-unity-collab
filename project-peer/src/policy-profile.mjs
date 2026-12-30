@@ -51,7 +51,8 @@ export const LEGACY_TRANSFER_DEFAULTS = Object.freeze({
   host: "127.0.0.1",
   port: 0,
   basePath: DEFAULT_TRANSFER_BASE_PATH,
-  maxConcurrency: 4,
+  // A small file is mostly waiting for the line, so more of them at once.
+  maxConcurrency: 8,
   timeoutMilliseconds: 10_000,
   retryRounds: 3,
   retryBaseMilliseconds: 100,
@@ -60,8 +61,12 @@ export const LEGACY_TRANSFER_DEFAULTS = Object.freeze({
   minimumPeerIntervalMilliseconds: 10,
   maxJsonBytes: SIGNED_PUBLICATION_METADATA_LIMIT_BYTES,
   maxChunkBytes: MAXIMUM_CHUNK_SIZE,
-  maxConcurrentRequests: 8,
+  // Four receivers at their usual pace.
+  maxConcurrentRequests: 32,
   rateLimitPerSecond: 120,
+  // For who shows the Session's transfer token. Every small file is a request of its own, and a
+  // Project has tens of thousands: at the rate for strangers those alone took many minutes.
+  authorizedRateLimitPerSecond: 2_000,
   maxBytesPerSecond: 0,
 });
 

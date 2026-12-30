@@ -589,7 +589,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Session has values of fields that the script does not have any more.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AValueFindsItsFieldUnderItsNewNameAndOneOfARemovedFieldIsNoNews()
+        public IEnumerator RealServer_AValueFindsItsFieldUnderItsNewNameAndOneOfARemovedFieldIsNoNews()
         {
             var isAsForTeammates = TeamForgeScriptFields.IsAsForTeammates;
             bool IsListed() => TeamForgeDifferences.Items.Any(item => item.english.Contains("'Walker'"));

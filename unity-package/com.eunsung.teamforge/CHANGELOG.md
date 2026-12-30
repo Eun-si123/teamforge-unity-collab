@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- A Prefab placed while the connection was gone is a new object, also when a teammate deleted another instance of it meanwhile. Unity can give the new one the number of the deleted one, and then sharing of objects stopped when the connection came back. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When the class of a script gets another name during a Session, the values that were shared for it go on under the new name. Before, whoever joined later did not get them, and everyone was told that a teammate's change could not be put in. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - After a field of a script is renamed or removed during a Session, the values that were shared for it before no longer say again and again that a teammate's change could not be put in. Where the script names the old field with `FormerlySerializedAs`, whoever joins later gets the value under the new name. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - `.glb` models go to your teammates like other models, with what you place of them in a Scene, in Projects that have Unity's glTFast package. A `.gltf` file, which needs others beside it, does not yet. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

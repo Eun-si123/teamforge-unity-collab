@@ -82,7 +82,8 @@ test("locally configured Seed concurrency scales only the paced chunk deadline (
     }),
   };
 
-  for (const [option, expected] of [[{}, 17_500], [{ expectedSeedConcurrency: 10 }, 21_500]]) {
+  for (const [option, expected] of [[{}, 65_500], [{ expectedSeedConcurrency: 10 }, 21_500],
+    [{ expectedSeedConcurrency: 256 }, 513_500]]) {
     const client = new DirectTransferClient({ ...configuration, ...option });
     assert.deepEqual(await client.chunk(sha256(bytes), bytes.length), bytes);
     assert.deepEqual(timeouts.splice(0), [1_500, expected]);
@@ -93,9 +94,6 @@ test("locally configured Seed concurrency scales only the paced chunk deadline (
     assert.throws(() => new DirectTransferClient({ ...configuration, expectedSeedConcurrency: invalid }),
       { code: "invalid_peer_configuration" });
   }
-  assert.throws(() => new DirectTransferClient({
-    ...configuration, maxChunkBytes: MAXIMUM_CHUNK_SIZE, expectedSeedConcurrency: 10,
-  }), { code: "invalid_peer_configuration" }, "retain the previous absolute pacing ceiling");
 });
 
 test("root-mounted Direct Transfer uses one path separator for all authenticated routes", async () => {

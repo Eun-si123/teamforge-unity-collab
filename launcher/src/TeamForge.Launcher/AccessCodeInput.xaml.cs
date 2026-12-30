@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using static TeamForge.Launcher.Core.LauncherLanguage;
 
 namespace TeamForge.Launcher;
 
@@ -14,6 +15,7 @@ public partial class AccessCodeInput : UserControl
     public AccessCodeInput()
     {
         InitializeComponent();
+        LauncherTexts.Apply(this);
     }
 
     public string Password
@@ -54,8 +56,8 @@ public partial class AccessCodeInput : UserControl
             RevealedCodeBox.Clear();
             RevealedCodeBox.Visibility = Visibility.Collapsed;
             MaskedCodeBox.Visibility = Visibility.Visible;
-            RevealCodeButton.Content = "Show";
-            AutomationProperties.SetName(RevealCodeButton, "Show access code");
+            RevealCodeButton.Content = Of("Show");
+            AutomationProperties.SetName(RevealCodeButton, Of("Show access code"));
         }
         finally
         {
@@ -114,8 +116,8 @@ public partial class AccessCodeInput : UserControl
             RevealedCodeBox.Text = MaskedCodeBox.Password;
             MaskedCodeBox.Visibility = Visibility.Collapsed;
             RevealedCodeBox.Visibility = Visibility.Visible;
-            RevealCodeButton.Content = "Hide";
-            AutomationProperties.SetName(RevealCodeButton, "Hide access code");
+            RevealCodeButton.Content = Of("Hide");
+            AutomationProperties.SetName(RevealCodeButton, Of("Hide access code"));
         }
         finally
         {

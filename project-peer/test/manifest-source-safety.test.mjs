@@ -308,7 +308,8 @@ test("manifest preserves store and cancellation failures when source close also 
     undefined, null, false, 0, "",
   ];
   for (const primary of failures) {
-    const f = await fixture();
+    // More than one chunk: only such a file is still open while its bytes are stored.
+    const f = await fixture("Assets/Target.bin", "x".repeat(1_048_577));
     try {
       let closed = false;
       await withOperations({ open: async (original, ...args) => {
@@ -426,7 +427,7 @@ test("Publish rejects a guaranteed oversized Manifest before hashing content (#6
       // reserving disk space on Windows or depending on sparse-file support.
       lstat: async (original, candidate, ...rest) => {
         const info = await original(candidate, ...rest);
-        if (candidate === f.target && typeof info.size === "bigint") info.size = 2n * 1024n * 1024n * 1024n;
+        if (candidate === f.target && typeof info.size === "bigint") info.size = 16n * 1024n * 1024n * 1024n;
         return info;
       },
       open: async (original, candidate, ...rest) => {

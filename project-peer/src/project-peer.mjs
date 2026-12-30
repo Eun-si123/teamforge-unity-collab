@@ -60,6 +60,7 @@ import {
   LEGACY_CONNECTION_DEFAULTS,
   LEGACY_TRANSFER_DEFAULTS,
 } from "./policy-profile.mjs";
+import { listedEntryKind } from "./path-policy.mjs";
 
 async function exists(filePath) {
   try {
@@ -359,7 +360,7 @@ export class ProjectPeerEngine {
     let found = null;
     let unidentifiedRecord = null;
     for (const entry of await readdir(this.managedRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !UUID_PATTERN.test(entry.name)) {
+      if (!UUID_PATTERN.test(entry.name) || !(await listedEntryKind(this.managedRoot, entry)).isDirectory()) {
         continue;
       }
       const record = await readPublicationMetadata(path.join(this.managedRoot, entry.name, "metadata", "project.json"))
@@ -905,6 +906,7 @@ export class ProjectPeerEngine {
     const transferServer = new DirectTransferServer({
       host, port, sessionId: effectiveSessionId,
       projectUuid: project.projectUuid, manifest, descriptor, store, transferToken, maxBytesPerSecond,
+      authorizedRateLimitPerSecond: LEGACY_TRANSFER_DEFAULTS.authorizedRateLimitPerSecond,
     });
     const endpoint = await startAdvertisedTransferServer(transferServer, { advertisedEndpoint, advertisedHost });
     let coordinator = null;
@@ -1366,6 +1368,7 @@ export class ProjectPeerEngine {
     const partialServer = new DirectTransferServer({
       host, port, sessionId: effectiveSessionId,
       projectUuid: project.projectUuid, manifest, descriptor, store, transferToken, maxBytesPerSecond,
+      authorizedRateLimitPerSecond: LEGACY_TRANSFER_DEFAULTS.authorizedRateLimitPerSecond,
     });
     const endpoint = await startAdvertisedTransferServer(partialServer, { advertisedEndpoint, advertisedHost });
     const chunks = uniqueManifestChunks(manifest);

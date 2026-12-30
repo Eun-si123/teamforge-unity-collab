@@ -17,16 +17,16 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
         var phase = (ReadString(message, "state") ?? ReadString(message, "stage"))?.ToLowerInvariant();
         if (phase == "materializing")
         {
-            const string preparingFiles = "Writing and verifying Project files…";
+            var preparingFiles = LauncherLanguage.Of("Writing and verifying Project files…");
             var spaceWarning = HasLowStagingSpace(message)
-                ? " There may not be enough free space to finish writing this Project."
+                ? LauncherLanguage.Of(" There may not be enough free space to finish writing this Project.")
                 : string.Empty;
             if (ReadFileCount(message, "completedFiles", out var completedFiles) &&
                 ReadFileCount(message, "totalFiles", out var totalFiles) &&
                 totalFiles > 0 && completedFiles >= 0 && completedFiles <= totalFiles)
             {
                 return new ReceiveProgressPresentation(phase,
-                    $"{preparingFiles} {completedFiles:N0} of {totalFiles:N0} verified.{spaceWarning}",
+                    preparingFiles + LauncherLanguage.T($" {completedFiles:N0} of {totalFiles:N0} verified.", $" {totalFiles:N0}개 중 {completedFiles:N0}개 확인.") + spaceWarning,
                     (double)completedFiles / totalFiles * 100);
             }
             return new ReceiveProgressPresentation(phase, preparingFiles + spaceWarning, null);
@@ -34,13 +34,13 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
 
         var (state, explanation) = phase switch
         {
-            "discovering" => ("discovering", "Finding the Host's project data…"),
-            "downloading" => ("downloading", "Receiving project data…"),
-            "verifying" => ("verifying", "Project data received. Verifying files before opening Unity…"),
-            "awaitingtrust" => ("awaiting_trust", "Waiting for Publisher approval…"),
-            "activating" => ("activating", "Activating the verified Project…"),
-            "directtransferunavailable" => ("unavailable", "The Host cannot provide the remaining data. Retry to reuse verified progress."),
-            "rejected" => ("rejected", "Project verification stopped. Review the error before retrying."),
+            "discovering" => ("discovering", LauncherLanguage.Of("Finding the Host's project data…")),
+            "downloading" => ("downloading", LauncherLanguage.Of("Receiving project data…")),
+            "verifying" => ("verifying", LauncherLanguage.Of("Project data received. Verifying files before opening Unity…")),
+            "awaitingtrust" => ("awaiting_trust", LauncherLanguage.Of("Waiting for Publisher approval…")),
+            "activating" => ("activating", LauncherLanguage.Of("Activating the verified Project…")),
+            "directtransferunavailable" => ("unavailable", LauncherLanguage.Of("The Host cannot provide the remaining data. Retry to reuse verified progress.")),
+            "rejected" => ("rejected", LauncherLanguage.Of("Project verification stopped. Review the error before retrying.")),
             _ => ("receiving", (string?)null),
         };
 
@@ -71,9 +71,9 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
             // This is an additional textual cue, not a readiness signal.
             var reused = ReadBridgeCount(message, "resumedChunks");
             var cacheDetail = reused is long resumed && resumed > 0 && resumed <= completedChunks
-                ? $" ({resumed:N0} reused from cache)"
+                ? LauncherLanguage.T($" ({resumed:N0} reused from cache)", $" (전에 받은 것 {resumed:N0}개)")
                 : string.Empty;
-            explanation = $"{explanation} {completedChunks:N0} of {totalChunks:N0} chunks verified{cacheDetail}.";
+            explanation = explanation + LauncherLanguage.T($" {completedChunks:N0} of {totalChunks:N0} chunks verified{cacheDetail}.", $" {totalChunks:N0}조각 중 {completedChunks:N0}조각 확인{cacheDetail}.");
         }
 
         // A verified chunk can be a few bytes or many MiB. Only describe the
@@ -86,10 +86,10 @@ public sealed record ReceiveProgressPresentation(string TransferState, string St
             ReadBridgeCount(message, "transferredBytes") is long received &&
             cached <= complete && received == complete - cached)
         {
-            explanation = $"{explanation} {DisplayBytes(cached)} reused locally, {DisplayBytes(received)} newly received.";
+            explanation = explanation + LauncherLanguage.T($" {DisplayBytes(cached)} reused locally, {DisplayBytes(received)} newly received.", $" 전에 받은 것 {DisplayBytes(cached)}, 새로 받은 것 {DisplayBytes(received)}.");
         }
 
-        var text = SafeStatusText(ReadString(message, "message")) ?? explanation ?? SafeStatusText(ReadString(message, "stage")) ?? "Receiving project data…";
+        var text = SafeStatusText(ReadString(message, "message")) ?? explanation ?? SafeStatusText(ReadString(message, "stage")) ?? LauncherLanguage.Of("Receiving project data…");
         return new ReceiveProgressPresentation(state, text, percent);
     }
 

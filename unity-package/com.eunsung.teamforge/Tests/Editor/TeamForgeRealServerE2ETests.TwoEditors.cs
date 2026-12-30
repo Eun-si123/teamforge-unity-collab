@@ -386,7 +386,7 @@ namespace EunSung.TeamForge.Tests
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
         // Unity can give it the identity of the one that is still there for teammates.
         [UnityTest]
-        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne([Values] bool isAlone)
+        [Category("Trial")] public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne([Values] bool isAlone)
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -425,7 +425,7 @@ namespace EunSung.TeamForge.Tests
 
         // It had the name and place of the one before it, and that one's rotation for teammates.
         [UnityTest]
-        public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
+        [Category("Trial")] public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Lamp"), delayMilliseconds: 60))
             {
@@ -458,8 +458,56 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Unity can give a new Prefab instance the number of one that is gone, and it chooses only when it is asked.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
+        [Category("Trial")] public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo)
+        {
+            GameObject tower = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                tower = SaveTower();
+                PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-placed-while-away");
+                var first = GameObject.Find("Tower 0");
+                yield return Until(() => SharedRow(first) != null && teammate.Rows.Count == 7, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(first).SceneId;
+                var firstId = SharedRow(first).ObjectId;
+
+                yield return live.Drop();
+                teammate.Delete(firstId);
+                if (isDeletedHereToo) Undo.DestroyObjectImmediate(first);
+                var second = (GameObject)PrefabUtility.InstantiatePrefab(tower);
+                second.name = "Tower 1";
+                Undo.RegisterCreatedObjectUndo(second, "Place");
+                yield return Until(() => teammate.Rows.Count == 1, "the teammate's deletion");
+                yield return live.Connect("ci-placed-while-away");
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Tower 1"), "the new one");
+                Debug.Log($"The first was {firstId}, the second is {GlobalObjectId.GetGlobalObjectIdSlow(second)}.");
+                Assert.That(first == null, Is.True);
+                yield return live.UntilSameAsServer(second.scene);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(7));
+                Assert.That(teammate.Rows.ContainsKey(firstId), Is.False);
+
+                // Its parts are renewed with its Prefab, and are still the same for everyone.
+                var ids = teammate.Rows.Keys.OrderBy(id => id, StringComparer.Ordinal).ToArray();
+                Assert.That(EditorSceneManager.SaveScene(second.scene), Is.True);
+                var path = AssetDatabase.GetAssetPath(tower);
+                using (var edited = new PrefabUtility.EditPrefabContentsScope(path))
+                    edited.prefabContentsRoot.transform.Find("Base").localPosition = new Vector3(0f, 2f, 0f);
+                yield return live.UntilSameAsServer(second.scene);
+                Assert.That(teammate.Rows.Keys.OrderBy(id => id, StringComparer.Ordinal), Is.EqualTo(ids));
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [UnityTest]
+        [Category("Trial")] public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
