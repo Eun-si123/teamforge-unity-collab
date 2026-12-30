@@ -132,6 +132,7 @@ namespace EunSung.TeamForge.Tests
                         return Number("m_AtlasPopulationMode") == 0;
                     }, "the baked font");
                     Assert.That(Count("m_CharacterTable"), Is.EqualTo(4), "Those of the teammate.");
+                    Assert.That(AssetDatabase.FindAssets("Letters", new[] { TemporaryFolder }).Length, Is.EqualTo(1), "Nothing of this user's was in the one before.");
 
                     // From here it goes the same way, with its picture.
                     Edit(font, "m_AtlasPadding", property => property.intValue = 5);

@@ -382,7 +382,8 @@ namespace EunSung.TeamForge
             // A class is found by the name of its file, which changes with it. Its folder stays as it is here.
             var renamed = here.Substring(0, here.LastIndexOf('/')) + place.Substring(place.LastIndexOf('/'));
             if (isCode && here != renamed && !IsPlaceTaken(renamed) && TeamForgeAssetMoves.MoveHere(file.asset, here, renamed).Length == 0) here = renamed;
-            if (wanted.SafeStamp != own.Stamp && IsChangedHere(wanted))
+            // A dynamic font has no work of this user that teammates do not have, only letters it drew.
+            if (wanted.SafeStamp != own.Stamp && !(isFont && !TeamForgeFontAssets.IsBaked(here)) && IsChangedHere(wanted))
             {
                 // Only from the version that the teammate began with. Another one was different here before the Session.
                 wanted.Painted = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase &&
