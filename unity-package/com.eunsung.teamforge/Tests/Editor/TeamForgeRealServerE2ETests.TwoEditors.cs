@@ -386,7 +386,7 @@ namespace EunSung.TeamForge.Tests
         // The connection ends before the answer to a creation, and what was made is deleted, or a part of it.
         // Unity can give it the identity of the one that is still there for teammates.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne([Values] bool isAlone)
+        public IEnumerator RealServer_AnObjectSavedWhileADeletionWaitsIsAnotherOne([Values] bool isAlone)
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -425,7 +425,7 @@ namespace EunSung.TeamForge.Tests
 
         // It had the name and place of the one before it, and that one's rotation for teammates.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
+        public IEnumerator RealServer_AnObjectMadeRightAfterADeletionIsAnotherOne([Values] bool isSaved)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Lamp"), delayMilliseconds: 60))
             {
@@ -460,8 +460,9 @@ namespace EunSung.TeamForge.Tests
 
         // Unity can give a new Prefab instance the number of one that is gone, and it chooses only when it is asked.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo)
+        [Category("Trial")] public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo, [Values] bool isOld)
         {
+            TeamForgeSavedIdentityOwners.IsOld = isOld;
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
             {
@@ -500,6 +501,7 @@ namespace EunSung.TeamForge.Tests
                 using (var edited = new PrefabUtility.EditPrefabContentsScope(path))
                     edited.prefabContentsRoot.transform.Find("Base").localPosition = new Vector3(0f, 2f, 0f);
                 yield return live.UntilSameAsServer(second.scene);
+                Debug.Log("DIAG before " + string.Join(" ", ids) + "\nafter " + string.Join(" ", teammate.Rows.Values.OrderBy(row => row.objectId, StringComparer.Ordinal).Select(row => row.objectId + "=" + row.name)));
                 Assert.That(teammate.Rows.Keys.OrderBy(id => id, StringComparer.Ordinal), Is.EqualTo(ids));
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(path);
@@ -507,7 +509,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
+        public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>

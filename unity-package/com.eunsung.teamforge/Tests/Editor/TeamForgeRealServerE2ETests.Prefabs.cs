@@ -35,7 +35,7 @@ namespace EunSung.TeamForge.Tests
 
         // The same object for Unity, with another origin.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
+        public IEnumerator RealServer_MakingAPrefabFromAnObjectAndUnpackingItReachesEveryone()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -866,7 +866,7 @@ namespace EunSung.TeamForge.Tests
 
         // Whoever changed the Prefab makes its instances anew, as their rows say.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
+        public IEnumerator RealServer_WhatIChangeInAnInstanceWhosePrefabATeammateChangedGoesOutAtOnce()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -910,7 +910,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
+        public IEnumerator RealServer_WhatATeammateChangesInInstancesThatAreMadeAnewStays()
         {
             const int Count = 24;
             GameObject asset = null;

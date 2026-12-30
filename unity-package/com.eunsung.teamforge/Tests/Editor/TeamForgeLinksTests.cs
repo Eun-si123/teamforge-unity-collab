@@ -6,7 +6,7 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgeLinksTests
     {
         [Test]
-        [Category("Trial")] public void AFolderThatASyncAppKeepsIsNoLink()
+        public void AFolderThatASyncAppKeepsIsNoLink()
         {
             foreach (var kept in new[] { 0x9000001Au, 0x9000601Au, 0x9000F01Au }) Assert.That(TeamForgeLinks.IsCloudTag(kept), Is.True);
             // A junction, a symbolic link, a store app alias, nothing.

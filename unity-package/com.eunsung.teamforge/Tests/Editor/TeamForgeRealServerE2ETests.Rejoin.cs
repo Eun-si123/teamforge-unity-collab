@@ -580,7 +580,7 @@ namespace EunSung.TeamForge.Tests
         // Delete and then Undo, as everyone does. The objects are saved in the
         // Scene, which still knows them by the identity that was deleted.
         [UnityTest]
-        [Category("Trial")] public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
+        public IEnumerator RealServer_WhatUndoBringsBackIsSharedAndStaysAfterADrop()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>

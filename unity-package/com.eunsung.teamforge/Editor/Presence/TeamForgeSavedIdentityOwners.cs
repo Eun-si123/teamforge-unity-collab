@@ -34,6 +34,7 @@ namespace EunSung.TeamForge
         // knows the one before by it: its deletion waits for a teammate.
         private static readonly HashSet<string> Reused = new HashSet<string>(StringComparer.Ordinal);
 
+        internal static bool IsOld;
         private static bool _isInitialized;
         private static bool _isLeavingEditMode;
 
@@ -91,7 +92,7 @@ namespace EunSung.TeamForge
             {
                 if (owner.Entity == entity) return true;
                 if (IsStillThere(owner) ? IsAnother(Find(owner.Entity), target, id)
-                    : owner.Scene == target.scene && (id.targetPrefabId == 0UL || owner.Instance != InstanceOf(target)))
+                    : owner.Scene == target.scene && (id.targetPrefabId == 0UL || (!IsOld && owner.Instance != InstanceOf(target))))
                 {
                     Borrowed[entity] = objectId;
                     return false;
