@@ -6,8 +6,9 @@ import test from "node:test";
 import { moveImportCache } from "../src/unity-import-cache.mjs";
 
 const version = "m_EditorVersion: 6000.3.28f1\n";
-const imported = ["ArtifactDB", "Artifacts/00/one", "EditorUserBuildSettings.asset", "LibraryFormatVersion.txt", "PackageCache/some/package.json", "SourceAssetDB"];
-const own = ["ScriptAssemblies/Game.dll", "TeamForge/saved.json"];
+const imported = ["ArtifactDB", "Artifacts/00/one", "BuildProfileContext.asset", "EditorUserBuildSettings.asset", "PackageCache/some/package.json", "SourceAssetDB"];
+// As Unity 6000.3 leaves it, among others.
+const own = ["Bee/fullprofile.json", "ScriptAssemblies/Game.dll", "TeamForge/saved.json"];
 
 async function write(root, files) {
   for (const file of files) {

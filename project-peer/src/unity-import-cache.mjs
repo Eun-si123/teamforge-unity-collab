@@ -11,12 +11,12 @@ import path from "node:path";
 // Everything else in Library/ stays: what TeamForge keeps for that folder, and
 // what Unity makes again in a moment, such as compiled scripts.
 const IMPORTED = Object.freeze([
-  "SourceAssetDB", "ArtifactDB", "Artifacts", "LibraryFormatVersion.txt", "PackageCache", "ShaderCache", "ShaderCache.db",
+  "SourceAssetDB", "ArtifactDB", "Artifacts", "PackageCache", "ShaderCache", "ShaderCache.db",
   // Which platform it was imported for.
-  "EditorUserBuildSettings.asset",
+  "EditorUserBuildSettings.asset", "BuildProfileContext.asset", "BuildProfiles",
 ]);
 // Without all of these Unity begins again anyway.
-const NEEDED = Object.freeze(IMPORTED.slice(0, 4));
+const NEEDED = Object.freeze(IMPORTED.slice(0, 3));
 const VERSION = path.join("ProjectSettings", "ProjectVersion.txt");
 // Until all of it is there Unity must not take it for a Library.
 const COMING = "Library.teamforge";
