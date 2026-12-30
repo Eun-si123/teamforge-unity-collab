@@ -140,6 +140,21 @@ namespace EunSung.TeamForge
             return target != null;
         }
 
+        internal static string Diag(string objectId, string name)
+        {
+            GlobalObjectId.TryParse(objectId, out var id);
+            var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id);
+            var text = "DIAG owner " + (ById.TryGetValue(objectId, out var owner) ? Find(owner.Entity)?.name + " " + owner.Entity + " there " + IsStillThere(owner) : "none") + " Unity finds " + (resolved == null ? "nothing" : resolved.name + " " + resolved.GetEntityId());
+            for (var index = 0; index < UnityEngine.SceneManagement.SceneManager.sceneCount; index++)
+                foreach (var root in UnityEngine.SceneManagement.SceneManager.GetSceneAt(index).GetRootGameObjects())
+                    foreach (var item in root.GetComponentsInChildren<Transform>(true))
+                    {
+                        var own = GlobalObjectId.GetGlobalObjectIdSlow(item.gameObject).ToString();
+                        if (own == objectId || item.name == name) text += "\n  DIAG is " + item.name + " " + item.gameObject.GetEntityId() + " in " + item.gameObject.scene.name + " id " + own + " borrowed " + (Borrowed.TryGetValue(item.gameObject.GetEntityId(), out var other) ? other : "no") + " known " + (TeamForgeHierarchyIdentityRegistry.TryGetKnownId(item.gameObject, out var known) ? known : "none");
+                    }
+            return text;
+        }
+
         internal static bool IsReused(string objectId) => Reused.Count != 0 && Reused.Contains(objectId);
         internal static void NoteReused(string objectId) => Reused.Add(objectId);
         internal static void ForgetReused() => Reused.Clear();

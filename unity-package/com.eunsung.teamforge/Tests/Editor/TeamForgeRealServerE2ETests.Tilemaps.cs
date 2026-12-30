@@ -14,7 +14,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_WhatIsPaintedOnATilemapIsShared()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsPaintedOnATilemapIsShared()
         {
             Tile grass = null, stone = null;
             Tile Make(string name)
