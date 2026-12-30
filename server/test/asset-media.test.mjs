@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { statfsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { publicationFixture } from "../../project-peer/test/helpers.mjs";
 import { assetMediaHash, assetMediaOutcome, isCodePath, isMediaContent, isMediaPath, mediaChunkBytes, validateAssetMedia } from "../src/asset-media.mjs";
 import { isMovedPath } from "../src/asset-moves.mjs";
 import { DEFAULTS, configFromEnv } from "../src/config.mjs";
-import { MediaStore, mediaFolderOf } from "../src/media-store.mjs";
+import { MediaStore, mediaFolderOf, removeEarlierMedia } from "../src/media-store.mjs";
 import { captureRealtimeCheckpoint, createSessionState, restoreRealtimeCheckpoint } from "../src/session-authority.mjs";
 import { createTeamForgeServer } from "../src/teamforge-server.mjs";
 
@@ -333,6 +333,38 @@ test("the contents are beside the database, but never in a Host's generation", (
   const generation = path.join("root", ".teamforge-coordinator", "generations", "ab".repeat(32));
   assert.equal(mediaFolderOf(path.join(generation, "durable-sessions.sqlite")), path.join("root", ".teamforge-coordinator", "media", "ab".repeat(32)));
   assert.equal(mediaFolderOf(path.join("data", "sessions.sqlite")), path.join("data", "sessions.sqlite.media"));
+});
+
+test("a Host keeps the files of its latest Session and of the one before, and no others", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "teamforge-media-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const databaseOf = name => path.join(root, "generations", name.repeat(32), "durable-sessions.sqlite");
+  const media = path.join(root, "media");
+  const route = (project, name) => mkdir(path.join(root, "generation-routes", project, name.repeat(32)), { recursive: true });
+  removeEarlierMedia(databaseOf("dd"));
+  await route("another", "ff");
+  for (const [name, hoursAgo] of [["aa", 3], ["bb", 1], ["cc", 2], ["dd", 9], ["ff", 30]]) {
+    const session = path.join(media, name.repeat(32), "session");
+    await mkdir(session, { recursive: true });
+    await writeFile(path.join(session, "file"), name);
+    const at = new Date(Date.now() - hoursAgo * 3_600_000);
+    for (const directory of [session, path.dirname(session)]) await utimes(directory, at, at);
+  }
+  await mkdir(path.join(media, "mine"));
+  const outside = path.join(root, "outside");
+  await mkdir(outside);
+  await writeFile(path.join(outside, "file"), "kept");
+  if (process.platform !== "win32") await symlink(outside, path.join(media, "ee".repeat(32)));
+  removeEarlierMedia(databaseOf("dd"));
+  assert.equal((await readdir(media)).length, process.platform === "win32" ? 6 : 7, "nobody said whose they are");
+  for (const name of ["aa", "bb", "cc", "dd", "ee"]) await route("project", name);
+  removeEarlierMedia(databaseOf("dd"));
+  assert.deepEqual((await readdir(media)).filter(name => !name.startsWith("ee")).sort(), ["bb".repeat(32), "dd".repeat(32), "ff".repeat(32), "mine"], "those of another Project stay");
+  assert.deepEqual(await readdir(outside), ["file"], "a link is not followed");
+  // A database that is not a Host's has its files to itself.
+  const other = path.join(media, "sessions.sqlite");
+  removeEarlierMedia(other);
+  assert.equal((await readdir(media)).includes("bb".repeat(32)), true);
 });
 
 function connector(t, url, { projectId = "p", durable = false } = {}) {

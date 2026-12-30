@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- The images, sounds, models and other files that a Session received are removed from the Host's disk once two newer publications of the same Project were started. Until now every publication left its own there for good. (#1143)
 - During a Session that the Host keeps on disk, as the Editor's own Host does, one image, sound, model, video or other file can now have 256 MB instead of 64 MB and all of them together 4 GB instead of 512 MB, for a large asset pack. A file that would leave less than 1 GB free on the Host's disk is not taken, and whoever added it is told why. Files go up to twice as fast while little else is sent. (#1143)
 - The TeamForge window says in Korean, when that is its language, why a connection failed. Until now some of the reasons were in English. (#1143)
 - What happens while two people work is said in the Scene view and in Korean when the window is, not only in the Console in English: that a deletion or a move waits because a teammate has the object selected, that something was kept when a teammate deleted what it was in, that both changed the same file and where the user's own version is, and why a new object did not reach teammates. How it looks on a screen NOT SEEN. (#1143)

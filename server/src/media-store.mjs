@@ -31,6 +31,34 @@ export function mediaFolderOf(databasePath) {
     ? path.join(path.dirname(generations), "media", path.basename(generation)) : `${databasePath}.media`;
 }
 
+/**
+ * Every publication of a Project gets a generation of its own, and only the
+ * latest is ever opened again. Removes what the earlier ones had, except for
+ * the last of them: a Host whose new publication fails goes back to that one.
+ * The Host notes which generations are of the same Project, since others can be in there.
+ */
+export function removeEarlierMedia(databasePath) {
+  const own = mediaFolderOf(databasePath);
+  const folder = path.dirname(own);
+  if (!CONTENT.test(path.basename(own))) return;
+  const isDirectory = directory => lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() === true;
+  try {
+    const routes = path.join(path.dirname(folder), "generation-routes");
+    if (!isDirectory(folder) || !isDirectory(routes)) return;
+    const project = readdirSync(routes).map(name => path.join(routes, name)).find(route => isDirectory(route) && isDirectory(path.join(route, path.basename(own))));
+    if (!project) return;
+    const earlier = readdirSync(project).filter(name => CONTENT.test(name) && name !== path.basename(own))
+      .map(name => path.join(folder, name)).filter(isDirectory)
+      // A folder is as old as the last file that came into one of its Sessions.
+      .map(directory => ({ directory, usedAt: Math.max(...[directory, ...readdirSync(directory).map(name => path.join(directory, name))]
+        .map(entry => lstatSync(entry).mtimeMs)) }))
+      .sort((left, right) => right.usedAt - left.usedAt);
+    for (const { directory } of earlier.slice(1)) rmSync(directory, { recursive: true, force: true });
+  } catch {
+    // Something else has one of them open. The next Session tries again.
+  }
+}
+
 function realDirectory(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!lstatSync(directory).isDirectory()) throw new Error("The media store must be a real directory.");
