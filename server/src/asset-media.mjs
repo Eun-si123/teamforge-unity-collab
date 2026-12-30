@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
+import { MAXIMUM_FILE_BYTES, hasLiveAssetReference, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
 // Images, sounds, videos, models, fonts, Sprite Atlases, text and shaders someone puts into the Project
@@ -166,13 +166,13 @@ function mediaError(file) {
   return file.replaces === undefined || isReplacedList(file.replaces) ? null : "A file names the one it replaces by its hash.";
 }
 
-const isRemoval = message => message.sha256 === "";
+export const isMediaWithdrawal = message => message.sha256 === "";
 
-/** An empty sha256 takes the file back: whoever joins later does not get it. */
+/** An empty sha256 requests withdrawal of this version from future joins. */
 export function validateAssetMedia(message) {
   return validateEnvelope(message) ?? validateText(message.requestId, "requestId", 128) ?? validateText(message.userId, "userId", 128) ??
     (message.replaces === undefined ? null : "replaces is the Coordinator's to say.") ??
-    (isRemoval(message) && typeof message.asset === "string" && ASSET_GUID.test(message.asset) ? null
+    (isMediaWithdrawal(message) && typeof message.asset === "string" && ASSET_GUID.test(message.asset) ? null
       : mediaError({ ...copyOf(message), by: undefined, replaces: message.changedFrom ? [message.changedFrom] : undefined }));
 }
 
@@ -187,10 +187,13 @@ export const mediaContents = session => new Set(Array.from(session.assetMedia.va
  */
 export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, maxAssetMediaSessionBytes }, commit = false) {
   const prior = session.assetMedia.get(message.asset);
-  if (isRemoval(message)) {
+  if (isMediaWithdrawal(message)) {
     if (!prior) return "kept";
     // Of what it was before a teammate changed it. Nobody deleted this one.
     if (message.changedFrom && message.changedFrom !== assetMediaHash(prior)) return "asset_media_outdated";
+    // A local deletion cannot retire a texture, model or other data still
+    // needed by a live edit. Keep the existing withdrawal policy for code.
+    if (!isCode(prior) && hasLiveAssetReference(session, message.asset)) return "kept";
     if (commit) put(session, message.asset, prior, null);
     return "removed";
   }

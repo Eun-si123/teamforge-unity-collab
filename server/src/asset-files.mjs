@@ -84,7 +84,7 @@ const fileOf = message => copyOf({ ...message, replaces: !message.changedFrom ? 
 // Retain sources that current, canonical live edits still depend on. A
 // local withdrawal is not a shared deletion. Saved-file dependency discovery
 // is separate; do not guess references from arbitrary text.
-function stillReferenced(session, guid) {
+export function hasLiveAssetReference(session, guid) {
   const slotPrefix = guid + ":";
   const refPrefix = "asset:" + slotPrefix;
   const isReference = v => v.kind === "reference" && v.value.startsWith(refPrefix);
@@ -125,7 +125,7 @@ export function commitAssetFile(session, message) {
     if (!prior || (isScenePath(prior.path) && session.hierarchySceneIds.has(guid))) return "kept";
     // Of what it was before a teammate changed it. Nobody deleted this one.
     if (message.changedFrom && WHOLE.test(prior.path) && message.changedFrom !== assetFileHash(prior.data)) return "asset_file_outdated";
-    if (stillReferenced(session, guid)) return "kept";
+    if (hasLiveAssetReference(session, guid)) return "kept";
     session.assetFiles.delete(guid);
     session.assetFileBytes -= bytesOf(prior);
     return "removed";

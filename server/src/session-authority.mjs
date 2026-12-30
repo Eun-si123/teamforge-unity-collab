@@ -1,5 +1,5 @@
 import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
-import { assetMediaOutcome, isCode, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
+import { assetMediaOutcome, isCode, isCodePath, isMediaWithdrawal, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
 import { commitAssetDeletes, forgetAssetDelete, restoreAssetDeletes, validateAssetDeletes } from "./asset-deletes.mjs";
 import { commitAssetPackages, restoreAssetPackages, validateAssetPackages } from "./asset-packages.mjs";
 import { commitAssetMoves, hasMovedCode, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
@@ -1073,17 +1073,20 @@ export class SessionAuthority {
     if (isCode(message) && !connection.supportsAssetScripts) return refuse("asset_scripts_not_negotiated", "Scripts must be enabled in the Hello message.");
     const active = this.activeSession(connection);
     if (!active) return refuse("session_not_registered", "Session registration is not active.");
-    const outcome = orBack(active.session, message, assetMediaOutcome(active.session, message, this.config, true));
+    const result = assetMediaOutcome(active.session, message, this.config, true);
+    // A withdrawal need not include a path. Keeping a dependency isn't a re-share.
+    const outcome = isMediaWithdrawal(message) ? result : orBack(active.session, message, result);
     if (outcome === "wanted") return { effects: [], wanted: true };
     if (outcome === "asset_media_outdated") return refuse(outcome, "A teammate changed this file first.");
     if (outcome === "asset_media_too_large") return refuse(outcome, `A media file can be at most ${this.config.maxAssetMediaFileBytes} bytes.`);
     if (outcome === "asset_media_disk_full") return refuse(outcome, "The Host's disk has no room for this file.");
     if (outcome === "asset_media_limit") return refuse(outcome, "This Session cannot hold more media files.");
-    if (outcome !== "kept" && message.path !== "") forgetAssetDelete(active.session, message.asset);
+    const shared = outcome === "added" || outcome === "changed";
+    if (shared) forgetAssetDelete(active.session, message.asset);
     const file = active.session.assetMedia.get(message.asset) ?? { asset: message.asset, path: "", sha256: "", size: 0, meta: "" };
     const answer = { type: "asset_media_applied", protocolVersion: PROTOCOL_VERSION, requestId: message.requestId, userId: connection.userId,
       connectionId: connection.connectionId, ...file, outcome };
-    return { effects: [outcome === "added" || outcome === "changed" ? broadcast(active.session, isCode(file) ? "asset scripts" : "asset media", answer) : send(connection.connectionId, answer)] };
+    return { effects: [shared ? broadcast(active.session, isCode(file) ? "asset scripts" : "asset media", answer) : send(connection.connectionId, answer)] };
   }
 
   // As with values, the last place of an asset that arrives here counts, and

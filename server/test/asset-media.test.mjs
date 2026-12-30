@@ -135,6 +135,15 @@ test("a script goes with its sender's name, and only to Editors that ask before 
   const files = client => client.next(message => message.type === "asset_media_snapshot").then(({ files }) => files.map(file => [file.asset, file.by]));
   assert.deepEqual(await files(await connect("late", scripts)), [[guid(1), "Mina"], [guid(4), "Mina"], [guid(6), undefined], [guid(3), undefined]]);
   assert.deepEqual(await files(await connect("old and late")), [[guid(6), undefined], [guid(3), undefined]]);
+
+  // A serialized reference does not extend the lifetime of code, including generated code.
+  a.send({ type: "asset_edit", requestId: "tools", asset: guid(7) + ":11400000", assetType: "Game.Tools, Assembly-CSharp",
+    values: [{ path: "source", kind: "reference", value: "asset:" + guid(1) + ":11500000" },
+      { path: "actions", kind: "reference", value: "asset:" + guid(4) + ":11400000" }] });
+  assert.equal((await a.next(m => m.requestId === "tools")).type, "asset_edit_applied");
+  for (const index of [1, 4])
+    assert.equal((await a.share({ type: "asset_media", requestId: "remove-" + index, asset: guid(index), sha256: "" })).outcome, "removed");
+  assert.deepEqual(await files(await connect("after", scripts)), [[guid(6), undefined], [guid(3), undefined]]);
 });
 
 test("a Session with a script comes back whatever its sender is called", () => {
@@ -392,7 +401,7 @@ function connector(t, url, { projectId = "p", durable = false } = {}) {
       check();
     });
     const client = { socket, received, next, epoch: undefined };
-    client.send = message => socket.send(JSON.stringify({ protocolVersion: 1, ...message, userId, ...(client.epoch && ["asset_media", "asset_moves"].includes(message.type) ? { authorityEpoch: client.epoch } : {}) }));
+    client.send = message => socket.send(JSON.stringify({ protocolVersion: 1, ...message, userId, ...(client.epoch && ["asset_media", "asset_moves", "asset_edit", "asset_deletes"].includes(message.type) ? { authorityEpoch: client.epoch } : {}) }));
     client.close = () => new Promise(resolve => { socket.once("close", resolve); socket.terminate(); });
     client.send({ type: "hello", requestId: "hello", userName: userId, userColor: "#12ABEF", projectId, sessionId: "s", supportsPresence: true,
       supportsAssetEdits: true, supportsAssetFiles: true, supportsAssetMedia: true,
@@ -400,7 +409,7 @@ function connector(t, url, { projectId = "p", durable = false } = {}) {
         supportsAssetMoves: true } : {}), ...hello });
     client.ack = await next(message => message.type === "hello_ack", "the hello");
     client.epoch = client.ack.authorityEpoch;
-    await next(message => message.type === "asset_edits_snapshot", "the snapshot");
+    client.edits = (await next(message => message.type === "asset_edits_snapshot", "the snapshot")).assets;
     const mine = message => reply => reply.requestId === message.requestId && (reply.type.startsWith("asset_media") || reply.type === "error");
     // Sends all that is asked for, up to `stopAt`.
     client.share = async (message, bytes, { stopAt = Infinity, chunk = 100_000 } = {}) => {
@@ -531,12 +540,12 @@ test("of two people who change the same file, the one whose file arrives first i
   assert.equal(off.ack.assetMediaEnabled, undefined);
 });
 
-test("a durable Session has its media files and moved assets after a restart, and says so when one is gone", async t => {
+async function durableServer(t, assetFiles) {
   const root = await mkdtemp(path.join(os.tmpdir(), "teamforge-media-durable-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const projectId = "media-project";
   const projectUuid = "11111111-1111-4111-8111-111111111111";
-  const publication = await publicationFixture(root, { projectId, projectUuid });
+  const publication = await publicationFixture(root, { projectId, projectUuid, assetFiles });
   const metadataRoot = path.join(root, "managed", projectUuid, "metadata");
   const write = async (name, value) => {
     await mkdir(path.dirname(path.join(metadataRoot, name)), { recursive: true });
@@ -565,6 +574,11 @@ test("a durable Session has its media files and moved assets after a restart, an
   const { descriptorSchemaVersion: _schema, projectId: _project, ...descriptor } = publication.descriptor;
   a.send({ type: "project_baseline_publish", requestId: "publish", ...descriptor });
   await a.next(message => message.type === "project_baseline_changed");
+  return { root, a, connect, start, stop: () => server.stop() };
+}
+
+test("a durable Session has its media files and moved assets after a restart, and says so when one is gone", async t => {
+  const { root, a, connect, start, stop } = await durableServer(t);
   const [first, second, partial] = [png(300_000), png(200_000), png(200_000)];
   assert.equal((await a.share(media(1, first), first)).outcome, "added");
   assert.equal((await a.share(media(2, first), first)).outcome, "added");
@@ -576,7 +590,7 @@ test("a durable Session has its media files and moved assets after a restart, an
   const directory = path.join(root, "sessions.sqlite.media", folder);
   assert.deepEqual((await readdir(directory)).sort(), [sha(first), sha(second), `${sha(partial)}.part`].sort());
   await a.close();
-  await server.stop();
+  await stop();
   await start();
   const b = await connect("b");
   const { files } = await b.next(message => message.type === "asset_media_snapshot");
@@ -587,7 +601,7 @@ test("a durable Session has its media files and moved assets after a restart, an
   b.send(media(3, partial));
   assert.equal((await b.next(message => message.type === "asset_media_wanted")).offset, 0, "it starts again");
   await b.close();
-  await server.stop();
+  await stop();
   await rm(path.join(directory, sha(first)));
   await start();
   const c = await connect("c");
@@ -595,4 +609,111 @@ test("a durable Session has its media files and moved assets after a restart, an
   // Whoever still has it can give it back.
   assert.equal((await c.share(media(1, first), first)).outcome, "kept");
   assert.deepEqual(await c.fetch(files[0]), first);
+});
+
+// A 1x1 RGBA PNG.
+const pixel = () => Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwadr9HwAFEAKB5+9vJQAAAABJRU5ErkJggg==", "base64");
+
+test("a Material keeps its assigned texture available after a local withdrawal and Coordinator restart (#1143)", async t => {
+  const paint = guid(7);
+  const { a, connect, start, stop } = await durableServer(t, {
+    "Assets/Paint.mat": "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!21 &2100000\nMaterial:\n  m_Name: Paint\n",
+    "Assets/Paint.mat.meta": `fileFormatVersion: 2\nguid: ${paint}\nNativeFormatImporter:\n  mainObjectFileID: 2100000\n`,
+  });
+  const peer = await connect("artist", { supportsAssetDeletes: true });
+  const bytes = pixel();
+  const texture = media(11, bytes);
+  const reference = "asset:" + texture.asset + ":2800000";
+  const assign = async (client, value) => {
+    const edit = { type: "asset_edit", requestId: value ? "assign" : "clear",
+      asset: paint + ":2100000", assetType: "UnityEngine.Material, UnityEngine.CoreModule",
+      values: [{ path: "texture:_BaseMap", kind: "reference", value }] };
+    client.send(edit);
+    const reply = await client.next(m => m.requestId === edit.requestId);
+    assert.equal(reply.type, "asset_edit_applied", JSON.stringify(reply));
+  };
+  assert.equal((await a.share(texture, bytes, { chunk: 32 })).outcome, "added");
+  const imported = await peer.heard(texture.asset);
+  assert.deepEqual(await peer.fetch(imported), bytes);
+  await assign(a, reference);
+  await peer.next(m => m.type === "asset_edit_applied");
+
+  // Deleting a local file offers a deletion to teammates independently of withdrawing the bytes.
+  peer.send({ type: "asset_deletes", requestId: "delete", deletes: [{ asset: texture.asset, path: texture.path }] });
+  const deletion = await peer.next(m => m.requestId === "delete");
+  assert.equal(deletion.outcome, "deleted", JSON.stringify(deletion));
+  const withdrawal = { ...texture, requestId: "withdraw", path: "", sha256: "", size: 0, meta: "",
+    changedFrom: assetMediaHash(imported) };
+  const answer = await peer.share(withdrawal);
+  const check = async client => {
+    assert.equal(client.edits[0].asset, paint + ":2100000");
+    assert.deepEqual(client.edits[0].values, [{ path: "texture:_BaseMap", kind: "reference", value: reference }]);
+    assert.deepEqual(client.received.find(m => m.type === "asset_deletes_snapshot")?.deletes, deletion.deletes);
+    const files = client.received.filter(m => m.type === "asset_media_snapshot").flatMap(m => m.files);
+    // If missing, also ask by the original hash to distinguish a lost listing from lost bytes.
+    const result = await client.fetch(files[0] ?? imported, 32);
+    assert.deepEqual({ files: files.map(f => f.asset), transfer: result.code ?? "ok", outcome: answer.outcome },
+      { files: [texture.asset], transfer: "ok", outcome: "kept" });
+    assert.deepEqual(result, bytes);
+    assert.equal(files[0].size, bytes.length);
+    assert.equal(files[0].meta, texture.meta);
+    assert.equal(files[0].sha256, sha(bytes));
+    assert.equal(files[0].path, texture.path);
+  };
+  const late = await connect("late", { supportsAssetDeletes: true });
+  await check(late);
+  // A withdrawal can carry just the GUID and empty hash. A retry isn't a re-share.
+  const retry = await peer.share({ type: "asset_media", requestId: "retry", asset: texture.asset, sha256: "" });
+  assert.equal(retry.outcome, "kept");
+  await late.close();
+  await peer.close();
+  await a.close();
+  await stop();
+  await start();
+  const again = await connect("again", { supportsAssetDeletes: true });
+  await check(again);
+  // Only an actual re-share supersedes the deletion suggestion.
+  assert.equal((await again.share(texture, bytes)).outcome, "added");
+  await assign(again, "");
+  assert.equal((await again.share(withdrawal)).outcome, "removed");
+  const last = await connect("last", { supportsAssetDeletes: true });
+  assert.ok(!last.received.some(m => m.type === "asset_deletes_snapshot"));
+  assert.equal(last.edits[0].values[0].value, "");
+  assert.ok(!last.received.some(m => m.type === "asset_media_snapshot"));
+  assert.equal((await last.fetch(imported)).code, "asset_media_unavailable");
+});
+
+test("a Component keeps the referenced sprite source, not a copy with identical bytes named in text (#1143)", async t => {
+  const connect = await memoryServer(t);
+  const capabilities = { supportsTransformSync: true, supportsHierarchySync: true, supportsAnyComponent: true, supportsRectTransformLayout: true };
+  const a = await connect("author", capabilities);
+  const bytes = pixel();
+  const spriteFile = index => media(index, bytes, { meta: packed(metaText(index, "  textureType: 8\n  spriteMode: 1\n")) });
+  const image = spriteFile(1), copy = spriteFile(2);
+  for (const file of [image, copy]) assert.equal((await a.share(file, bytes)).outcome, "added");
+  const sceneId = guid(3), objectId = "tf:" + guid(4);
+  const apply = async (message, expected = "hierarchy_applied") => {
+    a.send({ type: "hierarchy_operation", sceneId, operationId: message.requestId, ...message });
+    const reply = await a.next(m => m.requestId === message.requestId);
+    assert.equal(reply.type, expected, JSON.stringify(reply));
+    return reply.serverRevision;
+  };
+  const seed = await apply({ type: "hierarchy_seed", requestId: "seed", baseRevision: 0, objects: [] }, "hierarchy_seed_accepted");
+  const placed = await apply({ requestId: "place", kind: "create_object", objectId, name: "Item", parentObjectId: "", siblingIndex: 0,
+    baseRevision: seed, localPosition: { x: 0, y: 0, z: 0 }, localRotation: { x: 0, y: 0, z: 0, w: 1 }, localScale: { x: 1, y: 1, z: 1 } });
+  const sprite = "asset:" + image.asset + ":21300000";
+  await apply({ requestId: "assign", kind: "set_component_edits", objectId, baseRevision: placed, hasComponentEdits: true,
+    componentEdits: [{ type: "Game.Item, Assembly-CSharp", index: 0, count: 1, values: [
+      { path: "icon", kind: "reference", value: sprite },
+      { path: "note", kind: "text", value: "asset:" + copy.asset + ":21300000" }] }] });
+  const withdraw = file => ({ ...file, path: "", sha256: "", size: 0, meta: "", changedFrom: assetMediaHash(file) });
+  const earlier = media(1, bytes);
+  assert.equal((await a.share(withdraw(earlier))).code, "asset_media_outdated", "a teammate changed the importer");
+  assert.equal((await a.share(withdraw(copy))).outcome, "removed");
+  assert.equal((await a.share(withdraw(image))).outcome, "kept");
+  const late = await connect("late", capabilities);
+  const row = (await late.next(m => m.type === "hierarchy_snapshot")).objects[0];
+  assert.equal(row.componentEdits[0].values[0].value, sprite);
+  assert.deepEqual(late.received.filter(m => m.type === "asset_media_snapshot").flatMap(m => m.files.map(f => f.asset)), [image.asset]);
+  assert.deepEqual(await late.fetch(image), bytes);
 });

@@ -102,6 +102,85 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        public IEnumerator RealServer_LateParticipantGetsTextureStillUsedByATeammatesMaterial()
+        {
+            Material paint = null;
+            string path = null, paintPath = null;
+            try
+            {
+                using (var live = new SavedSceneSession(() =>
+                {
+                    paint = NewAsset(new Material(Shader.Find("Standard")), "RetainedTexture.mat");
+                    paintPath = AssetDatabase.GetAssetPath(paint);
+                    new GameObject("Wall", typeof(MeshRenderer)).GetComponent<MeshRenderer>().sharedMaterial = paint;
+                }, delayMilliseconds: 60))
+                {
+                    var peer = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-texture-author");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+                    var bytes = Image(32, 23);
+                    path = NewFile("Retained.tga", bytes);
+                    var guid = AssetDatabase.AssetPathToGUID(path);
+                    var meta = TeamForgeMediaFiles.ReadMeta(path);
+                    yield return Until(() => peer.ContentsOf(guid) != null && TeamForgeMediaAssets.IsShared(guid) &&
+                        !TeamForgeMediaAssets.IsOnItsWay(guid), "the image to reach the teammate");
+
+                    var material = TeamForgeAssetReference.Of(paint);
+                    var reference = $"asset:{guid}:2800000";
+                    peer.EditAsset(material, typeof(Material), ("texture:_MainTex", TeamForgeComponentEdits.Reference, reference));
+                    yield return Until(() => peer.IsAnswered && paint.mainTexture != null &&
+                        AssetDatabase.GetAssetPath(paint.mainTexture) == path, "the teammate's assignment in the Editor");
+
+                    string outcome = null;
+                    void Observe(string type, string json)
+                    {
+                        if (type != "asset_media_applied") return;
+                        var reply = TeamForgeProtocol.Deserialize<AssetMediaAppliedMessage>(json);
+                        if (reply.connectionId == TeamForgeConnectionService.ConnectionId && reply.asset == guid) outcome = reply.outcome;
+                    }
+                    TeamForgeConnectionService.AssetMessageReceived += Observe;
+                    try
+                    {
+                        Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
+                        yield return Until(() => outcome != null, "the withdrawal receipt");
+                        Assert.That(outcome, Is.EqualTo("kept"));
+                    }
+                    finally { TeamForgeConnectionService.AssetMessageReceived -= Observe; }
+
+                    // Reconnecting the same Editor must not undo its local
+                    // deletion or lose the source needed by a teammate.
+                    yield return live.Drop();
+                    yield return live.Connect("ci-texture-author");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady, "the reconnected asset snapshot");
+                    peer.EditAsset(material, typeof(Material), ("float:_Metallic", TeamForgeComponentEdits.Number, "0.75"));
+                    yield return Until(() => peer.IsAnswered && paint.GetFloat("_Metallic") == 0.75f,
+                        "an independent material edit after reconnect");
+                    Assert.That(File.Exists(path), Is.False, "Reconnecting did not undo the local deletion.");
+
+                    using (var late = new ProtocolTeammate("ci-texture-late", readAssetSnapshots: true))
+                    {
+                        yield return live.Join(late);
+                        yield return Until(() => late.ContentsOf(guid) != null, "the texture from the late participant's snapshot");
+                        Assert.That(late.ContentsOf(guid), Is.EqualTo(bytes));
+                        Assert.That(late.Media[guid].path, Is.EqualTo(path));
+                        Assert.That(TeamForgeNewAssets.Unpack(late.Media[guid].meta), Is.EqualTo(meta));
+                        Assert.That(peer.AssetValue(material, "texture:_MainTex"), Is.EqualTo(reference));
+                        Assert.That(peer.AssetValue(material, "float:_Metallic"), Is.EqualTo("0.75"));
+                        Assert.That(File.Exists(path), Is.False, "The local deletion still stands.");
+                        Assert.That(late.Refusals, Is.Empty);
+                        Assert.That(peer.Refusals, Is.Empty);
+                    }
+                }
+            }
+            finally
+            {
+                if (paintPath != null) AssetDatabase.DeleteAsset(paintPath);
+                if (path != null && File.Exists(path)) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_ANewModelIsThereBeforeItsInstances()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
