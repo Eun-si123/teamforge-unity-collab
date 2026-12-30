@@ -17,7 +17,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_AnAssetThatIsMovedMovesInEveryProject()
+        [Category("Trial")] public IEnumerator RealServer_AnAssetThatIsMovedMovesInEveryProject()
         {
             Material paint = null;
             string oldFolder = null, imagePath = null;

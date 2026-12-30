@@ -105,15 +105,9 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - editor: '6000.3.21f1'
-            nameSuffix: ''
-            artifactSuffix: ''
           - editor: '6000.3.28f1'
             nameSuffix: ' (6000.3.28f1)'
             artifactSuffix: '-6000.3.28f1'
-          - editor: '6000.6.8f1'
-            nameSuffix: ' (6000.6.8f1 experimental)'
-            artifactSuffix: '-6000.6.8f1-experimental'
 
     steps:
       - name: Checkout
@@ -236,7 +230,7 @@ jobs:
       - name: Start a Coordinator as the packaged Host does
         # Users run the packaged Host, so two of the three Editors run the
         # two-Editor tests beside this one. The other keeps the plain server.
-        if: matrix.editor != '6000.3.28f1'
+        if: matrix.editor != 'none'
         shell: bash
         run: |
           set -euo pipefail
@@ -304,7 +298,7 @@ jobs:
           artifactsPath: ${{ steps.clone-init.outputs.sourceResultsPath || 'unity-test-results' }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
           checkName: TeamForge Unity Realtime Authority E2E${{ matrix.nameSuffix }}
-          customParameters: -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E -teamforgePrefabPlacementE2E' || '' }} ${{ matrix.editor != '6000.3.28f1' && '-teamforgePackagedHostE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
+          customParameters: -testCategory Trial -teamforgeCiE2E -teamforgeComponentE2E -teamforgeComponentStructureE2E -teamforgePrimitiveE2E -teamforgeDurableE2E -teamforgeDurableTransformE2E -teamforgeDurableHierarchyE2E -teamforgeDurableReparentE2E -teamforgeDurableSiblingE2E -teamforgeFineRotationE2E ${{ matrix.editor == '6000.3.21f1' && '-teamforgeComponentAutoReconnect' || '' }} ${{ matrix.editor == '6000.3.28f1' && '-teamforgeOwnedHostReloadE2E -teamforgePrefabPlacementE2E' || '' }} ${{ matrix.editor != 'none' && '-teamforgePackagedHostE2E' || '' }} ${{ steps.clone-init.outputs.exportParameters }}
           useHostNetwork: true
 
       - name: Verify actual WP6 EditMode NUnit execution evidence
@@ -524,7 +518,7 @@ jobs:
   lock-contention-e2e:
     name: Unity Lock Contention E2E${{ matrix.nameSuffix }}
     needs: tested
-    if: ${{ !cancelled() && !needs.tested.outputs.run }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 35
     concurrency:

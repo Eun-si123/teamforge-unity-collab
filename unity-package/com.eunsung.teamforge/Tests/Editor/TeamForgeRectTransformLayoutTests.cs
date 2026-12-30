@@ -10,7 +10,7 @@ namespace EunSung.TeamForge.Tests
     {
         // Its size is this Editor's Game view, which nobody chose.
         [Test]
-        public void AScreenSpaceCanvasHasTheSamePoseInEveryEditor()
+        [Category("Trial")] public void AScreenSpaceCanvasHasTheSamePoseInEveryEditor()
         {
             var canvas = new GameObject("Canvas", typeof(Canvas)).GetComponent<Canvas>();
             try
@@ -39,7 +39,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate's Game view has another size, and so have the places that their Layout Group gives.
         [Test]
-        public void WhatALayoutGroupPlacesStaysWhereTheGroupOfThisEditorPutsIt()
+        [Category("Trial")] public void WhatALayoutGroupPlacesStaysWhereTheGroupOfThisEditorPutsIt()
         {
             var canvas = new GameObject("Canvas", typeof(Canvas));
             try
