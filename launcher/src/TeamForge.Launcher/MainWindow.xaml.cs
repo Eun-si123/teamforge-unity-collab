@@ -465,6 +465,7 @@ public partial class MainWindow : Window
         // Validation above can outlive the input or receive lifetime. Publish
         // the completed local snapshot only after its owner is still current.
         _existingVerifiedProject = existing;
+        ShowEarlierProjects(existing?.ActivePath);
         _diagnosticContext = _diagnosticContext with
         {
             Operation = "invite_inspection",
@@ -721,6 +722,7 @@ public partial class MainWindow : Window
         };
         ReadySummaryText.Text = T($"Revision {project.BaselineRevision} requires Unity {project.UnityVersion}.", $"{project.BaselineRevision}번 버전 · Unity {project.UnityVersion} 필요");
         ReadyFolderText.Text = project.ActivePath;
+        ShowEarlierProjects(project.ActivePath);
         SetChosenUnityEditor(null);
         ReadyBorder.Visibility = Visibility.Visible;
         ClearFailure();

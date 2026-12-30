@@ -77,6 +77,8 @@ internal static partial class UnityLaunchTests
         var saved = Path.Combine(previous, "Main.unity");
         File.WriteAllText(saved, "m_Name: Earlier local edit");
         var before = File.ReadAllBytes(saved);
+        // Enough that the user is told of it.
+        using (var video = File.Create(Path.Combine(previous, "Intro.mp4"))) video.SetLength(EarlierProjects.WorthSayingBytes);
 
         var searches = 0;
         f.FindEditor = (_, _) => { searches++; return Task.FromResult<VerifiedUnityEditor?>(null); };
@@ -112,5 +114,9 @@ internal static partial class UnityLaunchTests
             !open.IsEnabled && !select.IsEnabled && folder.Text.Length == 0 && details.Text.Length == 0,
             "Manual opening must launch once and clear the completed selection.");
         Require(File.ReadAllBytes(saved).SequenceEqual(before), "Opening the new revision changed the earlier Scene.");
+        var earlier = (TextBlock)f.Window.FindName("EarlierProjectsText");
+        WaitUntil(() => earlier.Visibility == Visibility.Visible, pump, "The earlier version was not mentioned.");
+        Require(earlier.Text.Contains("1.0 GB") && earlier.Text.Contains("'3-aaaaaaaaaaaa'") &&
+            ((Button)f.Window.FindName("OpenEarlierProjectsButton")).Visibility == Visibility.Visible, earlier.Text);
     }
 }

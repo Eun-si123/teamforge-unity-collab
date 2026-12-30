@@ -508,10 +508,8 @@ const uxBootstrapWp3Report = await readFile(
   join(root, "docs/ux-bootstrap-wp3-one-click-host-report.md"),
   "utf8",
 );
-const unityHostFlow = await readFile(
-  join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostFlow.cs"),
-  "utf8",
-);
+const unityHostFlow = (await Promise.all(["", ".Bridge", ".CheckpointPreview", ".Invites", ".RetainedRuntime", ".Text"].map(part =>
+  readFile(join(root, `unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostFlow${part}.cs`), "utf8")))).join("\n");
 const unityHostEndpointPolicy = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostEndpointPolicy.cs"),
   "utf8",

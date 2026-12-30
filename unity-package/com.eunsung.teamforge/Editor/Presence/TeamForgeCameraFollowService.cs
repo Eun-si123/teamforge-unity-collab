@@ -241,7 +241,9 @@ namespace EunSung.TeamForge
             Version++;
             Changed?.Invoke();
             Apply(member);
-            view.ShowNotification(new GUIContent("Following teammate camera · Esc or use Scene View to stop"));
+            view.ShowNotification(new GUIContent(TeamForgeEditorLanguage.UseKorean()
+                ? "팀원의 카메라를 따라가는 중 · Esc를 누르거나 Scene 뷰를 움직이면 멈춥니다"
+                : "Following teammate camera · Esc or use Scene View to stop"));
             error = string.Empty;
             return true;
         }

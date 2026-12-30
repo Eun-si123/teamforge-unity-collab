@@ -3,6 +3,7 @@ import {
   LEGACY_SERVER_CONNECTION_DEFAULTS,
   MAX_INBOUND_MESSAGE_BYTES,
   MAX_HIERARCHY_ASSEMBLED_BYTES,
+  STORED_ASSET_MEDIA_DEFAULTS,
   UNITY_EDITOR_MAX_RECEIVED_MESSAGE_BYTES,
   legacyServerProfile,
 } from "./policy-profile.mjs";
@@ -305,6 +306,11 @@ export function configFromEnv(env = process.env) {
       throw new Error("Durable Sessions require absolute TEAMFORGE_DURABLE_SESSION_DB and TEAMFORGE_COMPONENT_PROJECT_ROOT paths.");
     componentOptions.durableSessionDatabasePath = sessionDatabase.trim();
     componentOptions.componentProjectManagedRoot = root.trim();
+  }
+  // Only a limit that nobody set.
+  if (componentOptions.durableSessionDatabasePath !== undefined) {
+    if (!env.TEAMFORGE_MAX_ASSET_MEDIA_FILE_BYTES) limits.maxAssetMediaFileBytes = STORED_ASSET_MEDIA_DEFAULTS.maxAssetMediaFileBytes;
+    if (!env.TEAMFORGE_MAX_ASSET_MEDIA_SESSION_BYTES) limits.maxAssetMediaSessionBytes = STORED_ASSET_MEDIA_DEFAULTS.maxAssetMediaSessionBytes;
   }
   return {
     host,

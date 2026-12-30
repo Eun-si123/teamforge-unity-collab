@@ -4,7 +4,7 @@ import { MAXIMUM_ASSET_DELETE_BYTES } from "./asset-deletes.mjs";
 import { MAXIMUM_ASSET_PACKAGE_BYTES } from "./asset-packages.mjs";
 import { MAXIMUM_ASSET_MOVE_BYTES } from "./asset-moves.mjs";
 import { MAXIMUM_ASSET_MEDIA_STATE_BYTES, assetMediaOutcome, isMediaContent, mediaChunkBytes, mediaContents } from "./asset-media.mjs";
-import { MediaStore, mediaFolderOf } from "./media-store.mjs";
+import { MediaStore, mediaFolderOf, removeEarlierMedia } from "./media-store.mjs";
 import { sessionRequiresExtendedCollider } from "./component-property-transaction.mjs";
 import { ComponentCollaboration } from "./component-collaboration.mjs";
 import { createServer } from "node:http";
@@ -1000,6 +1000,7 @@ export function createTeamForgeServer(options = {}) {
   // The Session's media files. Opening the store again also clears what a stopped Coordinator left.
   function mediaSession(state) {
     const session = authority.activeSession(state)?.session;
+    if (session && !session.mediaStore && durable) removeEarlierMedia(durableSessionDatabasePath);
     if (session) session.mediaStore ??= new MediaStore(durable && path.join(mediaFolderOf(durableSessionDatabasePath),
       createHash("sha256").update(state.sessionKey).digest("hex").slice(0, 32)), mediaContents(session));
     return session;

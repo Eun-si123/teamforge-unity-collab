@@ -69,6 +69,7 @@ if (args is ["--version-probe-fixture", var probeMode, var probeRoot])
 var tests = new List<(string Name, Func<Task> Run)>
 {
     ("a folder that OneDrive keeps is told from a link", CloudFolderTests.RunAsync),
+    ("versions received before are counted, and only the user deletes them", EarlierProjectsTests.RunAsync),
     ("each failure is there in Korean, with the same to do", LanguageTests.EachFailureIsThereInKorean),
     ("each text of the windows is in the table of Korean texts", LanguageTests.EachTextOfTheWindowsIsInTheTable),
     ("progress and the question of trust say the same in Korean", LanguageTests.ProgressAndTrustSayTheSameInKorean),

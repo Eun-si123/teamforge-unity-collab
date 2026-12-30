@@ -18,7 +18,7 @@ namespace EunSung.TeamForge
     // a file that was changed here too is kept as a copy. A script goes the same way,
     // but nothing of a teammate's comes here before the user takes it in TeamForgeSharedScripts.
     // TeamForgeNewAssets notices the files and calls this.
-    internal static class TeamForgeMediaAssets
+    internal static partial class TeamForgeMediaAssets
     {
         private const int MaximumStateBytes = 49152;
         private const long MaximumFileBytes = 1073741824;
@@ -29,6 +29,10 @@ namespace EunSung.TeamForge
         private const double QuickSeconds = 0.1;
         private const double SlowSeconds = 0.25;
         private const double RetrySeconds = 1.0;
+        // Nobody can work while Unity imports. While more files come, it pauses this many times as long as that took.
+        private const double WorkPerImport = 4.0;
+        // But what a teammate just saved should not take minutes because a pack is on its way.
+        private const double LongestImportPause = 30.0;
         // Another program, such as a virus scanner, can have a file open for a moment.
         private const int MaximumTries = 10;
         internal const int MaximumSeenBytes = 1048576;
@@ -138,6 +142,7 @@ namespace EunSung.TeamForge
         private static double _nextMessage;
         private static double _nextRead;
         private static double _nextImport;
+        private static double _nextImportWhileMoreComes;
         // One arrived or never will, so what waited for it can go on.
         private static bool _isReleaseDue;
 
@@ -479,9 +484,9 @@ namespace EunSung.TeamForge
             if (now >= _nextMessage && (_isDownloadsTurn ? Get() || Send() : Send() || Get()))
             {
                 _isDownloadsTurn = !_isDownloadsTurn;
-                // A tenth of a second by default: a sixth of what the Coordinator takes from one Editor.
+                // A tenth of a second by default: a sixth of what the Coordinator takes from one Editor. Half of that while little else goes out.
                 var limit = TeamForgeConnectionService.ServerRateLimitPerSecond;
-                _nextMessage = now + (limit > 0 ? Math.Max(0.05, 6.0 / limit) : 0.1);
+                _nextMessage = now + (limit > 0 ? Math.Max(0.05, (TeamForgeConnectionService.HasRoomForFiles ? 3.0 : 6.0) / limit) : 0.1);
             }
             Import(now);
             if (!_isReleaseDue) return;
@@ -622,6 +627,8 @@ namespace EunSung.TeamForge
             return null;
         }
 
+        private static (string English, string Korean) DiskFull => ("the disk of the Host's computer is almost full", "Host PC의 디스크가 거의 가득 찼습니다");
+
         private static (string English, string Korean) TooLarge => ($"it is larger than {TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB",
             $"{TeamForgeConnectionService.MaxAssetMediaFileBytes / BytesInMegabyte} MB보다 큽니다");
 
@@ -706,144 +713,6 @@ namespace EunSung.TeamForge
                 { requestId = _sent.RequestId, sha256 = _sent.Version.Sha256, offset = offset, data = Convert.ToBase64String(bytes) }));
         }
 
-        // Also where it goes: that can be another assembly.
-        private static string VersionOf(Wanted wanted) => wanted.File.asset + ":" + wanted.Hash + ":" + PlaceOf(wanted);
-
-        // A teammate can have moved it since.
-        private static string PlaceOf(Wanted wanted) => TeamForgeAssetMoves.PathOf(wanted.File.asset, wanted.File.path);
-
-        // Not one that is the same here already.
-        private static bool IsUpToUser(Wanted wanted) => wanted.IsCode && wanted.Own?.Hash != wanted.Hash &&
-            !TeamForgeSharedScripts.Taken.Contains(VersionOf(wanted));
-
-        // What the user can take now, by path.
-        internal static List<TeamForgeSharedScripts.Offer> Offers()
-        {
-            var offers = new List<TeamForgeSharedScripts.Offer>();
-            foreach (var wanted in ToGet.Values)
-            {
-                if (!IsUpToUser(wanted)) continue;
-                var isHere = TeamForgeNewAssets.IsHere(wanted.File.asset);
-                // Being read, to tell what it replaces.
-                if (isHere && wanted.Own == null) continue;
-                offers.Add(new TeamForgeSharedScripts.Offer { Version = VersionOf(wanted), Asset = wanted.File.asset,
-                    CanLook = wanted.File.size <= MaximumSeenBytes, Path = PlaceOf(wanted), By = wanted.File.by ?? string.Empty,
-                    IsNew = !isHere, IsChangedHere = isHere && IsChangedHere(wanted), IsBlocked = !isHere && IsPlaceTaken(PlaceOf(wanted)) });
-            }
-            return offers;
-        }
-
-        // Then the teammate did not make theirs from it, and it is kept as a copy.
-        private static bool IsChangedHere(Wanted wanted)
-        {
-            var isShared = Shared.TryGetValue(wanted.File.asset, out var shared) && shared.Here == wanted.Own.Hash;
-            // The list of what it replaces ends somewhere, and an offer can wait for long.
-            return !(isShared && shared.IsInStep) &&
-                Array.IndexOf(wanted.File.replaces ?? Array.Empty<string>(), isShared ? shared.Hash : wanted.Own.Hash) < 0;
-        }
-
-        // What an offered script says, before the user decides. None of it goes to a file.
-        internal static void Look(string version)
-        {
-            foreach (var wanted in ToGet.Values)
-                if (wanted.Seen == null && wanted.File.size <= MaximumSeenBytes && VersionOf(wanted) == version) wanted.Seen = new MemoryStream();
-        }
-
-        // Null while it is on its way, or when it is not offered any more.
-        internal static byte[] Seen(string version)
-        {
-            foreach (var wanted in ToGet.Values)
-                if (IsSeen(wanted) && VersionOf(wanted) == version) return wanted.Seen.ToArray();
-            return null;
-        }
-
-        private static bool IsSeen(Wanted wanted) => wanted.Seen != null && wanted.Seen.Length == wanted.File.size;
-
-        // Under another name it would be the same class twice.
-        private static bool IsPlaceTaken(string path) => File.Exists(path) || File.Exists(path + ".meta");
-
-        private static string PartOf(Wanted wanted) => Folder + "/" + wanted.File.sha256;
-
-        private static bool IsCurrent(Wanted wanted) => ToGet.TryGetValue(wanted.File.asset, out var current) && current == wanted;
-
-        // True when a message went out.
-        private static bool Get()
-        {
-            if (_getting != null) return false;
-            Wanted next = null;
-            foreach (var wanted in ToGet.Values)
-            {
-                if (wanted.Seen != null && !IsSeen(wanted) && IsUpToUser(wanted)) return Ask(wanted, wanted.Seen.Length, true);
-                if (wanted.HasContents || _checked == wanted || IsUpToUser(wanted) || (wanted.Own == null && TeamForgeNewAssets.IsHere(wanted.File.asset))) continue;
-                // Only the import settings changed.
-                if (wanted.Own?.Sha256 == wanted.File.sha256) wanted.HasContents = true;
-                // An object can be waiting for a model.
-                else if (next == null || (TeamForgeMediaFiles.IsModel(wanted.File.path) && !TeamForgeMediaFiles.IsModel(next.File.path))) next = wanted;
-            }
-            if (next == null) return false;
-            var part = new FileInfo(PartOf(next));
-            var offset = part.Exists && part.Length <= next.File.size ? part.Length : 0;
-            if (offset == next.File.size)
-            {
-                if (_check != null) return false;
-                var (path, sha256, name) = (part.FullName, next.File.sha256, next.File.path);
-                _checked = next;
-                _check = Task.Run(() => TeamForgeMediaFiles.IsComplete(path, sha256, name));
-                return false;
-            }
-            return Ask(next, offset, false);
-        }
-
-        private static bool Ask(Wanted wanted, long offset, bool isToSee)
-        {
-            var message = Message("asset_media_get", new AssetMediaPartMessage { sha256 = wanted.File.sha256, offset = offset, length = Down.Bytes });
-            if (!TeamForgeConnectionService.SendAssetMedia(message)) return false;
-            _getting = wanted;
-            _getRequestId = message.requestId;
-            _getOffset = offset;
-            _isGettingToSee = isToSee;
-            Down.Asked();
-            return true;
-        }
-
-        private static void FinishCheck()
-        {
-            if (_check == null || !_check.IsCompleted) return;
-            var isComplete = _check.Status == TaskStatus.RanToCompletion && _check.Result;
-            var wanted = _checked;
-            _check = null;
-            _checked = null;
-            if (isComplete) wanted.HasContents = true;
-            else if (wanted.WasDamaged) GiveUp(wanted, "it arrived damaged");
-            else
-            {
-                wanted.WasDamaged = true;
-                Remove(wanted);
-            }
-        }
-
-        private static void Remove(Wanted wanted)
-        {
-            foreach (var other in ToGet.Values) if (other != wanted && other.File.sha256 == wanted.File.sha256) return;
-            try { File.Delete(PartOf(wanted)); }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
-        }
-
-        private static void GiveUp(Wanted wanted, string reason)
-        {
-            if (!IsCurrent(wanted)) return;
-            ToGet.Remove(wanted.File.asset);
-            Remove(wanted);
-            TeamForgeDifferences.Warn(wanted.File.asset, $"A teammate's '{wanted.File.path}' could not be added: {reason}. You get it with the next Project Baseline.",
-                $"팀원의 '{wanted.File.path}'을(를) 넣지 못했습니다. Host가 Project를 다시 올리면 받을 수 있습니다.");
-            _isReleaseDue = true;
-        }
-
-        private static void TryAgain(Wanted wanted, string reason)
-        {
-            if (++wanted.Tries >= MaximumTries) GiveUp(wanted, reason);
-        }
-
         internal static void OnMessage(string type, string json, string connection)
         {
             switch (type)
@@ -910,268 +779,9 @@ namespace EunSung.TeamForge
             // For the other, the teammate's file came first and takes its place.
             if (error.code == "asset_media_limit") TeamForgeNewAssets.NoticeFull(path);
             else if (error.code != "asset_media_outdated")
-                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge : TeamForgeNewAssets.NotTaken);
+                NotShared(guid, path, error.code == "asset_media_too_large" ? TooLarge
+                    : error.code == "asset_media_disk_full" ? DiskFull : TeamForgeNewAssets.NotTaken);
             TeamForgeNewAssets.MediaSettled();
-        }
-
-        // Checked again although the Coordinator did: this is written into the user's own Project.
-        internal static bool TryRead(TeamForgeAssetMediaDto file, out string meta, out string hash)
-        {
-            meta = TeamForgeNewAssets.Unpack(file.meta)?.Replace("\r\n", "\n");
-            hash = null;
-            if (!TeamForgeMediaFiles.IsGuid(file.asset) || !TeamForgeMediaFiles.IsSha256(file.sha256) || file.size < 1 || file.size > MaximumFileBytes ||
-                !TeamForgeMediaFiles.IsMediaPath(file.path) || !TeamForgeMediaFiles.IsValidMeta(meta, file.asset, file.path)) return false;
-            hash = TeamForgeMediaFiles.HashOf(file.sha256, meta);
-            return true;
-        }
-
-        // `isNews` is false for what the Session had before, which may have been deleted here since.
-        private static void Receive(TeamForgeAssetMediaDto file, bool isNews = false)
-        {
-            if (!TryRead(file, out var meta, out var hash))
-            {
-                TeamForgeDiagnostics.Warning("Rejected an invalid media file.");
-                return;
-            }
-            InSession.Add(file.asset);
-            if (ToGet.TryGetValue(file.asset, out var before)) TeamForgeSharedScripts.Taken.Remove(VersionOf(before));
-            _isReleaseDue |= ToGet.Remove(file.asset);
-            var isMine = Unanswered.Remove(file.asset, out var sent) && sent == hash;
-            var isTakenBack = !TeamForgeAssetEditService.IsReady && TakenBack.Remove(file.asset, out var deleted) && deleted == hash && !TeamForgeNewAssets.IsHere(file.asset);
-            if (isMine || isTakenBack)
-            {
-                // It arrived, and what I did to it after that is still to be sent.
-                Shared[file.asset] = new SharedFile { Hash = hash, Here = hash, IsInStep = true };
-                Fresh.Remove(file.asset);
-                if (isMine) TeamForgeNewAssets.NoteArrived(file.asset, file.path);
-                NoteDeleted();
-                return;
-            }
-            if (Shared.TryGetValue(file.asset, out var shared) && shared.Hash == hash && (!isNews || TeamForgeNewAssets.IsHere(file.asset))) return;
-            ToGet[file.asset] = new Wanted { File = file, Meta = meta, Hash = hash };
-            // It may be here already, or have been changed here too.
-            if (TeamForgeNewAssets.IsHere(file.asset)) ToRead.Insert(0, file.asset);
-        }
-
-        private static void Take(AssetMediaChunkMessage chunk)
-        {
-            if (chunk == null || _getting == null || chunk.requestId != _getRequestId) return;
-            var wanted = _getting;
-            _getting = null;
-            Down.Answered();
-            if (!IsCurrent(wanted)) return;
-            try
-            {
-                var bytes = Convert.FromBase64String(chunk.data ?? string.Empty);
-                if (_isGettingToSee)
-                {
-                    if (bytes.Length == 0 || wanted.Seen.Length + bytes.Length > wanted.File.size) throw new FormatException("it arrived damaged");
-                    wanted.Seen.Write(bytes, 0, bytes.Length);
-                    if (!IsSeen(wanted)) return;
-                    wanted.Seen.Position = 0;
-                    if (TeamForgeMediaFiles.Sha256Of(wanted.Seen) == wanted.File.sha256) return;
-                    wanted.Seen = new MemoryStream();
-                    throw new FormatException("it arrived damaged");
-                }
-                Directory.CreateDirectory(Folder);
-                using (var part = new FileStream(PartOf(wanted), _getOffset == 0 ? FileMode.Create : FileMode.Open, FileAccess.Write))
-                {
-                    part.Position = _getOffset;
-                    part.Write(bytes, 0, bytes.Length);
-                }
-                wanted.Tries = 0;
-            }
-            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException || exception is FormatException)
-            {
-                TryAgain(wanted, exception.Message);
-            }
-        }
-
-        // Never while a script compiles, in Play Mode or in the middle of a drag.
-        private static void Import(double now)
-        {
-            if (ToGet.Count == 0 || now < _nextImport || GUIUtility.hotControl != 0 || EditorApplication.isPlayingOrWillChangePlaymode ||
-                EditorApplication.isCompiling || EditorApplication.isUpdating) return;
-            var ready = new List<Wanted>();
-            foreach (var wanted in ToGet.Values) if (wanted.HasContents && !HasUnsavedChanges(wanted)) ready.Add(wanted);
-            // Scripts use each other, so all that were taken come together and compile once.
-            foreach (var wanted in ToGet.Values)
-            {
-                if (wanted.HasContents || !wanted.IsCode || IsUpToUser(wanted)) continue;
-                ready.RemoveAll(other => other.IsCode);
-                break;
-            }
-            if (ready.Count == 0) return;
-            // One that gets another name can leave its place to a new one.
-            ready.Sort((one, other) => TeamForgeNewAssets.IsHere(other.File.asset).CompareTo(TeamForgeNewAssets.IsHere(one.File.asset)));
-            _nextImport = now + RetrySeconds;
-            var paths = new List<string>();
-            var written = new List<Wanted>();
-            var isModelReplaced = false;
-            foreach (var wanted in ready)
-            {
-                try
-                {
-                    var here = TeamForgeNewAssets.IsHere(wanted.File.asset) ? AssetDatabase.GUIDToAssetPath(wanted.File.asset) : null;
-                    if (!TryWrite(wanted, here, paths)) continue;
-                    written.Add(wanted);
-                    isModelReplaced |= here != null && TeamForgeMediaFiles.IsModel(here);
-                }
-                catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
-                {
-                    TryAgain(wanted, exception.Message);
-                }
-            }
-            _isReleaseDue |= written.Count != 0;
-            foreach (var wanted in written)
-            {
-                var guid = wanted.File.asset;
-                Importing.Add(guid);
-                ToGet.Remove(guid);
-                TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
-                Changed.Remove(guid);
-                Fresh.Remove(guid);
-                Unknown.Remove(guid);
-                ToSend.RemoveAll(file => file.Guid == guid);
-                Shared[guid] = new SharedFile { Hash = wanted.Hash, Here = wanted.Hash, IsInStep = true };
-                Back.Remove(guid);
-                // Newer than the one that was deleted here, and nobody is to delete it.
-                if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid);
-                TeamForgeNewAssets.SetOnlyHere(guid, false);
-                TeamForgeDifferences.Remove(guid);
-                if (wanted.Renamed is { } other) TeamForgeNewAssets.NoteOtherName(guid, other.Place, other.Path);
-            }
-            try
-            {
-                if (paths.Count != 0)
-                {
-                    foreach (var path in paths) if (TeamForgeMediaFiles.IsData(path)) TeamForgeNewAssets.ForgetUndoOf(path);
-                    AssetDatabase.StartAssetEditing();
-                    try { foreach (var path in paths) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate); }
-                    finally { AssetDatabase.StopAssetEditing(); }
-                }
-            }
-            finally { Importing.Clear(); }
-            foreach (var wanted in written)
-            {
-                Remove(wanted);
-                // Unity did not take it.
-                if (!TeamForgeNewAssets.IsHere(wanted.File.asset)) continue;
-                var path = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
-                Stamps[wanted.File.asset] = TeamForgeMediaFiles.StampOf(path);
-                Shared[wanted.File.asset].Here = TeamForgeMediaFiles.HashOf(wanted.File.sha256, TeamForgeMediaFiles.ReadMeta(path));
-                KeepBase(wanted.File.asset, path, Stamps[wanted.File.asset]);
-            }
-            // Saved like any other change, so that everyone gets the work of both.
-            foreach (var wanted in written)
-                if (wanted.Painted != null && AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GUIDToAssetPath(wanted.File.asset)) is { } theirs &&
-                    TeamForgeTerrainMerge.Apply(wanted.Painted, theirs)) AssetDatabase.SaveAssetIfDirty(theirs);
-            if (isModelReplaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
-            TeamForgeSceneEnvironment.ShowBakedAgain(paths);
-            if (paths.Count != 0) TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
-        }
-
-        // Unity would ask what to do with them. An object that waits for a model cannot wait longer.
-        private static bool HasUnsavedChanges(Wanted wanted)
-        {
-            if (TeamForgeMediaFiles.IsModel(wanted.File.path) || !TeamForgeNewAssets.IsHere(wanted.File.asset)) return false;
-            var here = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
-            return (AssetImporter.GetAtPath(here) is { } importer && EditorUtility.IsDirty(importer)) ||
-                (TeamForgeMediaFiles.IsData(here) && Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part)));
-        }
-
-        // False when it has to wait or cannot be. Adds to `paths` what Unity has to import.
-        private static bool TryWrite(Wanted wanted, string here, List<string> paths)
-        {
-            var file = wanted.File;
-            if (here == null)
-            {
-                if (wanted.Own != null)
-                {
-                    // Deleted since it was read.
-                    wanted.Own = null;
-                    wanted.HasContents = false;
-                    return false;
-                }
-            }
-            // One whose values are shared one by one is here already.
-            else if (TeamForgeMediaFiles.IsData(file.path) && TeamForgeAssetEdits.IsShareable(AssetDatabase.LoadMainAssetAtPath(here))) return true;
-            else if (!here.StartsWith("Assets/", StringComparison.Ordinal) ||
-                !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase) || !IsMedia(here))
-            {
-                GiveUp(wanted, $"'{here}' has the same GUID and is another kind of asset");
-                return false;
-            }
-            else if (wanted.Own == null || TeamForgeMediaFiles.StampOf(here) != wanted.Own.Stamp)
-            {
-                // Saved since it was read.
-                wanted.Own = null;
-                wanted.HasContents = false;
-                ToRead.Insert(0, file.asset);
-                return false;
-            }
-            var place = PlaceOf(wanted);
-            if (TeamForgeMediaFiles.IsBehindLink(here ?? place))
-            {
-                GiveUp(wanted, "its folder is a link to another place");
-                return false;
-            }
-            if (here == null && wanted.IsCode && IsPlaceTaken(place))
-            {
-                // Made here since the user took it. The window says so.
-                TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
-                return false;
-            }
-            if (here == null)
-            {
-                TeamForgeNewAssets.EnsureFolder(place.Substring(0, place.LastIndexOf('/')));
-                var path = File.Exists(place) || File.Exists(place + ".meta") ? AssetDatabase.GenerateUniqueAssetPath(place) : place;
-                // One that Unity did not notice yet, which would lose its settings here.
-                if (File.Exists(path)) throw new IOException($"'{path}' is another file");
-                if (path != place) wanted.Renamed = (place, path);
-                File.WriteAllText(path + ".meta", wanted.Meta);
-                Put(PartOf(wanted), path);
-                paths.Add(path);
-                return true;
-            }
-            var own = wanted.Own;
-            if (own.Hash == wanted.Hash) return true;
-            var isCode = wanted.IsCode || TeamForgeMediaFiles.IsCode(here, own.Meta);
-            // A class is found by the name of its file, which changes with it. Its folder stays as it is here.
-            var renamed = here.Substring(0, here.LastIndexOf('/')) + place.Substring(place.LastIndexOf('/'));
-            if (isCode && here != renamed && !IsPlaceTaken(renamed) && TeamForgeAssetMoves.MoveHere(file.asset, here, renamed).Length == 0) here = renamed;
-            if (wanted.SafeStamp != own.Stamp && IsChangedHere(wanted))
-            {
-                // Only from the version that the teammate began with. Another one was different here before the Session.
-                wanted.Painted = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase &&
-                    (shared.IsInStep || Array.IndexOf(file.replaces ?? Array.Empty<string>(), shared.Hash) >= 0)
-                    ? TeamForgeTerrainMerge.Find(BaseOf(file.asset), AssetDatabase.LoadMainAssetAtPath(here), PartOf(wanted)) : null;
-                if (wanted.Painted == null || wanted.Painted.HasOverlap) TeamForgeNewAssets.KeepCopy(here, copy =>
-                {
-                    // As text: two scripts with the same class would not compile.
-                    if (!isCode) File.WriteAllText(copy + ".meta", own.Meta.Replace("guid: " + file.asset, "guid: " + Guid.NewGuid().ToString("N")));
-                    File.Copy(here, copy);
-                    AssetDatabase.ImportAsset(copy);
-                }, isCode ? ".txt" : string.Empty);
-            }
-            wanted.SafeStamp = own.Stamp;
-            if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
-            if (own.Meta != wanted.Meta) File.WriteAllText(here + ".meta", wanted.Meta);
-            paths.Add(here);
-            return true;
-        }
-
-        // Nobody is left with half of a file when the disk is full. Unity does not look at a .tmp file.
-        private static void Put(string contents, string path)
-        {
-            var temporary = path + ".tmp";
-            try
-            {
-                File.Copy(contents, temporary, true);
-                if (File.Exists(path)) File.Delete(path);
-                File.Move(temporary, path);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
     }
 }

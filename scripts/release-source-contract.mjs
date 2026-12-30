@@ -118,7 +118,7 @@ export function assertServerFilesystemContract(name, source) {
     "server/src/durable-session-store.mjs": [/^import \{ lstatSync, mkdirSync, openSync, closeSync, readSync, fstatSync, constants \} from ['"]node:fs['"];$/mu],
     "server/src/durable-session-runtime.mjs": [/^import \{ lstat, realpath \} from ["']node:fs\/promises["'];$/mu],
     "server/src/lifecycle-child.mjs": [/^import \{ realpath \} from ["']node:fs\/promises["'];$/mu],
-    "server/src/media-store.mjs": [/^import \{ constants, lstatSync, mkdirSync, readdirSync, rmSync \} from ["']node:fs["'];$/mu,
+    "server/src/media-store.mjs": [/^import \{ constants, lstatSync, mkdirSync, readdirSync, rmSync, statfsSync \} from ["']node:fs["'];$/mu,
       /^import \{ open, rename \} from ["']node:fs\/promises["'];$/mu],
   }[name] ?? [];
   assert.equal(fsImports.length, allowed.length, name + " must not introduce unscoped filesystem access.");
