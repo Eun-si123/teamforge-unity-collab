@@ -23,6 +23,9 @@ namespace EunSung.TeamForge
             // False when nothing said which of the values changed here.
             internal bool HadBaseline;
             internal HashSet<string> Renamed;
+            // Deferred reference markers consumed by this outgoing edit, in case
+            // a transport refusal returns it before observation is rebuilt.
+            internal Dictionary<string, TeamForgePropertyValue?> TrimmedReferences;
             // Of one sent whole: what it was compared with, and whether anything had changed in it.
             internal Dictionary<string, TeamForgePropertyValue> Earlier;
             internal bool WasChanged;
@@ -41,6 +44,10 @@ namespace EunSung.TeamForge
         // Values that were refused, by path, with what everyone else has. They
         // stay here, and are not sent again, until someone changes them again.
         private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>> _refused =
+            new Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>>();
+        // Only known deferred reference paths, not whole component baselines, survive
+        // eviction of unselected observations. Their existing refused state remains authoritative.
+        private readonly Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>> _trimmedReferences =
             new Dictionary<Component, Dictionary<string, TeamForgePropertyValue?>>();
         // By path: values that refer to an object teammates know by another name now. They
         // are the same here, also when the baseline was read only after that.
@@ -67,6 +74,7 @@ namespace EunSung.TeamForge
             _withLocalValues.Clear();
             _onlyHere.Clear();
             _refused.Clear();
+            _trimmedReferences.Clear();
             _renamed.Clear();
         }
 
@@ -110,7 +118,11 @@ namespace EunSung.TeamForge
         // Unity changed it, not the user: an updated Prefab asset, for example.
         internal void Forget(Component component)
         {
-            if (!_isChanged.Contains(component)) _baselines.Remove(component);
+            if (!_isChanged.Contains(component))
+            {
+                _baselines.Remove(component);
+                _trimmedReferences.Remove(component);
+            }
         }
 
         // It is another Component for teammates now.
@@ -120,6 +132,7 @@ namespace EunSung.TeamForge
             _baselines.Remove(component);
             _onlyHere.Remove(component);
             _refused.Remove(component);
+            _trimmedReferences.Remove(component);
             _renamed.Remove(component);
         }
 
@@ -127,7 +140,14 @@ namespace EunSung.TeamForge
         {
             foreach (var component in new List<Component>(_baselines.Keys))
                 if (!(Living(component) is { } living) || (!Selection.Contains(living.gameObject) && !_isChanged.Contains(component)))
+                {
+                    if (_withLocalValues.Contains(component) && Living(component) != null &&
+                        LocalRetryReferences(component) is { Count: > 0 } references)
+                        _trimmedReferences[component] = references;
                     _baselines.Remove(component);
+                }
+            foreach (var component in new List<Component>(_trimmedReferences.Keys))
+                if (Living(component) == null) _trimmedReferences.Remove(component);
             foreach (var component in new List<Component>(_refused.Keys))
                 if (Living(component) == null) _refused.Remove(component);
             foreach (var component in new List<Component>(_onlyHere.Keys))
@@ -184,6 +204,14 @@ namespace EunSung.TeamForge
             if (!known && !whole && shared != null)
                 foreach (var value in shared.values)
                     if (current.TryGetValue(value.path, out var shown)) baseline[value.path] = shown;
+            // A baseline reconstructed after eviction may sample the newly shareable
+            // target. Compare just that known deferred path with its prior local state.
+            if (!whole && _trimmedReferences.TryGetValue(component, out var trimmed))
+                foreach (var pair in trimmed)
+                    if (pair.Value is { } localBefore && _refused.TryGetValue(component, out var prior) &&
+                        prior.TryGetValue(pair.Key, out var other) && other is { } theirs && theirs.Kind == TeamForgeComponentEdits.Reference &&
+                        current.TryGetValue(pair.Key, out var now) && now.Kind == TeamForgeComponentEdits.Reference && !string.IsNullOrEmpty(now.Text))
+                        baseline[pair.Key] = localBefore;
             if (known) TeamForgeManagedReferences.ForgetReplaced(baseline, current);
             var candidates = known || whole || !PrefabUtility.IsPartOfPrefabInstance(component) ? current : Read(component, onlyOverrides: true);
             var edit = new Edit { Component = component, HadBaseline = known, Renamed = renamed, Before = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal), WasChanged = wasChanged };
@@ -222,13 +250,24 @@ namespace EunSung.TeamForge
                 if (_refused.TryGetValue(component, out var refused) && refused.TryGetValue(pair.Key, out var others))
                 {
                     edit.Before[pair.Key] = others;
+                    if (!known && !whole && _trimmedReferences.TryGetValue(component, out var oldReferences) &&
+                        oldReferences.TryGetValue(pair.Key, out var oldLocal))
+                    {
+                        edit.TrimmedReferences ??= new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
+                        edit.TrimmedReferences[pair.Key] = oldLocal;
+                    }
                     refused.Remove(pair.Key);
+                    ForgetTrimmedReference(component, pair.Key);
                 }
                 values.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text });
             }
             foreach (var value in current.Values)
                 if (value.IsLocal) { _withLocalValues.Add(component); break; }
             if (_onlyHere.TryGetValue(component, out var paths)) paths.RemoveWhere(path => !current.TryGetValue(path, out var value) || !value.IsLocal);
+            if (_trimmedReferences.TryGetValue(component, out var remaining))
+                foreach (var path in new List<string>(remaining.Keys))
+                    if (!current.TryGetValue(path, out var value) || !value.IsLocal || value.Text == TeamForgeComponentProperties.Missing)
+                        ForgetTrimmedReference(component, path);
             _baselines[component] = current;
             if (values.Count == 0 && !whole) return null;
             TeamForgeComponentProperties.Place(component, out var index, out var count);
@@ -255,6 +294,17 @@ namespace EunSung.TeamForge
             {
                 // Else all of them would count as changed here, and replace
                 // what a teammate changes meanwhile.
+                if (edit.TrimmedReferences != null)
+                    foreach (var value in edit.Values.values)
+                        if (edit.TrimmedReferences.TryGetValue(value.path, out var local) &&
+                            baseline.TryGetValue(value.path, out var shown) && shown.Equals(new TeamForgePropertyValue(value.kind, value.value)))
+                        {
+                            NoteNotShared(edit.Component, value.path, edit.Before[value.path]);
+                            if (!_trimmedReferences.TryGetValue(edit.Component, out var refs))
+                                _trimmedReferences[edit.Component] = refs = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
+                            refs[value.path] = local;
+                            _withLocalValues.Add(edit.Component);
+                        }
                 _baselines.Remove(edit.Component);
                 NoteChanged(edit.Component);
                 return;
@@ -274,6 +324,14 @@ namespace EunSung.TeamForge
             if (!_refused.TryGetValue(component, out var refused))
                 _refused[component] = refused = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
             refused[path] = others;
+            ForgetTrimmedReference(component, path);
+        }
+
+        private void ForgetTrimmedReference(Component component, string path)
+        {
+            if (!_trimmedReferences.TryGetValue(component, out var references)) return;
+            references.Remove(path);
+            if (references.Count == 0) _trimmedReferences.Remove(component);
         }
 
         internal void Refuse(Edit edit, TeamForgeComponentEditDto shared)
@@ -310,12 +368,17 @@ namespace EunSung.TeamForge
         internal Dictionary<string, TeamForgePropertyValue?> LocalRetryReferences(Component component)
         {
             var values = new Dictionary<string, TeamForgePropertyValue?>(StringComparer.Ordinal);
-            if (!_withLocalValues.Contains(component) || !_baselines.TryGetValue(component, out var baseline) ||
-                !_refused.TryGetValue(component, out var refused)) return values;
+            if (!_withLocalValues.Contains(component) || !_refused.TryGetValue(component, out var refused)) return values;
+            _baselines.TryGetValue(component, out var baseline);
+            _trimmedReferences.TryGetValue(component, out var trimmed);
             foreach (var pair in refused)
-                if (pair.Value is { } shared && shared.Kind == TeamForgeComponentEdits.Reference &&
-                    baseline.TryGetValue(pair.Key, out var local) && local.IsLocal && local.Text != TeamForgeComponentProperties.Missing)
+            {
+                if (!(pair.Value is { } shared) || shared.Kind != TeamForgeComponentEdits.Reference) continue;
+                if (baseline != null && baseline.TryGetValue(pair.Key, out var local) && local.IsLocal && local.Text != TeamForgeComponentProperties.Missing)
                     values[pair.Key] = local;
+                else if (trimmed != null && trimmed.TryGetValue(pair.Key, out var earlier))
+                    values[pair.Key] = earlier;
+            }
             return values;
         }
 
@@ -393,6 +456,7 @@ namespace EunSung.TeamForge
                 if (objects?.IsMade(value.path) == true)
                 {
                     refusedHere?.Remove(value.path);
+                    ForgetTrimmedReference(component, value.path);
                     write.Add(value);
                     continue;
                 }
@@ -400,6 +464,7 @@ namespace EunSung.TeamForge
                 if (additions?.Has(value.path) == true)
                 {
                     refusedHere?.Remove(value.path);
+                    ForgetTrimmedReference(component, value.path);
                     continue;
                 }
                 var wanted = new TeamForgePropertyValue(value.kind, value.value);
@@ -407,6 +472,7 @@ namespace EunSung.TeamForge
                 {
                     if (others is { } same && same.Equals(wanted)) continue;
                     refusedHere.Remove(value.path);
+                    ForgetTrimmedReference(component, value.path);
                 }
                 if (baseline != null && baseline.TryGetValue(value.path, out var known) && known.Equals(wanted)) continue;
                 current ??= Read(component, shared: shared);

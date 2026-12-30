@@ -217,6 +217,103 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void TrimmedReferenceRetryPreservesOnlyThePendingPath(bool reload, bool superseded)
+        {
+            var (owner, target, replacement) = (new GameObject("Owner"), new GameObject("Late target"), new GameObject("Teammate target"));
+            var selection = Selection.objects;
+            try
+            {
+                Selection.activeObject = null;
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var shared = false;
+                const string id = "tf:00000000000000000000000000000042";
+                const string otherId = "tf:00000000000000000000000000000043";
+                string SharedId(GameObject value) => value == replacement ? otherId : shared && value == target ? id : null;
+                GameObject Resolve(string value) => value == otherId ? replacement : shared && value == id ? target : null;
+                var tracker = new TeamForgeComponentEditTracker(SharedId, Resolve, _ => false);
+                tracker.Observe(probe);
+                probe.target = target;
+                tracker.NoteChanged(probe);
+                Assert.That(tracker.Take(probe, out var local, out _), Is.Null);
+                Assert.That(local, Is.EqualTo("target"));
+
+                // The exact eviction routine used when the observation cache fills.
+                typeof(TeamForgeComponentEditTracker).GetMethod("Trim", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).Invoke(tracker, null);
+                Assert.That(tracker.IsKnown(probe), Is.False, "The full unselected baseline must still be evicted.");
+                var refs = tracker.LocalRetryReferences(probe);
+                Assert.That(refs.Keys, Is.EqualTo(new[] { "target" }));
+                if (reload)
+                {
+                    var restored = new TeamForgeComponentEditTracker(SharedId, Resolve, _ => false);
+                    restored.Restore(probe, false, tracker.Differences(probe), tracker.RefusedValues(probe), refs);
+                    tracker = restored;
+                }
+                var incoming = ProbeEdit(Value("target", TeamForgeComponentEdits.Reference, superseded ? "object:" + otherId : ""),
+                    Value("speed", TeamForgeComponentEdits.Number, "3")).Single();
+                Assert.That(tracker.Apply(probe, incoming, _ => { }), Is.Null);
+                Assert.That(probe.speed, Is.EqualTo(3f));
+                Assert.That(probe.target, Is.SameAs(superseded ? replacement : target));
+                shared = true;
+                tracker.RetryLocalValues();
+                var sent = tracker.Take(probe, out _, out _, shared: incoming);
+                if (superseded) Assert.That(sent, Is.Null, "The newer teammate target must not be replayed over.");
+                else Assert.That(sent.Values.values.Select(value => value.path + "=" + value.value), Is.EqualTo(new[] { "target=object:" + id }));
+                Assert.That(tracker.LocalRetryReferences(probe), Is.Empty);
+            }
+            finally
+            {
+                Selection.objects = selection;
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(replacement);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TrimmedReferenceCanRetryWithoutAnInterveningSnapshot(bool observeBeforeRetry)
+        {
+            var (owner, target) = (new GameObject("Owner"), new GameObject("Late target"));
+            var selection = Selection.objects;
+            try
+            {
+                Selection.activeObject = null;
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var shared = false;
+                const string id = "tf:00000000000000000000000000000042";
+                var tracker = new TeamForgeComponentEditTracker(value => shared && value == target ? id : null, _ => null, _ => false);
+                tracker.Observe(probe);
+                var incoming = ProbeEdit(TeamForgeComponentProperties.Read(probe, _ => null)
+                    .Where(pair => !pair.Value.IsLocal)
+                    .Select(pair => Value(pair.Key, pair.Value.Kind, pair.Value.Text)).ToArray()).Single();
+                probe.target = target;
+                tracker.NoteChanged(probe);
+                Assert.That(tracker.Take(probe, out _, out _), Is.Null);
+                typeof(TeamForgeComponentEditTracker).GetMethod("Trim", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).Invoke(tracker, null);
+                Assert.That(tracker.IsKnown(probe), Is.False);
+                shared = true;
+                if (observeBeforeRetry) tracker.Observe(probe);
+                tracker.RetryLocalValues();
+                var sent = tracker.Take(probe, out _, out _, shared: incoming);
+                Assert.That(sent.Values.values.Select(value => value.path + "=" + value.value), Is.EqualTo(new[] { "target=object:" + id }));
+                tracker.PutBack(sent);
+                var resent = tracker.Take(probe, out _, out _, shared: incoming);
+                Assert.That(resent.Values.values.Select(value => value.path + "=" + value.value), Is.EqualTo(new[] { "target=object:" + id }));
+            }
+            finally
+            {
+                Selection.objects = selection;
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(target);
+            }
+        }
+
         [TestCase(1024, false)]
         [TestCase(1025, true)]
         public void SharedInspectorEditKeepsLocalOnlyNestedListAndStillAppliesSibling(int count, bool local)
