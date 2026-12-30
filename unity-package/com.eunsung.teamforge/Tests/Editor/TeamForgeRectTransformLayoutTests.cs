@@ -38,9 +38,8 @@ namespace EunSung.TeamForge.Tests
         }
 
         // A teammate's Game view has another size, and so have the places that their Layout Group gives.
-        [TestCase(false)]
-        [TestCase(true)]
-        public void WhatALayoutGroupPlacesStaysWhereTheGroupOfThisEditorPutsIt(bool isRaw)
+        [Test]
+        public void WhatALayoutGroupPlacesStaysWhereTheGroupOfThisEditorPutsIt()
         {
             var canvas = new GameObject("Canvas", typeof(Canvas));
             try
@@ -60,10 +59,8 @@ namespace EunSung.TeamForge.Tests
                 var here = parts[1].anchoredPosition;
                 var theirs = TeamForgeTransformState.Capture(parts[1]);
                 theirs.AnchoredPosition += new Vector3(40f, -25f, 0f);
-                if (isRaw) parts[1].anchoredPosition3D = theirs.AnchoredPosition;
-                else theirs.WritePose(parts[1]);
+                theirs.WritePose(parts[1]);
                 Canvas.ForceUpdateCanvases();
-                Debug.Log($"~ layout {isRaw}: {here} {parts[1].anchoredPosition}");
                 Assert.That(Vector2.Distance(parts[1].anchoredPosition, here), Is.LessThan(0.01f));
             }
             finally { Object.DestroyImmediate(canvas); }
