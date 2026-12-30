@@ -25,7 +25,7 @@ namespace EunSung.TeamForge
             EditorUtility.IsPersistent(asset) && (asset.hideFlags & (HideFlags.NotEditable | HideFlags.DontSaveInEditor)) == 0 &&
             AssetDatabase.GetAssetPath(asset) is { } path && path.StartsWith("Assets/", StringComparison.Ordinal) && !AssetDatabase.IsForeignAsset(asset) &&
             // A Timeline, or a script in an Animator Controller, changes with its file.
-            !TeamForgeNewAssets.IsWhole(path);
+            !TeamForgeNewAssets.IsWhole(path) && !TeamForgeFontAssets.IsBaked(asset);
 
         // Null when it has more values than can be shared.
         internal static Dictionary<string, TeamForgePropertyValue> Read(Object asset) =>
