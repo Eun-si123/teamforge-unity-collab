@@ -151,9 +151,10 @@ def pr_areas(repo, prs, cfg, *, detail_area=None):
         path = f'repos/{repo}/pulls/{pr["number"]}'
         label = f'PR #{pr["number"]} file'
         entries = paginated_list(path + '/files', label, 'filename', limit=PR_FILE_LIMIT)
-        if len(entries) > API_PAGE_SIZE:
+        if len(entries) >= API_PAGE_SIZE:
             # Pages can span different revisions; the open-PR list lacks
             # changed_files. Also, GitHub stops at 3,000 even for larger PRs.
+            # A full first page requires this check even if the next page is empty.
             # Reconcile the count and observed revisions after multi-page reads.
             detail = api(path)
             if (not isinstance(detail, dict) or detail.get('changed_files') != len(entries)

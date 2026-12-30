@@ -242,6 +242,24 @@ class AgentOpsTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'not proven complete'):
                 ops.pr_areas('example/repo', [pr], ops.config())
 
+    def test_pr_file_full_first_page_requires_count_and_revision_check(self):
+        pr = {'number': 42, 'head': {'ref': 'agent/other/task', 'sha': 'a' * 40},
+              'base': {'sha': 'b' * 40}}
+        rows = [{'filename': f'outside/{i}.py'} for i in range(99)]
+        rows.append({'filename': 'src/main.py'})
+        with patch.object(ops, 'api', side_effect=[rows, [], dict(pr, changed_files=100)]) as api:
+            self.assertEqual(ops.pr_areas('example/repo', [pr], ops.config())['main-code'],
+                             [{'number': 42, 'branch': 'agent/other/task'}])
+        self.assertEqual(api.call_count, 3)
+        # If the omitted file belongs to main-code, a false empty area could
+        # permit overlapping work. Reject the observed incomplete snapshot.
+        outside = [{'filename': f'outside/{i}.py'} for i in range(100)]
+        for detail in (dict(pr, changed_files=101),
+                       dict(pr, changed_files=100, head={'sha': 'c' * 40})):
+            with self.subTest(detail=detail), patch.object(ops, 'api', side_effect=[outside, [], detail]):
+                with self.assertRaisesRegex(RuntimeError, 'not proven complete'):
+                    ops.pr_areas('example/repo', [pr], ops.config())
+
     def test_exact_full_page_and_incomplete_or_repeated_pages(self):
         rows = [{'number': i} for i in range(1, 301)]
         pages = [rows[:100], rows[100:200], rows[200:]]
