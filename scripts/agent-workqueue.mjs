@@ -2,6 +2,7 @@
 // NOT an atomic distributed lock and NOT permission to run unattended or merge.
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const PRIORITIES = ["p0", "p1", "p2", "p3"];
 const READINESS = ["agent-ready", "needs-decision", "needs-field-test", "blocked", "triage"];
@@ -12,6 +13,19 @@ const TASK_PREFIX_RE = /<!--\s*teamforge-task-v1\b/gu;
 const CLAIM_PREFIX_RE = /<!--\s*teamforge-agent-(?:claim|release)-v1\b/gu;
 const MAX_LEASE_MS = 6 * 60 * 60 * 1000;
 const API_PAGE_SIZE = 100; // GitHub REST per_page maximum
+
+// Validate literal branch names with Git rather than assuming one agent's
+// branch prefix. Never expand previous-checkout syntax or interpolate into a shell.
+function isBranchName(branch) {
+  if (typeof branch !== "string" || !branch || branch.includes("\0") ||
+      branch === "HEAD" || branch.startsWith("-")) return false;
+  const result = spawnSync("git", ["check-ref-format", "refs/heads/" + branch],
+    { shell: false, stdio: "ignore" });
+  if (result.error || result.signal || ![0, 1].includes(result.status)) {
+    throw Error("Git branch validation unavailable; refusing to infer idle work.");
+  }
+  return result.status === 0;
+}
 
 function hasCompleteClaimComments(comments) {
   return Array.isArray(comments) && comments.every(comment =>
@@ -82,6 +96,7 @@ export function evaluateClaims(comments, nowIso = new Date().toISOString()) {
   // Keep every claimant independently. A later, shorter lease or release
   // for the same branch must not erase another agent's still-active claim.
   const byClaimant = new Map();
+  const branchValidity = new Map();
   let rejectedEvents = 0;
   const sorted = [...comments].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
   for (const comment of sorted) {
@@ -95,8 +110,8 @@ export function evaluateClaims(comments, nowIso = new Date().toISOString()) {
       catch { rejectedEvents++; continue; }
       const branch = event.branch, actor = event.agent, expiry = Date.parse(event.expiresAt);
       const created = Date.parse(comment.created_at);
-      if (typeof branch !== "string" || !/^agent\/[A-Za-z0-9._/-]{3,110}$/u.test(branch) ||
-          branch.includes("..") || branch.includes("//") ||
+      if (!branchValidity.has(branch)) branchValidity.set(branch, isBranchName(branch));
+      if (!branchValidity.get(branch) ||
           typeof actor !== "string" || !/^[A-Za-z0-9._-]{2,80}$/u.test(actor) ||
           !Number.isFinite(created) || !Number.isFinite(expiry) ||
           expiry <= created || expiry - created > MAX_LEASE_MS) {

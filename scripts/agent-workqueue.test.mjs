@@ -228,6 +228,27 @@ function claimBy(id, agent, createdAt, expiresAt, kind = "claim", branch = "agen
   };
 }
 
+test("normal Git branch names work across independent agents; malformed refs fail closed", () => {
+  const at = "2026-10-20T10:00:00Z", expiry = "2026-10-20T15:00:00Z";
+  for (const branch of ["claude/glb-models", "june/map-native-regression-leads-20261229",
+    "agent/shared-work", "feature/작업", "topic"]) {
+    const claim = claimBy(10, "agent-one", at, expiry, "claim", branch);
+    const release = claimBy(11, "agent-one", "2026-10-20T10:30:00Z", expiry, "release", branch);
+    const active = evaluateClaims([claim], time);
+    assert.equal(active.rejectedEvents, 0, branch);
+    assert.equal(active.activeClaims[0].branch, branch);
+    assert.equal(evaluateClaims([claim, release], time).activeClaims.length, 0, branch);
+  }
+  for (const branch of ["agent/foo.lock", "agent/foo.", "agent/foo/", "agent/.foo",
+    "agent/a..b", "agent/a//b", "agent/a b", "agent/a\u0000b", "@{-1}", "HEAD", "-topic"]) {
+    const claim = claimBy(10, "agent-one", at, expiry, "claim", branch);
+    const result = evaluateClaims([claim], time);
+    assert.equal(result.rejectedEvents, 1, branch);
+    assert.equal(checkIssue(makeIssue(44, marker()), [], [claim], time).result,
+      "NOT_READY_OR_UNCERTAIN", branch);
+  }
+});
+
 test("an expired newer claimant on the same branch cannot hide a different active claimant", () => {
   const earlier = claimBy(10, "agent-one", "2026-10-20T10:00:00Z", "2026-10-20T15:00:00Z");
   const later = claimBy(20, "agent-two", "2026-10-20T10:15:00Z", "2026-10-20T10:45:00Z");
