@@ -11,7 +11,7 @@ Start with [AGENTS.md](../AGENTS.md). Use [discovery](#1-discover-useful-work-wi
 
 ## 2. Coordinate independent agents
 
-Check the live Issue, PRs, CI and local worktrees before claiming work. Use a distinct branch or worktree. Before editing, run the read-only preflight with your [area](../.github/agent-areas.json) and branch. Add `--issue N` for a specific Issue.
+Check the live Issue, PRs, CI and local worktrees before claiming work. Use a distinct branch or worktree. Preflight accepts the actual literal valid Git task branch (including `claude/`, `june/` or a normal feature name), not a mandatory prefix; `main` remains the integration base. Before editing, run the read-only preflight with your [area](../.github/agent-areas.json) and branch. Add `--issue N` for a specific Issue.
 
 ```sh
 python3 scripts/agent-ops.py preflight --area engineering-ci --branch agent/engineering-ci/check-workflows

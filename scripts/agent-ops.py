@@ -254,10 +254,23 @@ def scan(remote=False):
             'areas': areas, 'warning': 'Committed review history and current worktree state are separate. TODOs are hints, not defects. A review receipt is not a test pass.'}
 
 
+def task_branch_valid(branch):
+    # The literal Git ref is authoritative, not an agent's naming convention.
+    # main is the integration base, not an independent task branch.
+    if (not isinstance(branch, str) or not branch or '\0' in branch or
+            branch in ('HEAD', 'main') or branch.startswith('-')):
+        return False
+    result = subprocess.run(['git', '-C', str(ROOT), 'check-ref-format',
+                             'refs/heads/' + branch], capture_output=True)
+    if result.returncode not in (0, 1):
+        raise RuntimeError('Git branch validation unavailable; refusing to infer overlap')
+    return result.returncode == 0
+
+
 def preflight(area, branch, issue):
     cfg = config()
-    if area not in cfg['areas'] or not re.fullmatch(r'agent/[A-Za-z0-9._/-]{5,120}', branch):
-        raise ValueError('Unknown area or unsafe agent branch')
+    if area not in cfg['areas'] or not task_branch_valid(branch):
+        raise ValueError('Unknown area or invalid independent task branch')
     repo = cfg['repository']
     remote_main = api(f'repos/{repo}/branches/main')['commit']['sha']
     local_base = git('rev-parse', 'origin/main')
