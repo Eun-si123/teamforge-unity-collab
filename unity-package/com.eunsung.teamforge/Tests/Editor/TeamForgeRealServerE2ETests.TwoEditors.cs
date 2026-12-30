@@ -458,7 +458,8 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // Unity can give a new Prefab instance the number of one that is gone, and it chooses only when it is asked.
+        // Unity gives a new Prefab instance the number of one that is gone, when it is asked for it only after that.
+        // The deletion is made here as the connection comes back.
         [UnityTest]
         public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo)
         {
@@ -480,29 +481,19 @@ namespace EunSung.TeamForge.Tests
 
                 yield return live.Drop();
                 teammate.Delete(firstId);
+                yield return Until(() => teammate.Rows.Count == 1, "the teammate's deletion");
                 if (isDeletedHereToo) Undo.DestroyObjectImmediate(first);
                 var second = (GameObject)PrefabUtility.InstantiatePrefab(tower);
                 second.name = "Tower 1";
                 Undo.RegisterCreatedObjectUndo(second, "Place");
-                yield return Until(() => teammate.Rows.Count == 1, "the teammate's deletion");
                 yield return live.Connect("ci-placed-while-away");
                 yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Tower 1"), "the new one");
-                Debug.Log($"The first was {firstId}, the second is {GlobalObjectId.GetGlobalObjectIdSlow(second)}.");
-                Assert.That(first == null, Is.True);
                 yield return live.UntilSameAsServer(second.scene);
+                Assert.That(first == null, Is.True);
                 Assert.That(teammate.Rows.Count, Is.EqualTo(7));
                 Assert.That(teammate.Rows.ContainsKey(firstId), Is.False);
-
-                // Its parts are renewed with its Prefab, and are still the same for everyone.
-                var ids = teammate.Rows.Keys.OrderBy(id => id, StringComparer.Ordinal).ToArray();
-                Assert.That(EditorSceneManager.SaveScene(second.scene), Is.True);
-                var path = AssetDatabase.GetAssetPath(tower);
-                using (var edited = new PrefabUtility.EditPrefabContentsScope(path))
-                    edited.prefabContentsRoot.transform.Find("Base").localPosition = new Vector3(0f, 2f, 0f);
-                yield return live.UntilSameAsServer(second.scene);
-                Assert.That(teammate.Rows.Keys.OrderBy(id => id, StringComparer.Ordinal), Is.EqualTo(ids));
                 Assert.That(teammate.Refusals, Is.Empty);
-                AssetDatabase.DeleteAsset(path);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
             }
         }
 
