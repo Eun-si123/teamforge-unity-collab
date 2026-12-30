@@ -59,7 +59,7 @@ namespace EunSung.TeamForge
         // A Screen Space Canvas gives its own RectTransform the size of this
         // Editor's Game view. Unity neither saves that nor lets anyone edit it,
         // so it is no pose to share: every Editor reports the same one.
-        private static bool IsPlacedByItsCanvas(RectTransform rect) => rect.drivenByObject is Canvas;
+        private static bool IsPlacedByItsCanvas(RectTransform rect) => rect.drivenByObject is Canvas canvas && canvas.renderMode != RenderMode.WorldSpace;
 
         private static TeamForgeTransformState PlacedByItsCanvas() =>
             new TeamForgeTransformState { HasRectLayout = true, Pivot = new Vector2(0.5f, 0.5f) };

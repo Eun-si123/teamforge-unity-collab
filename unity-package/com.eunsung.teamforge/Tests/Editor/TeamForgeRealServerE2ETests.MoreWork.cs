@@ -245,7 +245,8 @@ namespace EunSung.TeamForge.Tests
                         Undo.DestroyObjectImmediate(group);
                         return $"take the Layout Group off '{target.name}'";
                     }
-                    var type = Ui(Groups[random.Next(Groups.Length)]);
+                    // Unity allows one on an object. When two people add two kinds at once, each can only keep their own.
+                    var type = Ui(Groups[1]);
                     Undo.AddComponent(target.gameObject, type);
                     return $"add a {type.Name} to '{target.name}'";
                 case 10:

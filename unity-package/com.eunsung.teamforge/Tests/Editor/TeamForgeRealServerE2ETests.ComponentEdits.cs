@@ -381,6 +381,15 @@ namespace EunSung.TeamForge.Tests
                 using (var text = new SerializedObject(GameObject.Find("Canvas/Button/Label").GetComponent(Ui("Text"))))
                     Assert.That(text.FindProperty("m_Text").stringValue, Is.EqualTo("시작"));
                 Assert.That(canvas.GetComponentsInChildren<CanvasRenderer>().Length, Is.EqualTo(2), "one for each graphic");
+
+                // Into the world, without being selected: it keeps the size of this Game view, and so has everyone.
+                Canvas.ForceUpdateCanvases();
+                Selection.activeObject = null;
+                Edit(canvas.GetComponent<Canvas>(), "m_RenderMode", property => property.intValue = (int)RenderMode.WorldSpace);
+                var frame = (RectTransform)canvas.transform;
+                Assert.That(frame.sizeDelta.x, Is.GreaterThan(0f));
+                yield return Until(() => SharedRow(canvas).Transform is { HasRectLayout: true } place && place.SizeDelta == frame.sizeDelta &&
+                    place.AnchoredPosition == frame.anchoredPosition3D, "the size and place of the Canvas in the world");
             }
         }
 

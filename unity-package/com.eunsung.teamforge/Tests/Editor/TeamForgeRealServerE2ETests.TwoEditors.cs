@@ -635,7 +635,8 @@ namespace EunSung.TeamForge.Tests
                     return $"'{target.name}' at {place} is '{row.name}' at {row.siblingIndex}, or has another parent";
                 // What a Canvas or a Layout Group places is not shared, and where the rest of a UI is depends on their sizes.
                 var isUi = target.transform is RectTransform && row.hasRectLayout;
-                var isPlaced = target.transform is RectTransform rect && (rect.drivenByObject != null || target.TryGetComponent<Canvas>(out _));
+                var isPlaced = target.transform is RectTransform rect && (rect.drivenByObject != null ||
+                    (target.TryGetComponent<Canvas>(out var canvas) && canvas.renderMode != RenderMode.WorldSpace));
                 var (here, there) = isUi ? (((RectTransform)target.transform).anchoredPosition3D, PlaceInUiOf(row)) : (target.transform.localPosition, PositionOf(row));
                 if (!isPlaced && Vector3.Distance(here, there) > 0.001f) return $"'{target.name}' is at {here}, not {there}";
                 if (!row.hasComponentEdits) continue;
