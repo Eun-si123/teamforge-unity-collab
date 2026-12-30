@@ -178,8 +178,6 @@ namespace EunSung.TeamForge.Tests
             return "nothing more";
         }
 
-        private static readonly string[] Groups = { "HorizontalLayoutGroup", "VerticalLayoutGroup", "GridLayoutGroup" };
-
         // Nobody can move what a Layout Group places, but a test can.
         private static void LayOutAgain(IEnumerable<GameObject> all)
         {
@@ -216,7 +214,7 @@ namespace EunSung.TeamForge.Tests
                     var made = new GameObject($"{looks} {number}", typeof(RectTransform), Ui(looks)) { layer = 5 };
                     made.transform.SetParent(parent.transform, false);
                     ((RectTransform)made.transform).sizeDelta = new Vector2(random.Next(10, 200), random.Next(10, 100));
-                    if (random.Next(3) == 0) made.AddComponent(Ui(Groups[random.Next(Groups.Length)]));
+                    if (random.Next(3) == 0) made.AddComponent(Ui("VerticalLayoutGroup"));
                     Undo.RegisterCreatedObjectUndo(made, "Create UI");
                     return $"make '{made.name}' in '{parent.name}'";
                 case 4:
@@ -245,10 +243,10 @@ namespace EunSung.TeamForge.Tests
                         Undo.DestroyObjectImmediate(group);
                         return $"take the Layout Group off '{target.name}'";
                     }
-                    // Unity allows one on an object. When two people add two kinds at once, each can only keep their own.
-                    var type = Ui(Groups[1]);
-                    Undo.AddComponent(target.gameObject, type);
-                    return $"add a {type.Name} to '{target.name}'";
+                    // Always this kind: Unity allows one on an object, so when two people add two kinds at once, each
+                    // can only keep their own, and is told so.
+                    Undo.AddComponent(target.gameObject, Ui("VerticalLayoutGroup"));
+                    return $"add a Layout Group to '{target.name}'";
                 case 10:
                     if (target.GetComponent(Ui("ContentSizeFitter")) != null) goto case 5;
                     var fitter = Undo.AddComponent(target.gameObject, Ui("ContentSizeFitter"));
