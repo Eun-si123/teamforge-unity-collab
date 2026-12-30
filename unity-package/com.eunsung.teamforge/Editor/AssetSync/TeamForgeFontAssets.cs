@@ -15,7 +15,7 @@ namespace EunSung.TeamForge
         // By name: a Project can be without the package.
         private static readonly HashSet<string> Types = new HashSet<string>(StringComparer.Ordinal) { "TMPro.TMP_FontAsset", "UnityEngine.TextCore.Text.FontAsset" };
 
-        internal static bool Is(Object asset) => asset != null && Types.Contains(asset.GetType().FullName);
+        internal static bool Is(Object asset) => false && asset != null && Types.Contains(asset.GetType().FullName);
 
         internal static bool IsDerived(string root) => root is "m_GlyphTable" or "m_CharacterTable" or "m_AtlasTextures" or "m_AtlasTextureIndex" or
             "m_UsedGlyphRects" or "m_FreeGlyphRects" or "m_FontFeatureTable";
