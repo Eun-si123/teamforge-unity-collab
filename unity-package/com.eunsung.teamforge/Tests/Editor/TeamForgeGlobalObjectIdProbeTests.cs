@@ -13,6 +13,57 @@ namespace EunSung.TeamForge.Tests
     {
         private const string TemporaryFolder = "Assets/__TeamForgePhase0Tests";
 
+        // Unity gives the number of an instance that is gone to the next one that it is asked about.
+        [Test]
+        public void APrefabInstanceKeepsItsIdWhileItsPrefabChangesAndTheNextOneDoesNotGetIt([Values] bool isUndone)
+        {
+            EnsureTemporaryFolder();
+            var folder = AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(TemporaryFolder, Guid.NewGuid().ToString("N")));
+            try
+            {
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var made = new GameObject("Tower");
+                new GameObject("Base").transform.SetParent(made.transform);
+                var tower = PrefabUtility.SaveAsPrefabAsset(made, folder + "/Tower.prefab");
+                Object.DestroyImmediate(made);
+                var first = (GameObject)PrefabUtility.InstantiatePrefab(tower);
+                Assert.That(EditorSceneManager.SaveScene(scene, folder + "/Home.unity"), Is.True);
+                string IdOf(GameObject target) => TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var id) ? id : null;
+                var (firstId, baseId) = (IdOf(first), IdOf(first.transform.Find("Base").gameObject));
+                Assert.That(firstId, Is.Not.Null);
+                Assert.That(baseId, Is.Not.Null);
+
+                using (var edited = new PrefabUtility.EditPrefabContentsScope(folder + "/Tower.prefab"))
+                {
+                    edited.prefabContentsRoot.transform.Find("Base").localPosition = Vector3.up;
+                    new GameObject("Top").transform.SetParent(edited.prefabContentsRoot.transform);
+                }
+                Assert.That(first.transform.childCount, Is.EqualTo(2));
+                Assert.That(IdOf(first), Is.EqualTo(firstId));
+                Assert.That(IdOf(first.transform.Find("Base").gameObject), Is.EqualTo(baseId));
+
+                var second = (GameObject)PrefabUtility.InstantiatePrefab(tower);
+                Undo.IncrementCurrentGroup();
+                if (isUndone) Undo.DestroyObjectImmediate(first);
+                else Object.DestroyImmediate(first);
+                Debug.Log($"The first was {firstId}, and for Unity the second is {GlobalObjectId.GetGlobalObjectIdSlow(second)}.");
+                Assert.That(IdOf(second), Is.Not.EqualTo(firstId));
+                Assert.That(IdOf(second.transform.Find("Base").gameObject), Is.Not.EqualTo(baseId));
+                Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(firstId, out _), Is.False);
+                if (!isUndone) return;
+                Undo.PerformUndo();
+                first = scene.GetRootGameObjects().Single(root => root != second);
+                Assert.That(IdOf(first), Is.EqualTo(firstId));
+                Assert.That(IdOf(first.transform.Find("Base").gameObject), Is.EqualTo(baseId));
+                Assert.That(IdOf(second), Is.Not.EqualTo(firstId));
+            }
+            finally
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
         [Test]
         public void SavedSceneObjectIdSurvivesReparentAndReloadWhileDuplicateGetsNewId()
         {
