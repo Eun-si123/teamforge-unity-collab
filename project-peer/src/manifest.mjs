@@ -305,11 +305,14 @@ async function hashFiles(discovered, chunkSize, store, projectRoot, canonicalRoo
     }));
     const failed = read.find(({ status }) => status === "rejected");
     if (failed) throw failed.reason;
-    // The first by itself, so that a full disk is not asked for all the others.
-    const [first, ...others] = read.flatMap(({ value }) => value.bytes);
-    signal?.throwIfAborted();
-    if (first) await storeManifestChunk(store, first);
-    const stored = await Promise.allSettled(others.map(async (chunk) => {
+    // One after the other where the store takes no more, as the private one on Windows. Else only the
+    // first is by itself, so that a full disk is not asked for all the others.
+    const chunks = read.flatMap(({ value }) => value.bytes);
+    for (const chunk of chunks.splice(0, store.put === putVerifiedChunk ? 1 : chunks.length)) {
+      signal?.throwIfAborted();
+      await storeManifestChunk(store, chunk);
+    }
+    const stored = await Promise.allSettled(chunks.map(async (chunk) => {
       signal?.throwIfAborted();
       await storeManifestChunk(store, chunk);
     }));
