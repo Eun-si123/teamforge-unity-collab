@@ -479,9 +479,9 @@ namespace EunSung.TeamForge
             if (now >= _nextMessage && (_isDownloadsTurn ? Get() || Send() : Send() || Get()))
             {
                 _isDownloadsTurn = !_isDownloadsTurn;
-                // A tenth of a second by default: a sixth of what the Coordinator takes from one Editor.
+                // A tenth of a second by default: a sixth of what the Coordinator takes from one Editor. Half of that while little else goes out.
                 var limit = TeamForgeConnectionService.ServerRateLimitPerSecond;
-                _nextMessage = now + (limit > 0 ? Math.Max(0.05, 6.0 / limit) : 0.1);
+                _nextMessage = now + (limit > 0 ? Math.Max(0.05, (TeamForgeConnectionService.HasRoomForFiles ? 3.0 : 6.0) / limit) : 0.1);
             }
             Import(now);
             if (!_isReleaseDue) return;

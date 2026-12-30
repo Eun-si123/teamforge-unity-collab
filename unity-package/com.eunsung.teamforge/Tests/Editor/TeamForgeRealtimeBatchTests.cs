@@ -32,7 +32,11 @@ namespace EunSung.TeamForge.Tests
                 lately.Clear();
                 limit.SetValue(null, 60);
                 edited.SetValue(null, EditorApplication.timeSinceStartup + 100);
-                Send(29);
+                Send(19);
+                Assert.That(TeamForgeConnectionService.HasRoomForFiles, Is.True);
+                Send(1);
+                Assert.That(TeamForgeConnectionService.HasRoomForFiles, Is.False, "Files slow down long before edits have to wait.");
+                Send(9);
                 Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.True);
                 Send(1);
                 Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.False);
@@ -42,6 +46,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.False);
                 limit.SetValue(null, 0);
                 Assert.That(TeamForgeConnectionService.HasRoomForEdits, Is.True, "An older server does not tell its limit.");
+                Assert.That(TeamForgeConnectionService.HasRoomForFiles, Is.False);
                 limit.SetValue(null, 60);
                 lately.Clear();
                 for (var count = 0; count < 60; count++) lately.Enqueue(EditorApplication.timeSinceStartup - 1.5);

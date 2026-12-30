@@ -345,10 +345,21 @@ namespace EunSung.TeamForge
             get
             {
                 var now = EditorApplication.timeSinceStartup;
-                while (SentLately.Count != 0 && now - SentLately.Peek() > 1.0) SentLately.Dequeue();
-                return ServerRateLimitPerSecond <= 0 || SentLately.Count < Math.Max(1, ServerRateLimitPerSecond / 2) ||
-                    (SentLately.Count < ServerRateLimitPerSecond * 3 / 4 && now - _editSentAt > 0.25);
+                var sent = CountSentLately(now);
+                return ServerRateLimitPerSecond <= 0 || sent < Math.Max(1, ServerRateLimitPerSecond / 2) ||
+                    (sent < ServerRateLimitPerSecond * 3 / 4 && now - _editSentAt > 0.25);
             }
+        }
+
+        // Whether files can go twice as fast, because little else goes out. What they
+        // take then still leaves edits the room above.
+        internal static bool HasRoomForFiles =>
+            ServerRateLimitPerSecond > 0 && CountSentLately(EditorApplication.timeSinceStartup) < ServerRateLimitPerSecond / 3;
+
+        private static int CountSentLately(double now)
+        {
+            while (SentLately.Count != 0 && now - SentLately.Peek() > 1.0) SentLately.Dequeue();
+            return SentLately.Count;
         }
 
         private static async Task ObserveSendAsync(
