@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -6,6 +6,15 @@ import { ChunkStore } from "../src/content-store.mjs";
 import { buildManifest } from "../src/manifest.mjs";
 import { createDescriptor } from "../src/descriptor.mjs";
 import { generateIdentity } from "../src/identity.mjs";
+
+/** The whole of TeamForgeHostFlow, which is in several files. */
+export async function readUnityHostFlow() {
+  const folder = path.resolve(import.meta.dirname, "../../unity-package/com.eunsung.teamforge/Editor/UX");
+  const names = (await readdir(folder)).filter(name => /^TeamForgeHostFlow\.(?:\w+\.)?cs$/u.test(name));
+  // The main one is first.
+  names.sort((left, right) => left.length - right.length || (left < right ? -1 : 1));
+  return (await Promise.all(names.map(name => readFile(path.join(folder, name), "utf8")))).join("\n");
+}
 
 export async function temporaryRoot(label = "teamforge-peer-test-") {
   return mkdtemp(path.join(tmpdir(), label));

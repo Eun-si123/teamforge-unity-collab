@@ -3,14 +3,12 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { readUnityHostFlow } from "./helpers.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 test("WP4 Unity Host requires a fresh TF1 code and exposes only the signed Collaboration Invite", async () => {
-  const source = await readFile(path.join(
-    repositoryRoot,
-    "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostFlow.cs",
-  ), "utf8");
+  const source = await readUnityHostFlow();
   const createIndex = source.indexOf("TeamForgeJoinCode.TryCreateFresh(out var realtimeJoinCode");
   const commitIndex = source.indexOf("SendAsync(\"commitHost\"");
   assert(createIndex >= 0 && createIndex < commitIndex);

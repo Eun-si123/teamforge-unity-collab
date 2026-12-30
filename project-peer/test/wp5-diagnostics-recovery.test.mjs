@@ -5,6 +5,7 @@ import path from "node:path";
 import { parseSessionJoinCode } from "../src/bootstrap-invite.mjs";
 import { TeamForgePeerError } from "../src/errors.mjs";
 import { guestErrorInfo } from "../src/guest-orchestrator.mjs";
+import { readUnityHostFlow } from "./helpers.mjs";
 
 function sessionJoinCode(productVersion = "0.5.1") {
   const payload = {
@@ -130,7 +131,7 @@ test("Unity Host settings identify the Host PC and surface malformed address inl
   const root = path.resolve(import.meta.dirname, "..", "..");
   const [home, hostFlow] = await Promise.all([
     readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHomeWindow.cs"), "utf8"),
-    readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostFlow.cs"), "utf8"),
+    readUnityHostFlow(),
   ]);
   assert.match(home, /Host address \(Guests connect here\)/u);
   assert.match(home, /호스트 주소 \(참가자가 접속할 주소\)/u);
@@ -172,7 +173,7 @@ test("Host access code is generated securely, rotated explicitly and never inclu
   const root = path.resolve(import.meta.dirname, "..", "..");
   const [settings, flow, home] = await Promise.all([
     readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/Settings/TeamForgeConnectionSettings.cs"), "utf8"),
-    readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostFlow.cs"), "utf8"),
+    readUnityHostFlow(),
     readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHomeWindow.cs"), "utf8"),
   ]);
   assert.match(settings, /RandomNumberGenerator\.Create\(\)/u);
@@ -211,7 +212,7 @@ test("WP5 Unity UX consumes stable Scene/Host codes and exposes one redacted cop
     readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeBaselineFingerprint.cs"), "utf8"),
     readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeJoinCode.cs"), "utf8"),
     readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHomeWindow.cs"), "utf8"),
-    readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostFlow.cs"), "utf8"),
+    readUnityHostFlow(),
     readFile(path.join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeRecoveryUx.cs"), "utf8"),
   ]);
   assert.match(baseline, /out string failureCode/u);
