@@ -177,6 +177,86 @@ namespace EunSung.TeamForge.Tests
             return "nothing more";
         }
 
+        private static readonly string[] Groups = { "HorizontalLayoutGroup", "VerticalLayoutGroup", "GridLayoutGroup" };
+
+        // A Canvas as the menu makes it, and what people do in one with the Rect tool, the anchors and Layout Groups.
+        private static string WorkOnUiHere(Scene place, System.Random random, int number, ref int done)
+        {
+            var ui = AllIn(place).Where(item => item.transform is RectTransform && item.GetComponentInParent<Canvas>(true) != null).ToArray();
+            var parts = ui.Where(item => item.GetComponent<Canvas>() == null).ToArray();
+            var parent = ui.Length == 0 ? null : ui[random.Next(ui.Length)];
+            var target = parts.Length == 0 ? null : (RectTransform)parts[random.Next(parts.Length)].transform;
+            var kind = random.Next(12);
+            if (ui.Length == 0) kind = 0;
+            else if (target == null) kind = 1;
+            float Any(int most) => random.Next(-most, most + 1);
+            done++;
+            switch (kind)
+            {
+                case 0:
+                    var canvas = new GameObject("Canvas " + number, typeof(Canvas), Ui("CanvasScaler"), Ui("GraphicRaycaster")) { layer = 5 };
+                    SceneManager.MoveGameObjectToScene(canvas, place);
+                    canvas.GetComponent<Canvas>().renderMode = random.Next(3) == 0 ? RenderMode.WorldSpace : RenderMode.ScreenSpaceOverlay;
+                    Undo.RegisterCreatedObjectUndo(canvas, "Create Canvas");
+                    return $"make '{canvas.name}'";
+                case 1:
+                case 2:
+                case 3:
+                    var looks = new[] { "Image", "Text", "RawImage", "Image" }[random.Next(4)];
+                    var made = new GameObject($"{looks} {number}", typeof(RectTransform), Ui(looks)) { layer = 5 };
+                    made.transform.SetParent(parent.transform, false);
+                    ((RectTransform)made.transform).sizeDelta = new Vector2(random.Next(10, 200), random.Next(10, 100));
+                    if (random.Next(3) == 0) made.AddComponent(Ui(Groups[random.Next(Groups.Length)]));
+                    Undo.RegisterCreatedObjectUndo(made, "Create UI");
+                    return $"make '{made.name}' in '{parent.name}'";
+                case 4:
+                    Undo.RecordObject(target, "Anchors");
+                    var (min, max) = (new Vector2(random.Next(3) / 2f, random.Next(3) / 2f), new Vector2(random.Next(3) / 2f, random.Next(3) / 2f));
+                    (target.anchorMin, target.anchorMax) = (Vector2.Min(min, max), Vector2.Max(min, max));
+                    (target.anchoredPosition, target.sizeDelta) = (new Vector2(Any(50), Any(50)), new Vector2(Any(100), Any(100)));
+                    return $"anchor '{target.name}' at {target.anchorMin} {target.anchorMax}";
+                case 5:
+                    Undo.RecordObject(target, "Rect");
+                    if (random.Next(2) == 0) target.pivot = new Vector2(random.Next(3) / 2f, random.Next(3) / 2f);
+                    target.sizeDelta = new Vector2(random.Next(200), random.Next(200));
+                    return $"size '{target.name}' {target.sizeDelta}, pivot {target.pivot}";
+                case 6:
+                    Undo.RecordObject(target, "Move");
+                    target.anchoredPosition3D = new Vector3(Any(300), Any(300), 0f);
+                    return $"move '{target.name}' to {target.anchoredPosition}";
+                case 7:
+                case 8:
+                    if (parent.transform.IsChildOf(target) || IsPart(target.gameObject)) goto case 6;
+                    Undo.SetTransformParent(target, parent.transform, random.Next(2) == 0, "Reparent");
+                    return $"put '{target.name}' into '{parent.name}'";
+                case 9:
+                    if (target.GetComponent(Ui("LayoutGroup")) is { } group && group != null)
+                    {
+                        Undo.DestroyObjectImmediate(group);
+                        return $"take the Layout Group off '{target.name}'";
+                    }
+                    var type = Ui(Groups[random.Next(Groups.Length)]);
+                    Undo.AddComponent(target.gameObject, type);
+                    return $"add a {type.Name} to '{target.name}'";
+                case 10:
+                    if (target.GetComponent(Ui("ContentSizeFitter")) != null) goto case 5;
+                    var fitter = Undo.AddComponent(target.gameObject, Ui("ContentSizeFitter"));
+                    using (var serialized = new SerializedObject(fitter))
+                    {
+                        serialized.FindProperty("m_HorizontalFit").intValue = random.Next(3);
+                        serialized.FindProperty("m_VerticalFit").intValue = random.Next(3);
+                        serialized.ApplyModifiedProperties();
+                    }
+                    return $"fit the size of '{target.name}'";
+                case 11 when parent.GetComponentInParent<Canvas>(true).rootCanvas is { } root:
+                    Undo.RecordObject(root, "Canvas");
+                    root.renderMode = root.renderMode == RenderMode.WorldSpace ? RenderMode.ScreenSpaceOverlay : RenderMode.WorldSpace;
+                    return $"set '{root.name}' to {root.renderMode}";
+            }
+            done--;
+            return "nothing in the UI";
+        }
+
         private static void AddMore(StringBuilder text, Round round, Action<Transform, string> add)
         {
             if ((BrokenIn(SceneManager.GetSceneByPath(round.scene)) ?? (round.HasTwoScenes ? BrokenIn(CaveOf(round)) : null)) is { } broken)

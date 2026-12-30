@@ -48,7 +48,9 @@ namespace EunSung.TeamForge.Tests
             // Something does not fit together now and then, and each joins again by itself.
             internal bool HasStops => seed / 10000000 % 2 != 0;
             // Prefabs of their own, Tags, fog and folders.
-            internal bool HasMore => seed >= 20000000;
+            internal bool HasMore => seed % 1000000000 >= 20000000;
+            // A Canvas, and what people do with what is in it.
+            internal bool HasUi => seed >= 1000000000;
             // Where it is now.
             internal string Cave => AssetDatabase.GUIDToAssetPath(cave);
         }
@@ -103,7 +105,7 @@ namespace EunSung.TeamForge.Tests
                 var cave = new Round { seed = seed }.HasTwoScenes ? BuildCaveOfTwo(scene, live.Folder + "/Cave.unity") : string.Empty;
                 var round = new Round { scene = scene.path, cave = cave, prefab = tower == null ? string.Empty : AssetDatabase.GetAssetPath(tower), folder = folder, project = live.ProjectId, session = live.SessionId, seed = seed };
                 // Unity says so when a Component cannot be added or gets a value it does not take.
-                LogAssert.ignoreFailingMessages = round.HasComponents || round.HasMore;
+                LogAssert.ignoreFailingMessages = round.HasComponents || round.HasMore || round.HasUi;
                 // One that a failed test left in the middle of its round never gets to this one.
                 if (_second?.IsWaiting == false) CloseSecondEditor();
                 _second ??= new SecondEditor();
@@ -281,6 +283,7 @@ namespace EunSung.TeamForge.Tests
                 var isCave = round.HasTwoScenes && random.Next(2) == 0 && CaveOf(round).isLoaded;
                 var place = isCave ? CaveOf(round) : scene;
                 var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
+                    : round.HasUi && random.Next(5) < 3 ? WorkOnUiHere(place, random, number, ref done)
                     : round.HasMore && random.Next(5) < 2 ? WorkOnMoreHere(place, random, number, round, tower, ref done)
                     : round.HasTwoScenes && random.Next(5) == 0 ? WorkOnScenesHere(scene, random, round, ref done)
                     : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(place, random, number, round, ref done)
@@ -617,6 +620,7 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.SaveAssets();
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
             }
+            if (round.HasUi) Canvas.ForceUpdateCanvases();
             var text = new StringBuilder();
             // It heals, but something did not fit together, and never should.
             if (TeamForgeHierarchySyncService.PausedLately != 0 && !round.HasStops) text.AppendLine($"The Hierarchy stopped {TeamForgeHierarchySyncService.PausedLately} times, last with process {System.Diagnostics.Process.GetCurrentProcess().Id}.");
