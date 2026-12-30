@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
@@ -977,6 +978,37 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(PrefabUtility.IsOutermostPrefabInstanceRoot(GameObject.Find("Mine")), Is.True);
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var path in new[] { towerPath, hutPath, $"{live.Folder}/Fresh.mat" }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        // Two people see that they are about to change the same Prefab.
+        [UnityTest]
+        public IEnumerator RealServer_WhoHasAFileOpenIsSeenByOthers()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                var rock = new GameObject("Rock");
+                PrefabUtility.SaveAsPrefabAsset(rock, $"{TemporaryFolder}/Open.prefab");
+            }, delayMilliseconds: 60))
+            {
+                var (teammate, path) = (live.Teammate, $"{TemporaryFolder}/Open.prefab");
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-open");
+                yield return Until(() => SharedRow(GameObject.Find("Rock")) != null, "the Session");
+                Selection.activeObject = AssetDatabase.LoadMainAssetAtPath(path);
+                yield return Until(() => teammate.OpenAsset == guid, "a selected file");
+                Selection.activeObject = GameObject.Find("Rock");
+                yield return Until(() => string.IsNullOrEmpty(teammate.OpenAsset), "no file");
+                PrefabStageUtility.OpenPrefab(path);
+                yield return Until(() => teammate.OpenAsset == guid, "a Prefab in Prefab Mode");
+                StageUtility.GoToMainStage();
+                teammate.Open(guid);
+                yield return Until(() => TeamForgeProjectMarks.Find(TeamForgePresenceService.RemoteMembers()).TryGetValue(guid, out var mark) && mark.IsEdited, "the teammate's mark");
+                teammate.Open(string.Empty);
+                yield return Until(() => TeamForgeProjectMarks.Find(TeamForgePresenceService.RemoteMembers()).Count == 0, "no mark");
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
             }
         }
 

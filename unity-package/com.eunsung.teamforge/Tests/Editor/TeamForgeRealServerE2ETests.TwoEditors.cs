@@ -739,6 +739,17 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
+            // What the user of this Editor has open, as others are told.
+            internal string OpenAsset;
+
+            internal void Open(string guid) => _ = SendText(JsonUtility.ToJson(new PresenceUpdateMessage
+            {
+                type = "presence_update", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
+                sceneId = string.Empty, sceneName = string.Empty, selectedObjectId = string.Empty, selectedObjectName = string.Empty, selectedAsset = guid,
+                cameraPosition = new TeamForgeVector3Dto(), cameraRotation = new TeamForgeQuaternionDto(), cameraPivot = new TeamForgeVector3Dto(), cameraSize = 10f,
+                activity = "Selecting",
+            }));
+
             // As opening it does.
             internal void ShareScene(string sceneId, params string[] names)
             {
@@ -1026,6 +1037,10 @@ namespace EunSung.TeamForge.Tests
                 {
                     case TeamForgeMessageParts.PartType:
                         if (_parts.TryAccept(TeamForgeProtocol.Deserialize<MessagePartMessage>(json), out var whole, out _) && whole != null) Receive(whole);
+                        break;
+                    case "presence_updated":
+                        var seen = TeamForgeProtocol.Deserialize<PresenceChangedMessage>(json).presence;
+                        if (seen.userId != _userId) OpenAsset = seen.selectedAsset;
                         break;
                     case "hierarchy_snapshot":
                         var snapshot = TeamForgeProtocol.Deserialize<HierarchySnapshotMessage>(json);
