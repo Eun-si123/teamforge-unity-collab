@@ -32,8 +32,10 @@ async function hashFile(file) {
 async function collect(root, current = root, result = []) {
   // Do not follow symbolic links while inventorying the trusted runtime. The
   // manifest describes regular files below one canonical root, not redirects.
-  for (const entry of await readdir(current, { withFileTypes: true })) {
-    const absolute = path.join(current, entry.name);
+  for (const listed of await readdir(current, { withFileTypes: true })) {
+    const absolute = path.join(current, listed.name);
+    // On Windows a listing calls what OneDrive keeps a link too. Only lstat tells the two apart.
+    const entry = listed.isSymbolicLink() ? await lstat(absolute) : listed;
     if (entry.isSymbolicLink()) fail("Runtime contains a symbolic link or reparse-like entry.");
     if (entry.isDirectory()) await collect(root, absolute, result);
     else if (entry.isFile()) result.push(path.relative(root, absolute).split(path.sep).join("/"));
