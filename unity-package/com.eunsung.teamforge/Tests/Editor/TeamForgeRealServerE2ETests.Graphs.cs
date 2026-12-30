@@ -12,7 +12,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_AGraphOfVisualScriptingIsTheSameForEveryone()
+        [Category("Trial")] public IEnumerator RealServer_AGraphOfVisualScriptingIsTheSameForEveryone()
         {
             var type = Type.GetType("Unity.VisualScripting.ScriptGraphAsset, Unity.VisualScripting.Flow");
             if (type == null) Assert.Ignore("This Project does not have Visual Scripting.");
