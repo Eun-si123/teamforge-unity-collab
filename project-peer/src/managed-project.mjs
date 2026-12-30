@@ -555,6 +555,15 @@ export class ManagedProjectStore {
     }
   }
 
+  // From the latest of the earlier Project folders that has what Unity needs. Nothing depends on it.
+  async #takeImports({ baselineRevision, activePath }) {
+    if (await exists(path.join(activePath, "Library")).catch(() => true)) return;
+    const revisionOf = name => Number(/^([1-9][0-9]*)-[0-9a-f]{12}$/u.exec(name)?.[1] ?? Infinity);
+    const earlier = (await readdir(this.activeRoot).catch(() => [])).filter(name => revisionOf(name) < baselineRevision)
+      .sort((left, right) => revisionOf(right) - revisionOf(left));
+    for (const name of earlier) if (await moveImportCache(path.join(this.activeRoot, name), activePath)) return;
+  }
+
   async activate({ descriptor, manifest, trustApproval, sourcePeers = [], signal = undefined,
     expectedCurrent = undefined, verifyActivationPublication = undefined, verifyReviewedSavedWork = undefined,
     onActivationCommitStart = undefined, onActivationProgress = undefined, requireLaunchableProject = false }) {
@@ -582,6 +591,10 @@ export class ManagedProjectStore {
         assertReviewedCurrent(existingCurrent, await this.validatedCurrent());
         throwIfDownloadCancelled(signal);
       }
+      // The Project before this one can have been open in Unity when this one came.
+      await withProcessBoundLock(this.activationLockPath, () => this.#takeImports(existingCurrent),
+        { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." })
+        .catch(() => {});
       return { state: DOWNLOAD_STATES.Complete, alreadyActive: true, ...existingCurrent };
     }
     // Ordinary activation only moves forward, whether or not a UI review
@@ -738,7 +751,7 @@ export class ManagedProjectStore {
         await writeJsonAtomic(this.currentPath, pointer);
         const warnings = [];
         committedActivation = { state: DOWNLOAD_STATES.Complete, activePath, stagingPath, ...pointer };
-        if (lockedCurrent !== null) await moveImportCache(lockedCurrent.activePath, activePath);
+        await this.#takeImports({ ...pointer, activePath });
         await rm(intentPath, { force: true }).catch(() => warnings.push("activation_intent_cleanup_failed"));
         await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Complete, {
           downloadId,
