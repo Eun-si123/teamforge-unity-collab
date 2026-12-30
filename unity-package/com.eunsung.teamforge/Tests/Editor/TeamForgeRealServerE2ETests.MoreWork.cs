@@ -37,7 +37,7 @@ namespace EunSung.TeamForge.Tests
 
         // Undo brings back an object as it was, with the instance it was part of, and that can be gone since.
         [UnityTest]
-        public IEnumerator RealServer_WhatUndoBringsBackOfAnInstanceThatIsGoneIsWhole(
+        [Category("Trial")] public IEnumerator RealServer_WhatUndoBringsBackOfAnInstanceThatIsGoneIsWhole(
             [Values("part", "component", "unpacked", "made", "moved", "whole")] string what, [Values(false, true)] bool isMadeAnew)
         {
             GameObject asset = null;
