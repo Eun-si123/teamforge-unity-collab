@@ -27,6 +27,7 @@ import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { assertNoRedirectedDirectorySegments } from "./filesystem-safety.mjs";
 import { refuseOrphanActive, verifyOrphanActive } from "./orphan-active.mjs";
 import { assetFolderCandidates, unityFolderMetadataLayout, UNITY_FOLDER_LAYOUT_WITH_LEGACY } from "./unity-asset-folders.mjs";
+import { moveImportCache } from "./unity-import-cache.mjs";
 import {
   readUnityProjectDescriptor,
   writeUnityProjectDescriptor,
@@ -737,6 +738,7 @@ export class ManagedProjectStore {
         await writeJsonAtomic(this.currentPath, pointer);
         const warnings = [];
         committedActivation = { state: DOWNLOAD_STATES.Complete, activePath, stagingPath, ...pointer };
+        if (lockedCurrent !== null) await moveImportCache(lockedCurrent.activePath, activePath);
         await rm(intentPath, { force: true }).catch(() => warnings.push("activation_intent_cleanup_failed"));
         await this.#writeStatus(stagingPath, DOWNLOAD_STATES.Complete, {
           downloadId,
