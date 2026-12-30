@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- A Project of up to about 50,000 files can be shared, before about 7,000, and its files reach a new teammate faster: 6,000 files in 15 instead of 66 seconds, and 50,000 files with 2 GB in two minutes, both on one Linux PC. Whoever joins a Project with a list of files that long needs this version or later. Physical two-PC checks NOT RUN. (#1143)
 - A Prefab placed while the connection was gone is a new object, also when a teammate deleted another instance of it meanwhile. Unity can give the new one the number of the deleted one, and then sharing of objects stopped when the connection came back. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When the class of a script gets another name during a Session, the values that were shared for it go on under the new name. Before, whoever joined later did not get them, and everyone was told that a teammate's change could not be put in. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - After a field of a script is renamed or removed during a Session, the values that were shared for it before no longer say again and again that a teammate's change could not be put in. Where the script names the old field with `FormerlySerializedAs`, whoever joins later gets the value under the new name. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
