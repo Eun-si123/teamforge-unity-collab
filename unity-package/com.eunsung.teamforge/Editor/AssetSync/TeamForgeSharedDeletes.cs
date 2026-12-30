@@ -38,10 +38,10 @@ namespace EunSung.TeamForge
         private static string _requestId;
         // Deleted in this Project, by whoever uses it.
         private static readonly HashSet<string> Gone = new HashSet<string>(StringComparer.Ordinal);
-        // Deleted in this Project, and a teammate's newer version is on its way here.
-        private static readonly HashSet<string> Returning = new HashSet<string>(StringComparer.Ordinal);
         // Of these, those that teammates were not told of, because they were too many.
         private static readonly HashSet<string> Quiet = new HashSet<string>(StringComparer.Ordinal);
+        // Deleted in this Project, and a teammate's newer version is on its way here.
+        private static readonly HashSet<string> Returning = new HashSet<string>(StringComparer.Ordinal);
         // The user wants to go on with these.
         private static readonly HashSet<string> KeptHere = new HashSet<string>(StringComparer.Ordinal);
         private static readonly HashSet<string> Told = new HashSet<string>(StringComparer.Ordinal);
