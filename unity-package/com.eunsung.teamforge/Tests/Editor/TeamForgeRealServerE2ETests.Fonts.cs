@@ -13,7 +13,7 @@ namespace EunSung.TeamForge.Tests
         // A dynamic font of TextMesh Pro draws each letter into its atlas once some text needs it, in every Editor
         // its own (#1143). Where a letter is in that picture is nothing for others, who have another picture.
         [UnityTest]
-        public IEnumerator RealServer_TheLettersThatAFontAddsToItselfStayInThisEditor()
+        [Category("Trial")] public IEnumerator RealServer_TheLettersThatAFontAddsToItselfStayInThisEditor()
         {
             var type = Type.GetType("TMPro.TMP_FontAsset, Unity.TextMeshPro", true);
             string path = null;

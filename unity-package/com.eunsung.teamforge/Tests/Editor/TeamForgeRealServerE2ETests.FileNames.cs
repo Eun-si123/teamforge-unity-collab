@@ -12,7 +12,7 @@ namespace EunSung.TeamForge.Tests
     {
         // As a zip from a Mac has it: the same to look at, and another name (#1143).
         [UnityTest]
-        public IEnumerator RealServer_WhatHasANameOfAMacIsSharedUnderTheUsualOne()
+        [Category("Trial")] public IEnumerator RealServer_WhatHasANameOfAMacIsSharedUnderTheUsualOne()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Rock"), delayMilliseconds: 60))
             {

@@ -15,7 +15,7 @@ namespace EunSung.TeamForge.Tests
     {
         // A track plays with an object of the Scene, and a clip can name another. The Playable Director in the Scene knows both.
         [UnityTest]
-        public IEnumerator RealServer_WhatATimelinePlaysWithInTheSceneIsTheSameForEveryone()
+        [Category("Trial")] public IEnumerator RealServer_WhatATimelinePlaysWithInTheSceneIsTheSameForEveryone()
         {
             Type Of(string name) => Type.GetType($"UnityEngine.Timeline.{name}, Unity.Timeline");
             if (Of("TimelineAsset") == null) Assert.Ignore("This Project does not have Timeline.");
