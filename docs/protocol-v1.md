@@ -96,6 +96,7 @@ Hello Ack 직후 Server는 참여 Client에게 같은 Project/Session의 전체 
       "sceneName": "SampleScene",
       "selectedObjectId": "GlobalObjectId_V1-2-...",
       "selectedObjectName": "Cube",
+      "selectedAsset": "0123456789abcdef0123456789abcdef",
       "hasSceneView": true,
       "cameraPosition": { "x": 1, "y": 2, "z": 3 },
       "cameraRotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
@@ -132,6 +133,7 @@ Client는 전체 현재 상태를 보내므로 패킷 하나가 유실되거나 
   "sceneName": "SampleScene",
   "selectedObjectId": "GlobalObjectId_V1-2-...",
   "selectedObjectName": "Cube",
+  "selectedAsset": "0123456789abcdef0123456789abcdef",
   "hasSceneView": true,
   "cameraPosition": { "x": 1, "y": 2, "z": 3 },
   "cameraRotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
@@ -141,6 +143,8 @@ Client는 전체 현재 상태를 보내므로 패킷 하나가 유실되거나 
   "activity": "Selecting"
 }
 ```
+
+`selectedAsset`은 그 사람이 열고 있는 Project 파일의 GUID이다. 없거나 비어 있으면 열어 둔 파일이 없는 것이다.
 
 Server는 문자열 길이, `#RRGGBB`, 유한 숫자, 좌표/Camera Size 안전 한도, 사용자 ID 일치를 확인한다. `lastHeartbeatUnixMs`는 Client 값이 아니라 Server 수신 시각으로 기록한다.
 

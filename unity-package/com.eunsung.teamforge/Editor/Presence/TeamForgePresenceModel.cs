@@ -23,6 +23,7 @@ namespace EunSung.TeamForge
                 !TryValidateText(presence.sceneName, "Scene name", 128, true, out error) ||
                 !TryValidateText(presence.selectedObjectId, "Selected object ID", 512, true, out error) ||
                 !TryValidateText(presence.selectedObjectName, "Selected object name", 128, true, out error) ||
+                !TryValidateText(presence.selectedAsset, "Selected asset", 32, true, out error) ||
                 !TryValidateText(presence.activity, "Activity", 64, true, out error))
             {
                 return false;
