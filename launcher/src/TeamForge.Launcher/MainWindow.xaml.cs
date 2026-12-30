@@ -56,14 +56,17 @@ public partial class MainWindow : Window
 
     internal bool IsClosing => _closing;
 
-    public MainWindow()
+    public MainWindow() : this(LauncherPaths.ForCurrentUser()) { }
+
+    internal MainWindow(LauncherUserPaths userPaths)
     {
         InitializeComponent();
         LauncherTexts.Apply(this);
-        _userPaths = LauncherPaths.ForCurrentUser();
+        _userPaths = userPaths;
         _stateStore = new LauncherStateStore(_userPaths);
         var state = _stateStore.Load();
         DestinationTextBox.Text = state.LastProjectsRoot ?? _userPaths.DefaultProjectsRoot;
+        if (state.LastOpenedProjectPath is { } lastPath) ShowLastOpenedProject(lastPath);
         _diagnosticContext = _diagnosticContext with { ManagedRoot = DestinationTextBox.Text };
         ReceiveProgress.IsIndeterminate = true;
         UpdateButtons();
@@ -885,7 +888,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            _stateStore.Save(new LauncherState(1, managedRoot, null));
+            _stateStore.Save(_stateStore.Load() with { LastProjectsRoot = managedRoot, LastUnityEditorPath = null });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

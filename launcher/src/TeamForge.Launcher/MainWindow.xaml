@@ -46,13 +46,13 @@
             </Border>
 
             <StackPanel Grid.Row="3" Margin="0,22,0,0">
-                <TextBlock Text="Save project in" FontWeight="SemiBold" />
+                <TextBlock Text="Project storage folder (parent)" FontWeight="SemiBold" />
                 <DockPanel Margin="0,7,0,0">
                     <Button x:Name="ChooseDestinationButton" DockPanel.Dock="Right" Content="Choose…" Margin="8,0,0,0" Click="ChooseDestination_Click" />
                     <TextBox x:Name="DestinationTextBox" IsReadOnly="True" />
                 </DockPanel>
                 <TextBlock Margin="0,5,0,0" Foreground="#666" TextWrapping="Wrap"
-                           Text="TeamForge protects existing files and activates the project only after every signed file is verified." />
+                           Text="TeamForge creates the received project inside this folder and activates it only after every signed file is verified." />
             </StackPanel>
 
             <StackPanel Grid.Row="4" Margin="0,24,0,0">
@@ -72,6 +72,15 @@
                     <Button x:Name="RecoverSavedWorkButton" Content="Recover saved work from an older revision…" Click="RecoverSavedWork_Click" IsEnabled="False" />
                     <Button x:Name="CancelSavedWorkRecoveryButton" Content="Cancel recovery" Click="CancelSavedWorkRecovery_Click" Visibility="Collapsed" IsEnabled="False" />
                 </WrapPanel>
+                <StackPanel x:Name="LastOpenedProjectPanel" Margin="0,12,0,0" Visibility="Collapsed">
+                    <TextBlock Text="Last project sent to Unity" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBox x:Name="LastOpenedProjectPath" Margin="0,5,0,0" IsReadOnly="True"
+                             TextWrapping="Wrap" AutomationProperties.Name="Actual local Unity project folder" />
+                    <TextBlock Margin="0,5,0,0" Text="This is the actual local project folder. Unity may still be loading. TeamForge does not register projects in Unity Hub."
+                               TextWrapping="Wrap" Foreground="#666" />
+                    <Button Content="Show project folder" Margin="0,6,0,0" HorizontalAlignment="Left" Click="ShowLastOpenedProject_Click" />
+                    <TextBlock x:Name="LastOpenedProjectMessage" Margin="0,5,0,0" TextWrapping="Wrap" />
+                </StackPanel>
                 <TextBlock x:Name="EarlierProjectsText" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
                 <Button x:Name="OpenEarlierProjectsButton" Content="Show the earlier versions" Margin="0,8,0,0" HorizontalAlignment="Left"
                         Click="OpenEarlierProjects_Click" Visibility="Collapsed" />
