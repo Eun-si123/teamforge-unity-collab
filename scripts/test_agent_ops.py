@@ -186,6 +186,22 @@ class AgentOpsTests(unittest.TestCase):
              patch.object(ops, 'open_prs', return_value=[]):
             return ops.preflight('main-code', branch, None)
 
+    def test_task_branch_accepts_literal_git_names_not_one_agent_prefix(self):
+        for branch in ('claude/glb-models', 'june/map-native-regression-leads-20261229',
+                       'feature/작업', 'topic', 'agent/' + 'a' * 130):
+            with self.subTest(branch=branch):
+                self.assertTrue(ops.task_branch_valid(branch))
+        for branch in ('', 'HEAD', 'main', '-topic', '@{-1}', 'a..b', 'a//b',
+                       'a b', 'a\0b', 'foo.lock', 'foo/', '.hidden'):
+            with self.subTest(branch=branch):
+                self.assertFalse(ops.task_branch_valid(branch))
+        base = ops.git('rev-parse', 'HEAD')
+        branch = 'june/own-task'
+        ops.git('switch', '-c', branch)
+        result = self.preflight_without_prs(branch, base)
+        self.assertEqual(result['result'], 'NO_CONFLICT_OBSERVED_NOT_A_LOCK')
+        self.assertEqual(result['target_head'], base)
+
     def test_preflight_detects_stale_checkout_after_fetch(self):
         old, new = self.advance_main()
         ops.git('switch', '--detach', old)
