@@ -117,6 +117,7 @@ namespace EunSung.TeamForge
             ComponentEdits.Notices.Clear();
             ComponentEdits.NextSend = 0;
             if (!connected) return;
+            TeamForgeScriptClasses.Look();
             var session = TeamForgeConnectionService.ComponentEditsAvailable ? SessionOfSettings() : string.Empty;
             if (!TeamForgeConnectionService.IsSameSession(session, ComponentEdits.Session)) ComponentEdits.Clear();
             // Who or what refused these may have changed.

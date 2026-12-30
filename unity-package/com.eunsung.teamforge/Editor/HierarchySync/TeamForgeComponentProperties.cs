@@ -181,7 +181,7 @@ namespace EunSung.TeamForge
             }
         }
 
-        private static string KindOf(SerializedProperty property)
+        internal static string KindOf(SerializedProperty property)
         {
             switch (property.propertyType)
             {
@@ -296,7 +296,7 @@ namespace EunSung.TeamForge
                     }
                     var reason = "belongs to an object that is not here";
                     if (!missing.Exists(type => TeamForgeManagedReferences.IsPartOf(type, value.path) || TeamForgeManagedReferences.IsSameAs(value, type)) && TryWrite(serialized, value, objectOf, out reason)) continue;
-                    refused[value.path] = reason;
+                    refused[value.path] = !TeamForgeManagedReferences.IsType(value.path) && TeamForgeScriptFields.IsGone(serialized, value) ? TeamForgeScriptFields.Gone : reason;
                     if (!TeamForgeManagedReferences.IsType(value.path)) continue;
                     missing.Add(value.path);
                     if (added.Contains(value)) TeamForgeManagedReferences.Empty(serialized, value.path);

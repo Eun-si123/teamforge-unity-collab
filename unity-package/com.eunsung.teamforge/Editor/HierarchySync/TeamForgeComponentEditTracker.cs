@@ -165,6 +165,7 @@ namespace EunSung.TeamForge
         {
             local = null;
             tooLarge = false;
+            if (shared != null) shared = TeamForgeScriptFields.NowNamed(component.GetType(), shared);
             var wasChanged = IsChanged(component);
             ForgetChange(component);
             _renamed.Remove(component, out var renamed);
@@ -327,6 +328,7 @@ namespace EunSung.TeamForge
             _refused.TryGetValue(component, out var refusedHere);
             var write = new List<TeamForgeComponentValueDto>();
             Dictionary<string, TeamForgePropertyValue> current = null;
+            shared = TeamForgeScriptFields.NowNamed(component.GetType(), shared);
             var values = TeamForgeComponentDefaults.Complete(component.GetType(), shared);
             if (shared.whole && TeamForgeTilemapValues.Is(component))
             {
@@ -416,6 +418,7 @@ namespace EunSung.TeamForge
             }
 
             var refused = TeamForgeComponentProperties.Write(component, write, _objectOf, out var changed);
+            TeamForgeScriptFields.Forget(refused);
             if (changed) afterWrite(component);
             // Applying serialized values may remove this Component during validation.
             if (component == null) return refused.Count == 0 ? null : refused;

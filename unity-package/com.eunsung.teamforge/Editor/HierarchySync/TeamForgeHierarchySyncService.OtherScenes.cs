@@ -120,13 +120,14 @@ namespace EunSung.TeamForge
             {
                 var shared = $"'{scene.name}' is a new Scene, and your teammates get it too. They still have '{name}' as it was last shared.";
                 SetStatus(shared);
-                TeamForgeDiagnostics.Info(shared);
+                TeamForgeTeammateNews.Tell(shared, $"'{scene.name}'은(는) 새 Scene이고 팀원에게도 가요. '{name}'은(는) 팀원에게 마지막으로 공유된 그대로 있어요.", false);
                 return;
             }
             var message = $"'{scene.name}' is a new Scene that your teammates do not have. What you change in it stays here. " +
                 $"They still have '{name}' as it was last shared; open that one to go on together.";
             SetStatus(message);
-            TeamForgeDiagnostics.Warning(message);
+            TeamForgeTeammateNews.Tell(message, $"'{scene.name}'은(는) 팀원에게 없는 새 Scene이에요. 여기서 바꾸는 것은 팀원에게 가지 않아요. " +
+                $"팀원에게는 '{name}'이(가) 마지막으로 공유된 그대로 있어요. 함께 이어서 하려면 그 Scene을 열어 주세요.");
         }
 
         private static void NoteNewScene(Scene scene)

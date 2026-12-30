@@ -277,7 +277,8 @@ namespace EunSung.TeamForge
                 " The object is preserved locally with its Mesh, Renderer and Collider. " +
                 "Use GameObject > TeamForge > Share Selected Local Primitive to retry, or reconnect.";
             SetStatus(message);
-            TeamForgeDiagnostics.Warning(message);
+            TeamForgeTeammateNews.Tell(message, $"새로 만든 '{target.name}'이(가) 팀원에게 가지 않았어요: {reason} 내 Scene에는 그대로 있어요. " +
+                "GameObject > TeamForge > Share Selected Local Primitive로 다시 보내거나, 다시 연결해 주세요.");
         }
 
         // Its Transform waits until the Component transaction has the exact
@@ -314,7 +315,8 @@ namespace EunSung.TeamForge
             {
                 // Undone before the answer, but teammates have it now. It is
                 // built here as it is for them, and can be deleted for everyone.
-                TeamForgeDiagnostics.Warning($"'{origin.Before.Name}' was shared before your Undo reached the Session, so it is back. Delete it again to remove it for everyone.");
+                TeamForgeTeammateNews.Tell($"'{origin.Before.Name}' was shared before your Undo reached the Session, so it is back. Delete it again to remove it for everyone.",
+                    $"되돌리기 전에 '{origin.Before.Name}'이(가) 이미 공유돼서 다시 나타났어요. 모두에게서 없애려면 한 번 더 지워 주세요.");
                 _nativePrimitiveOrigin = null;
                 return true;
             }

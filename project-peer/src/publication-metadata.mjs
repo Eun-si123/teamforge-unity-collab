@@ -3,10 +3,11 @@ import { constants } from "node:fs";
 import { link, lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { SIGNED_PUBLICATION_METADATA_LIMIT_BYTES } from "./constants.mjs";
+import { EARLIER_PUBLICATION_METADATA_LIMIT_BYTES, SIGNED_PUBLICATION_METADATA_LIMIT_BYTES } from "./constants.mjs";
 import { fail } from "./errors.mjs";
 
-const MAXIMUM_METADATA_READ_BYTES = 16 * 1024 * 1024;
+// More than is written, so that a file that grew is told apart from one that isn't there.
+const MAXIMUM_METADATA_READ_BYTES = 2 * SIGNED_PUBLICATION_METADATA_LIMIT_BYTES;
 const READ_FLAGS = constants.O_RDONLY | (process.platform === "win32" ? 0
   : (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 
@@ -17,7 +18,7 @@ function readableMetadata(value) {
 // Only manifest callers opt in; descriptors and other records retain their original representation.
 export function encodePublicationManifest(manifest) {
   const readable = readableMetadata(manifest);
-  if (Buffer.byteLength(readable) <= SIGNED_PUBLICATION_METADATA_LIMIT_BYTES)
+  if (Buffer.byteLength(readable) <= EARLIER_PUBLICATION_METADATA_LIMIT_BYTES)
     return { serialized: readable, requiresCompactGuest: false };
   return { serialized: JSON.stringify(manifest) + "\n", requiresCompactGuest: true };
 }

@@ -134,6 +134,46 @@ namespace EunSung.TeamForge
             scroll.style.flexGrow = 1;
             rootVisualElement.Add(scroll);
 
+            AddTitle(scroll);
+            AddStatus(scroll);
+            AddSharedPackages(scroll);
+            AddSharedScripts(scroll);
+            AddSharedDeletes(scroll);
+            AddDifferences(scroll);
+
+            AddHosting(scroll);
+            AddJoining(scroll, retainedInvite);
+            AddOwnSession(scroll, settings);
+            AddHealth(scroll);
+            AddDeveloperShortcuts(scroll);
+            AddManualConnection(scroll, settings);
+
+            var security = new HelpBox(
+                T(
+                    "Invites do not contain Bearer tokens or private keys. A mismatched Project is never forced; TeamForge offers a safe matching-Project/Bootstrap recovery flow before connecting.",
+                    "초대 코드에는 Bearer 토큰이나 개인 키가 들어가지 않습니다. 프로젝트가 다르면 정체성을 강제로 바꾸지 않고, 연결 전에 안전한 일치 프로젝트 선택/Bootstrap 복구 절차를 제공합니다."),
+                HelpBoxMessageType.Info);
+            security.style.marginTop = 8;
+            scroll.Add(security);
+
+            RefreshDoctorNow();
+            Refresh();
+            if (restoredPendingInvite)
+            {
+                EditorApplication.delayCall += () =>
+                {
+                    if (this != null)
+                    {
+                        ShowNotification(new GUIContent(T(
+                            "Matching Project opened · invite restored",
+                            "일치하는 프로젝트 열림 · 초대 코드 복원됨")));
+                    }
+                };
+            }
+        }
+
+        private void AddTitle(VisualElement scroll)
+        {
             var header = new VisualElement { style = { flexDirection = FlexDirection.Row } };
             scroll.Add(header);
             var title = new Label("TeamForge");
@@ -153,7 +193,10 @@ namespace EunSung.TeamForge
             subtitle.style.whiteSpace = WhiteSpace.Normal;
             subtitle.style.marginBottom = 10;
             scroll.Add(subtitle);
+        }
 
+        private void AddStatus(VisualElement scroll)
+        {
             var statusCard = Card(scroll);
             _headline = new Label();
             _headline.style.fontSize = 16;
@@ -172,11 +215,10 @@ namespace EunSung.TeamForge
             _rejoinButton.style.marginTop = 6;
             _rejoinButton.style.display = DisplayStyle.None;
             LargeFlexButton(statusCard, _rejoinButton);
-            AddSharedPackages(scroll);
-            AddSharedScripts(scroll);
-            AddSharedDeletes(scroll);
-            AddDifferences(scroll);
+        }
 
+        private void AddHosting(VisualElement scroll)
+        {
             Section(
                 scroll,
                 T("Start or join", "시작 또는 참가"),
@@ -242,10 +284,13 @@ namespace EunSung.TeamForge
             AddFlexButton(optionalShareRow, _copyGuestShareButton);
 
             AddCheckpointPreview(scroll);
+        }
 
+        private void AddJoining(VisualElement scroll, string invite)
+        {
             _inviteCodeField = new TextField(T("TF1 session code (Unity Editor)", "TF1 세션 코드 (Unity Editor)"))
             {
-                value = retainedInvite,
+                value = invite,
                 isDelayed = false,
                 tooltip = T(
                     "Paste the TF1… code copied by the host. Invite codes do not contain the Bearer token or private keys.",
@@ -283,7 +328,10 @@ namespace EunSung.TeamForge
                 HelpBoxMessageType.Info);
             inviteSafety.style.marginTop = 5;
             scroll.Add(inviteSafety);
+        }
 
+        private void AddOwnSession(VisualElement scroll, TeamForgeConnectionSettings settings)
+        {
             var connectedActions = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 8 } };
             scroll.Add(connectedActions);
             _connectCurrentButton = new Button(ConnectCurrentSession)
@@ -330,7 +378,10 @@ namespace EunSung.TeamForge
             _projectValue = Row(scroll, T("Project", "프로젝트"));
             _sessionValue = Row(scroll, T("Session", "세션"));
             _membersValue = Row(scroll, T("People", "인원"));
+        }
 
+        private void AddHealth(VisualElement scroll)
+        {
             Section(
                 scroll,
                 T("Health", "상태 점검"),
@@ -386,7 +437,10 @@ namespace EunSung.TeamForge
                     "Copies bounded current-run diagnostics without access codes, bearer tokens, or private keys.",
                     "액세스 코드, Bearer 토큰, 개인 키를 제외한 제한된 현재 실행 진단을 복사합니다."),
             });
+        }
 
+        private void AddDeveloperShortcuts(VisualElement scroll)
+        {
             Section(
                 scroll,
                 T("Developer shortcuts", "개발자 바로가기"),
@@ -412,7 +466,10 @@ namespace EunSung.TeamForge
                 text = T("Advanced", "고급"),
                 tooltip = T("Opens the full technical TeamForge window.", "전체 기술 설정이 있는 TeamForge 고급 창을 엽니다."),
             });
+        }
 
+        private void AddManualConnection(VisualElement scroll, TeamForgeConnectionSettings settings)
+        {
             var advanced = new Foldout
             {
                 text = T("Manual connection settings", "수동 연결 설정"),
@@ -431,6 +488,29 @@ namespace EunSung.TeamForge
                 HelpBoxMessageType.Warning);
             _ownershipLockNotice.style.display = DisplayStyle.None;
             advanced.Add(_ownershipLockNotice);
+            AddHostAddress(advanced, settings);
+            AddDelayedTextField(advanced, T("Coordinator listen address", "Coordinator 수신 주소"), () => settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value,
+                T("0.0.0.0 accepts LAN connections and requires a Server access code. Use 127.0.0.1 only for explicit same-PC testing.", "0.0.0.0은 LAN 연결을 수신하며 서버 액세스 코드가 필요합니다. 명시적인 동일 PC 테스트에만 127.0.0.1을 사용하세요."));
+            AddDelayedTextField(advanced, "Realtime Path", () => settings.RealtimePath, value => settings.RealtimePath = value,
+                T("WebSocket path used by realtime collaboration.", "실시간 협업에 사용하는 WebSocket 경로입니다."));
+            AddDelayedTextField(advanced, "Project ID", () => settings.ProjectId, value => settings.ProjectId = value,
+                T("Routing ID for the TeamForge Project. This is not the Project UUID identity.", "TeamForge 프로젝트의 라우팅 ID입니다. 프로젝트 UUID 정체성과는 다른 값입니다."));
+            AddDelayedTextField(advanced, "Session ID", () => settings.SessionId, value => settings.SessionId = value,
+                T("Exact collaboration session to reconnect to.", "다시 연결할 정확한 협업 세션 ID입니다."));
+            AddAccessCode(advanced, settings);
+            _copyInviteButton = new Button(CopyInvite)
+            {
+                text = T("Copy TF1 Session Code (Unity Editor)", "TF1 세션 코드 복사 (Unity Editor)"),
+                tooltip = T(
+                    "Advanced: copies only the TF1 realtime code for collaborators who already have the exact Project. It is not accepted by the standalone Guest Launcher.",
+                    "고급: 정확한 프로젝트가 이미 있는 협업자용 TF1 실시간 코드만 복사합니다. 독립 실행형 Guest Launcher에서는 사용할 수 없습니다."),
+            };
+            advanced.Add(_copyInviteButton);
+            if (TeamForgeWindowsFirewall.IsSupportedPlatform) AddFirewallCleanup(advanced, settings);
+        }
+
+        private void AddHostAddress(VisualElement advanced, TeamForgeConnectionSettings settings)
+        {
             // This is the Host's advertised endpoint, NOT the Guest computer's IP.
             // Keep the entered value in settings so Host preflight cannot silently use a
             // previously saved endpoint after the user submits a malformed new address.
@@ -527,14 +607,10 @@ namespace EunSung.TeamForge
                 "Detected addresses belong to this Host PC. Choose the adapter reachable by Guests; VPN and virtual adapters may not be reachable from every Guest.",
                 "감지된 주소는 이 호스트 PC의 주소입니다. 참가자들이 연결할 수 있는 어댑터를 고르세요. VPN 및 가상 어댑터는 모든 참가자에게 연결되지 않을 수 있습니다."),
                 HelpBoxMessageType.Info));
-            AddDelayedTextField(advanced, T("Coordinator listen address", "Coordinator 수신 주소"), () => settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value,
-                T("0.0.0.0 accepts LAN connections and requires a Server access code. Use 127.0.0.1 only for explicit same-PC testing.", "0.0.0.0은 LAN 연결을 수신하며 서버 액세스 코드가 필요합니다. 명시적인 동일 PC 테스트에만 127.0.0.1을 사용하세요."));
-            AddDelayedTextField(advanced, "Realtime Path", () => settings.RealtimePath, value => settings.RealtimePath = value,
-                T("WebSocket path used by realtime collaboration.", "실시간 협업에 사용하는 WebSocket 경로입니다."));
-            AddDelayedTextField(advanced, "Project ID", () => settings.ProjectId, value => settings.ProjectId = value,
-                T("Routing ID for the TeamForge Project. This is not the Project UUID identity.", "TeamForge 프로젝트의 라우팅 ID입니다. 프로젝트 UUID 정체성과는 다른 값입니다."));
-            AddDelayedTextField(advanced, "Session ID", () => settings.SessionId, value => settings.SessionId = value,
-                T("Exact collaboration session to reconnect to.", "다시 연결할 정확한 협업 세션 ID입니다."));
+        }
+
+        private void AddAccessCode(VisualElement advanced, TeamForgeConnectionSettings settings)
+        {
             var token = new TextField(T("Server access code (Bearer Token)", "서버 액세스 코드 (Bearer Token)"))
             {
                 value = settings.AuthenticationToken,
@@ -575,9 +651,10 @@ namespace EunSung.TeamForge
             {
                 if (string.IsNullOrWhiteSpace(settings.AuthenticationToken)) return;
                 GUIUtility.systemCopyBuffer = settings.AuthenticationToken;
-                EditorUtility.DisplayDialog("Host access code copied",
-                    "The reusable access code is now on your clipboard. Share it only with intended Guests " +
-                    "through a trusted channel. It is not part of the signed invite.", "OK");
+                EditorUtility.DisplayDialog(T("Host access code copied", "액세스 코드를 복사했습니다"),
+                    T("The reusable access code is now on your clipboard. Share it only with intended Guests " +
+                        "through a trusted channel. It is not part of the signed invite.",
+                        "같이 할 팀원에게만 메신저 같은 믿을 수 있는 방법으로 보내 주세요. 초대에는 이 코드가 들어 있지 않습니다."), T("OK", "확인"));
             })
             {
                 text = T("Copy code", "코드 복사"),
@@ -589,15 +666,17 @@ namespace EunSung.TeamForge
             {
                 if (!CanEditConnectionConfiguration())
                 {
-                    EditorUtility.DisplayDialog("Leave collaboration first",
-                        "Stop the Host and leave the current session before changing its access code.", "OK");
+                    EditorUtility.DisplayDialog(T("Leave collaboration first", "협업을 먼저 끝내 주세요"),
+                        T("Stop the Host and leave the current session before changing its access code.",
+                            "협업을 중지하고 세션에서 나간 뒤에 액세스 코드를 바꿀 수 있습니다."), T("OK", "확인"));
                     return;
                 }
                 TryRegenerateHostAccessCode(
                     !string.IsNullOrWhiteSpace(settings.AuthenticationToken),
-                    () => EditorUtility.DisplayDialog("Regenerate Host access code?",
-                        "This replaces the saved code and invalidates the old code for the next Host start. " +
-                        "Guests will need the new code. Continue?", "Regenerate", "Cancel"),
+                    () => EditorUtility.DisplayDialog(T("Regenerate Host access code?", "액세스 코드를 다시 만들까요?"),
+                        T("This replaces the saved code and invalidates the old code for the next Host start. " +
+                            "Guests will need the new code. Continue?",
+                            "다음에 협업을 시작할 때부터 지금 코드는 쓸 수 없습니다. 팀원에게 새 코드를 다시 알려 줘야 합니다."), T("Regenerate", "다시 만들기"), T("Cancel", "취소")),
                     code =>
                     {
                         TeamForgeConnectionService.CancelAutomaticResumeForConfigurationChange();
@@ -619,82 +698,51 @@ namespace EunSung.TeamForge
                 "코드는 프로젝트 UserSettings에 저장되며 서명 초대에는 포함되지 않습니다. 표시하거나 복사하면 재사용 가능한 인증 정보가 노출됩니다. 인증 없는 LAN은 활성화되지 않습니다."),
                 HelpBoxMessageType.Info);
             advanced.Add(accessSafety);
+        }
 
-            _copyInviteButton = new Button(CopyInvite)
+        private void AddFirewallCleanup(VisualElement advanced, TeamForgeConnectionSettings settings)
+        {
+            var cleanupRow = new VisualElement();
+            cleanupRow.style.flexDirection = FlexDirection.Row;
+            cleanupRow.style.alignItems = Align.Center;
+
+            var cleanupToggle = new Toggle(T(
+                "Remove LAN firewall rules when Host stops",
+                "호스트 중지 시 LAN 방화벽 규칙 제거"))
             {
-                text = T("Copy TF1 Session Code (Unity Editor)", "TF1 세션 코드 복사 (Unity Editor)"),
+                value = settings.RemoveLanFirewallRulesOnStop,
                 tooltip = T(
-                    "Advanced: copies only the TF1 realtime code for collaborators who already have the exact Project. It is not accepted by the standalone Guest Launcher.",
-                    "고급: 정확한 프로젝트가 이미 있는 협업자용 TF1 실시간 코드만 복사합니다. 독립 실행형 Guest Launcher에서는 사용할 수 없습니다."),
+                    "On: stop listeners first, then remove TeamForge's two named LAN rules. Off: keep the narrow Private/LocalSubnet rules for faster restart.",
+                    "켜짐: 수신 리스너를 먼저 중지한 뒤 TeamForge의 이름 있는 LAN 규칙 두 개를 제거합니다. 꺼짐: 빠른 재시작을 위해 좁은 Private/LocalSubnet 규칙을 유지합니다."),
             };
-            advanced.Add(_copyInviteButton);
-            if (TeamForgeWindowsFirewall.IsSupportedPlatform)
+            cleanupToggle.style.flexGrow = 1;
+            cleanupToggle.RegisterValueChangedCallback(evt =>
             {
-                var cleanupRow = new VisualElement();
-                cleanupRow.style.flexDirection = FlexDirection.Row;
-                cleanupRow.style.alignItems = Align.Center;
+                settings.RemoveLanFirewallRulesOnStop = evt.newValue;
+                settings.SaveSettings();
+            });
+            cleanupRow.Add(cleanupToggle);
 
-                var cleanupToggle = new Toggle(T(
-                    "Remove LAN firewall rules when Host stops",
-                    "호스트 중지 시 LAN 방화벽 규칙 제거"))
-                {
-                    value = settings.RemoveLanFirewallRulesOnStop,
-                    tooltip = T(
-                        "On: stop listeners first, then remove TeamForge's two named LAN rules. Off: keep the narrow Private/LocalSubnet rules for faster restart.",
-                        "켜짐: 수신 리스너를 먼저 중지한 뒤 TeamForge의 이름 있는 LAN 규칙 두 개를 제거합니다. 꺼짐: 빠른 재시작을 위해 좁은 Private/LocalSubnet 규칙을 유지합니다."),
-                };
-                cleanupToggle.style.flexGrow = 1;
-                cleanupToggle.RegisterValueChangedCallback(evt =>
-                {
-                    settings.RemoveLanFirewallRulesOnStop = evt.newValue;
-                    settings.SaveSettings();
-                });
-                cleanupRow.Add(cleanupToggle);
-
-                var cleanupInfo = new Button(ShowWindowsLanFirewallCleanupInfo)
-                {
-                    text = "ⓘ",
-                    tooltip = T(
-                        "Explain the security and UAC trade-off for firewall cleanup on Host stop.",
-                        "호스트 중지 시 방화벽 정리의 보안/UAC 차이를 설명합니다."),
-                };
-                cleanupInfo.style.width = 30;
-                cleanupInfo.style.minWidth = 30;
-                cleanupInfo.style.marginLeft = 4;
-                cleanupRow.Add(cleanupInfo);
-                advanced.Add(cleanupRow);
-
-                advanced.Add(new Button(RemoveWindowsLanFirewallRules)
-                {
-                    text = T("Remove TeamForge LAN firewall rules", "TeamForge LAN 방화벽 규칙 제거"),
-                    tooltip = T(
-                        "After stopping Host collaboration, removes only the two named TeamForge Coordinator/Seed LAN rules. Administrator approval is required when rules are present.",
-                        "호스트 협업을 중지한 뒤 TeamForge가 만든 Coordinator/Seed LAN 규칙 두 개만 제거합니다. 규칙이 있으면 관리자 승인이 필요합니다."),
-                });
-            }
-
-            var security = new HelpBox(
-                T(
-                    "Invites do not contain Bearer tokens or private keys. A mismatched Project is never forced; TeamForge offers a safe matching-Project/Bootstrap recovery flow before connecting.",
-                    "초대 코드에는 Bearer 토큰이나 개인 키가 들어가지 않습니다. 프로젝트가 다르면 정체성을 강제로 바꾸지 않고, 연결 전에 안전한 일치 프로젝트 선택/Bootstrap 복구 절차를 제공합니다."),
-                HelpBoxMessageType.Info);
-            security.style.marginTop = 8;
-            scroll.Add(security);
-
-            RefreshDoctorNow();
-            Refresh();
-            if (restoredPendingInvite)
+            var cleanupInfo = new Button(ShowWindowsLanFirewallCleanupInfo)
             {
-                EditorApplication.delayCall += () =>
-                {
-                    if (this != null)
-                    {
-                        ShowNotification(new GUIContent(T(
-                            "Matching Project opened · invite restored",
-                            "일치하는 프로젝트 열림 · 초대 코드 복원됨")));
-                    }
-                };
-            }
+                text = "ⓘ",
+                tooltip = T(
+                    "Explain the security and UAC trade-off for firewall cleanup on Host stop.",
+                    "호스트 중지 시 방화벽 정리의 보안/UAC 차이를 설명합니다."),
+            };
+            cleanupInfo.style.width = 30;
+            cleanupInfo.style.minWidth = 30;
+            cleanupInfo.style.marginLeft = 4;
+            cleanupRow.Add(cleanupInfo);
+            advanced.Add(cleanupRow);
+
+            advanced.Add(new Button(RemoveWindowsLanFirewallRules)
+            {
+                text = T("Remove TeamForge LAN firewall rules", "TeamForge LAN 방화벽 규칙 제거"),
+                tooltip = T(
+                    "After stopping Host collaboration, removes only the two named TeamForge Coordinator/Seed LAN rules. Administrator approval is required when rules are present.",
+                    "호스트 협업을 중지한 뒤 TeamForge가 만든 Coordinator/Seed LAN 규칙 두 개만 제거합니다. 규칙이 있으면 관리자 승인이 필요합니다."),
+            });
         }
 
         private void Update()

@@ -6,11 +6,12 @@ import {
   createTransferSourceError,
   MAXIMUM_SOURCE_RETRY_AFTER_MILLISECONDS,
 } from "./transfer-source.mjs";
+import { REQUEST_RATE_HEADER } from "./direct-transfer-server.mjs";
 import { LEGACY_TRANSFER_DEFAULTS, MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND } from "./policy-profile.mjs";
 
-// Keep the largest supported pacing allowance at its existing ceiling. A
-// locally configured higher Seed concurrency must pair with smaller chunks.
-const MAXIMUM_PACED_CHUNK_BYTES_IN_FLIGHT = MAXIMUM_CHUNK_SIZE * LEGACY_TRANSFER_DEFAULTS.maxConcurrentRequests;
+// The longest a single chunk may take however slowly it comes: 512 seconds at the minimum rate. That
+// covers a chunk of the usual size beside all the others a Seed sends at once.
+const MAXIMUM_PACED_BYTES = 33_554_432;
 
 const TRANSIENT_HTTP_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const TRANSIENT_NETWORK_CODES = new Set([
@@ -158,8 +159,7 @@ export class DirectTransferClient {
         !Number.isInteger(timeoutMilliseconds) || timeoutMilliseconds < 100 || timeoutMilliseconds > 300_000 ||
         !Number.isSafeInteger(maxJsonBytes) || maxJsonBytes < 1 || maxJsonBytes > 16_777_216 ||
         !Number.isSafeInteger(maxChunkBytes) || maxChunkBytes < 1 || maxChunkBytes > MAXIMUM_CHUNK_SIZE ||
-        !Number.isInteger(expectedSeedConcurrency) || expectedSeedConcurrency < 1 || expectedSeedConcurrency > 256 ||
-        maxChunkBytes * expectedSeedConcurrency > MAXIMUM_PACED_CHUNK_BYTES_IN_FLIGHT) {
+        !Number.isInteger(expectedSeedConcurrency) || expectedSeedConcurrency < 1 || expectedSeedConcurrency > 256) {
       fail("invalid_peer_configuration", "Direct transfer peer configuration is invalid.");
     }
     this.endpoint = normalizeEndpoint(endpoint);
@@ -169,6 +169,8 @@ export class DirectTransferClient {
     this.manifestHash = manifestHash;
     this.timeoutMilliseconds = timeoutMilliseconds;
     this.maxJsonBytes = maxJsonBytes;
+    /** What this Seed allows, once it said so. */
+    this.requestsPerSecond = null;
     this.maxChunkBytes = maxChunkBytes;
     this.#expectedSeedConcurrency = expectedSeedConcurrency;
     this.fetchImplementation = fetchImplementation;
@@ -198,10 +200,11 @@ export class DirectTransferClient {
     // signed chunk enough total time at the minimum rate for the locally
     // configured Seed concurrency. Valid headers and nonempty reads renew the
     // idle timeout, and the peer cannot extend the total.
-    const pacingAllowance = chunkBytes === undefined ? 0 : Math.ceil(
-      chunkBytes * this.#expectedSeedConcurrency * 1_000 / MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND,
-    );
-    const totalTimer = pacingAllowance > 0 ? setTimeout(timeout, this.timeoutMilliseconds + pacingAllowance) : null;
+    // The file list of a large Project takes a slow line longer than one
+    // timeout as well, so the same rule holds for it, without the sharing.
+    const pacingAllowance = Math.ceil((chunkBytes === undefined
+      ? maximumBytes : Math.min(MAXIMUM_PACED_BYTES, chunkBytes * this.#expectedSeedConcurrency)) * 1_000 / MINIMUM_PACED_TRANSFER_BYTES_PER_SECOND);
+    const totalTimer = setTimeout(timeout, this.timeoutMilliseconds + pacingAllowance);
     const renewProgress = () => {
       if (!controller.signal.aborted) timer.refresh();
     };
@@ -258,6 +261,8 @@ export class DirectTransferClient {
           },
         );
       }
+      const rate = response.headers.get(REQUEST_RATE_HEADER);
+      if (/^[1-9][0-9]{0,4}$/u.test(rate ?? "")) this.requestsPerSecond = Number(rate);
       const isChunk = chunkBytes !== undefined;
       const mediaType = isChunk ? "application/octet-stream" : "application/json";
       if (!hasMediaType(response, mediaType)) {
@@ -269,13 +274,13 @@ export class DirectTransferClient {
           ? "Peer chunk response is not application/octet-stream."
           : "Peer metadata response is not JSON.");
       }
-      if (isChunk) renewProgress();
+      renewProgress();
       // Successful chunk responses have a manifest-bound size, not merely
       // the configured global ceiling. Keep the separate HTTP error-body
       // budget above so even a tiny chunk can retain retry diagnostics.
       return await Promise.race([readBounded(response, chunkBytes ?? maximumBytes, {
         signal: controller.signal,
-        onProgress: isChunk ? renewProgress : undefined,
+        onProgress: renewProgress,
       }), interrupted]);
     } catch (error) {
       if (error?.code === "peer_response_too_large") controller.abort();

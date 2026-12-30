@@ -372,9 +372,11 @@ test("Guest downloads across a slow partial announcement and retracts an unconfi
       endpoint: advertised.endpoint, transferToken: advertised.transferToken, projectUuid, sessionId: "editors",
       manifestHash: publication.manifest.manifestHash,
     });
-    assert.equal((await partial.inventory()).chunks.includes(first.hash), false);
+    // It is not sent, and the next look at it takes it from the list.
+    await assert.rejects(partial.chunk(first.hash, first.size));
     lostAcknowledgement.resolve();
     await retracted.promise;
+    assert.equal((await partial.inventory()).chunks.includes(first.hash), false);
     await guestCache.put(firstBytes, first.hash);
     allowNextChunk.resolve();
     const { activation } = await sync;

@@ -294,8 +294,9 @@ namespace EunSung.TeamForge
             if (paths.Count != 0 && isToTrash) AssetDatabase.MoveAssetsToTrash(paths.ToArray(), failed);
             else if (paths.Count != 0) AssetDatabase.DeleteAssets(paths.ToArray(), failed);
             foreach (var path in paths) if (!failed.Contains(path)) TeamForgeAssetMoves.RemoveEmptied(path.Substring(0, path.LastIndexOf('/')));
-            if (held.Count != 0) TeamForgeDiagnostics.Warning($"Not deleted, because you have unsaved changes in it: {string.Join(", ", held)}");
-            if (failed.Count != 0) TeamForgeDiagnostics.Warning($"Unity could not delete: {string.Join(", ", failed)}");
+            if (held.Count != 0) TeamForgeTeammateNews.Tell($"Not deleted, because you have unsaved changes in it: {string.Join(", ", held)}",
+                $"저장하지 않은 변경이 있어서 지우지 않았어요: {string.Join(", ", held)}");
+            if (failed.Count != 0) TeamForgeTeammateNews.Tell($"Unity could not delete: {string.Join(", ", failed)}", $"Unity가 지우지 못했어요: {string.Join(", ", failed)}");
             _nextCheck = 0;
             Refresh();
         }

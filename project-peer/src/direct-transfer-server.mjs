@@ -35,6 +35,9 @@ function normalizeBasePath(value) {
   return normalized;
 }
 
+// Tells the receiver how fast it may ask. Without it, it asks as slowly as earlier Hosts allow.
+export const REQUEST_RATE_HEADER = "x-teamforge-requests-per-second";
+
 function writeResponse(response, status, contentType, bytes, extraHeaders = {}) {
   response.writeHead(status, {
     "content-type": contentType,
@@ -140,7 +143,9 @@ export class DirectTransferServer {
     maxChunkBytes = LEGACY_TRANSFER_DEFAULTS.maxChunkBytes,
     maxConcurrentRequests = LEGACY_TRANSFER_DEFAULTS.maxConcurrentRequests,
     rateLimitPerSecond = LEGACY_TRANSFER_DEFAULTS.rateLimitPerSecond,
+    authorizedRateLimitPerSecond = rateLimitPerSecond,
     maxBytesPerSecond = LEGACY_TRANSFER_DEFAULTS.maxBytesPerSecond,
+    verifiedHashes = undefined,
   }) {
     if (!UUID_PATTERN.test(projectUuid ?? "")) {
       fail("invalid_project_uuid", "Direct transfer Project UUID is invalid.");
@@ -160,12 +165,16 @@ export class DirectTransferServer {
     if (typeof transferToken !== "string" || transferToken.length < 16 || transferToken.length > 512) {
       fail("invalid_transfer_token", "Direct transfer token must contain 16-512 characters.");
     }
+    if (verifiedHashes !== undefined && typeof verifiedHashes !== "function") {
+      fail("invalid_chunk_store", "The verified hashes of a direct transfer server come from a function.");
+    }
     for (const [name, value, minimum, maximum] of [
       ["port", port, 0, 65_535],
       ["maxJsonBytes", maxJsonBytes, 1_024, 16_777_216],
       ["maxChunkBytes", maxChunkBytes, 65_536, MAXIMUM_CHUNK_SIZE],
       ["maxConcurrentRequests", maxConcurrentRequests, 1, 256],
       ["rateLimitPerSecond", rateLimitPerSecond, 1, 10_000],
+      ["authorizedRateLimitPerSecond", authorizedRateLimitPerSecond, 1, 10_000],
     ]) {
       if (!Number.isInteger(value) || value < minimum || value > maximum) {
         fail("invalid_transfer_limit", `${name} must be an integer between ${minimum} and ${maximum}.`);
@@ -188,11 +197,13 @@ export class DirectTransferServer {
     this.manifest = manifest;
     this.descriptor = descriptor;
     this.store = store;
+    this.verifiedHashes = verifiedHashes;
     this.transferToken = transferToken;
     this.maxJsonBytes = maxJsonBytes;
     this.maxChunkBytes = maxChunkBytes;
     this.maxConcurrentRequests = maxConcurrentRequests;
     this.rateLimitPerSecond = rateLimitPerSecond;
+    this.authorizedRateLimitPerSecond = authorizedRateLimitPerSecond;
     this.maxBytesPerSecond = maxBytesPerSecond;
     this.nextTransferAt = 0;
     this.bandwidthWaiters = new Set();
@@ -314,7 +325,7 @@ export class DirectTransferServer {
       request.headers["x-teamforge-session-id"] === this.sessionId;
   }
 
-  #rateLimit(request) {
+  #rateLimit(request, limit) {
     const key = request.socket.remoteAddress ?? "unknown";
     const now = Date.now();
     let window = this.rateWindows.get(key);
@@ -340,7 +351,7 @@ export class DirectTransferServer {
       }
     }
     return {
-      allowed: window.count <= this.rateLimitPerSecond,
+      allowed: window.count <= limit,
       retryAfterMilliseconds: Math.max(1, 1_000 - (now - window.startedAt)),
     };
   }
@@ -353,7 +364,9 @@ export class DirectTransferServer {
       if (signal.aborted) {
         throw abortError(signal);
       }
-      const rateLimit = this.#rateLimit(request);
+      const authorized = this.#authorized(request);
+      const rateLimit = this.#rateLimit(request,
+        authorized ? this.authorizedRateLimitPerSecond : this.rateLimitPerSecond);
       if (!rateLimit.allowed) {
         writeJson(
           response,
@@ -373,7 +386,7 @@ export class DirectTransferServer {
         writeJson(response, 405, { error: "method_not_allowed" });
         return;
       }
-      if (!this.#authorized(request)) {
+      if (!authorized) {
         writeJson(response, 401, { error: "unauthorized" });
         return;
       }
@@ -390,7 +403,9 @@ export class DirectTransferServer {
         return;
       }
       if (pathname === inventoryPath) {
-        const chunks = await raceWithAbort(this.store.inventory(this.allowedChunks.keys(), {
+        // Reading a large Project again for every question takes longer than the one who asks waits.
+        // Each chunk is checked again when it is sent.
+        const chunks = this.verifiedHashes?.() ?? await raceWithAbort(this.store.inventory(this.allowedChunks.keys(), {
           signal,
           expectedSizes: this.allowedChunks,
           readBudget: this.#inventoryReadBudget,
@@ -458,7 +473,9 @@ export class DirectTransferServer {
       writeJson(response, 413, { error: "metadata_too_large" });
       return;
     }
-    writeResponse(response, 200, "application/json; charset=utf-8", bytes);
+    writeResponse(response, 200, "application/json; charset=utf-8", bytes, {
+      [REQUEST_RATE_HEADER]: String(this.authorizedRateLimitPerSecond),
+    });
   }
 
   async #reserveBandwidth(byteCount, signal) {

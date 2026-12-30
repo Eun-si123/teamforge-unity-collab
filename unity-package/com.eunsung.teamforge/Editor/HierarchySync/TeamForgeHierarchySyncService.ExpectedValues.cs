@@ -87,7 +87,8 @@ namespace EunSung.TeamForge
             var message = $"'{state.Name}' uses {(type == MaterialsType ? "a Material" : "an asset")} your Project does not have yet. " +
                 "It stays as it is here and changes when that asset arrives.";
             SetStatus(message);
-            TeamForgeDiagnostics.Warning(message);
+            TeamForgeDiagnostics.Warning(TeamForgeEditorLanguage.T(message, $"'{state.Name}'이(가) 쓰는 {(type == MaterialsType ? "Material" : "에셋")}이(가) 내 Project에 아직 없어요. " +
+                "지금은 그대로 두고, 그 에셋이 도착하면 바꿔요."));
         }
 
         // Runs each Editor tick while connected and between Hierarchy operations.

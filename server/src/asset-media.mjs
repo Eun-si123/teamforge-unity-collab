@@ -91,6 +91,8 @@ const KINDS = [
   // Drawn in layers, for the 2D packages, which make a Prefab of the Sprites in one.
   { path: /\.ase(?:prite)?$/i, importer: SCRIPTED, isKind: head => startsWith("\xe0\xa5")(head.subarray(4)), settings: [madeBy(11500000, "62a9f0aa5b59740cfbadc7e5f9823bb0", 3)] },
   { path: /\.psb$/i, importer: SCRIPTED, isKind: startsWith("8BPS\0\x02"), settings: [madeBy(11500000, "b2a9591990af98743ba3ff7cf1000886", 3)] },
+  // For Unity's glTFast package. A .gltf needs other files beside it.
+  { path: /\.glb$/i, importer: SCRIPTED, isKind: startsWith("glTF\x02\0\0\0"), settings: [madeBy(11500000, "715df9372183c47e389bb6e19fbc3b52", 3)] },
   { path: /\.vfx$/i, importer: "VisualEffectImporter", isKind: isPlainText },
   { path: ACTIONS, importer: SCRIPTED, isKind: isAny,
     settings: [madeBy(11500000, "8404be70184654265930450def6a9037", 3), ["  generateWrapperCode: 0", WRITES_CODE]] },

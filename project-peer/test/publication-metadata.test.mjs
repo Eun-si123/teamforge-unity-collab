@@ -51,8 +51,8 @@ test("same-hash draft retries accept equivalent JSON and preserve a conflicting 
 test("Seed and Guest refuse a signed Baseline that exceeds the saved metadata limit (#674)", async (t) => {
   const f = await draftFixture(t);
   const emptyHash = sha256(Buffer.alloc(0));
-  const extraFiles = Array.from({ length: 7000 }, (_, i) => ({
-    path: `Assets/Budget-${String(i).padStart(4, "0")}-${"한".repeat(20)}.txt`,
+  const extraFiles = Array.from({ length: 56_000 }, (_, i) => ({
+    path: `Assets/Budget-${String(i).padStart(5, "0")}-${"한".repeat(20)}.txt`,
     kind: "asset",
     size: 0,
     fileHash: emptyHash,

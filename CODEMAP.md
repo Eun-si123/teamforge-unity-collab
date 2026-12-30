@@ -88,6 +88,7 @@ Key entry points:
 - `Editor/UX/TeamForgeHostLanDiagnostics.cs` — read-only LAN target/result policy, explicit async checks, cancellation and stale-result isolation
 - `Editor/UX/TeamForgeHostLanDiagnosticsView.cs` — Home LAN snapshot controls and privacy-safe Doctor report integration
 - `Editor/Connection/TeamForgeConnectionService.cs` — connection lifecycle, handshake/routing, reconnect/backoff, main-thread dispatch and request-specific Ping/Pong observations
+- `Editor/Connection/TeamForgeConnectionService.Sending.cs` — what is sent, batches, rate and message size; `…RecoveryPreview.cs` — the Test Lab's read-only Component recovery preview
 - `Editor/Authority/TeamForgeAuthorityView.cs` — client-side observed authority state
 - `Editor/Presence/TeamForgePresenceService.cs` — connected-user / selection / Scene awareness
 - `Editor/TransformSync/TeamForgeTransformSyncService.cs` — Transform observation/application and lock/revision interaction

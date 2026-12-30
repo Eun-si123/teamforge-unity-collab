@@ -327,7 +327,7 @@ namespace EunSung.TeamForge
             Dictionary<string, TeamForgeHierarchyState> previousById)
         {
             var keys = new HashSet<string>(StringComparer.Ordinal);
-            string message = null;
+            string message = null, korean = null;
             var more = 0;
             foreach (var (row, by, deleted) in waiting)
             {
@@ -338,17 +338,21 @@ namespace EunSung.TeamForge
                     more++;
                     continue;
                 }
-                var who = Authority.Locks.TryGet(sceneId, by, out var held) && previousById.TryGetValue(by, out var selected)
-                    ? $"{held.ownerDisplayName} has '{selected.Name}' selected." : "A teammate has an object selected that this concerns.";
+                TeamForgeHierarchyState selected = null;
+                if (Authority.Locks.TryGet(sceneId, by, out var held)) previousById.TryGetValue(by, out selected);
+                var who = selected != null ? $"{held.ownerDisplayName} has '{selected.Name}' selected." : "A teammate has an object selected that this concerns.";
                 message = who + (deleted
                     ? $" '{row.Name}' stays deleted in your Scene, and is deleted for everyone as soon as it is free."
                     : $" '{row.Name}' stays where you put it, and is shared as soon as it is free.");
+                korean = (selected == null ? "팀원이 이와 관련된 오브젝트를 선택하고 있어요." : $"{held.ownerDisplayName} 님이 '{selected.Name}'을(를) 선택하고 있어요.") + (deleted
+                    ? $" '{row.Name}'은(는) 내 Scene에서는 지워진 그대로 있고, 선택이 풀리면 모두에게서 지워져요."
+                    : $" '{row.Name}'은(는) 내가 옮긴 자리에 그대로 있고, 선택이 풀리면 공유돼요.");
             }
             Held.Told.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal) && !keys.Contains(key));
             if (message == null) return;
-            if (more != 0) message += $" The same goes for {more} other change(s).";
+            if (more != 0) (message, korean) = (message + $" The same goes for {more} other change(s).", korean + $" 다른 변경 {more}개도 마찬가지예요.");
             SetStatus(message);
-            TeamForgeDiagnostics.Warning(message);
+            TeamForgeTeammateNews.Tell(message, korean);
         }
 
         // Undo can bring an object back before its deletion was shared.
@@ -654,7 +658,8 @@ namespace EunSung.TeamForge
                         if (string.IsNullOrEmpty(row.ParentObjectId) || (theirs != null && !theirs.IsChildOf(child) && TopDeletedAbove(theirs) == null)) place = theirs;
                         LastShared.MovedOut.Add(target);
                     }
-                    else TeamForgeDiagnostics.Warning($"A teammate deleted '{top.name}', where you had put '{target.name}'. It was kept, and is now next to where '{top.name}' was.");
+                    else TeamForgeTeammateNews.Tell($"A teammate deleted '{top.name}', where you had put '{target.name}'. It was kept, and is now next to where '{top.name}' was.",
+                        $"내가 '{target.name}'을(를) 넣어 둔 '{top.name}'을(를) 팀원이 지웠어요. '{target.name}'은(는) 남겨서 '{top.name}'이(가) 있던 자리 옆에 두었어요.");
                     // Also of a new one: undoing its creation takes it from the parent it was made
                     // in, and that breaks the Scene in Unity.
                     ClearLocalUndo(target);

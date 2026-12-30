@@ -52,7 +52,8 @@ namespace EunSung.TeamForge
         {
             if (!TeamForgeAnimationPreview.IsOn) return false;
             if (!Previewed.SeedWaits)
-                TeamForgeDiagnostics.Warning($"Scene '{sceneName}' is shared once the Animation or Timeline preview is off. Turn off Preview in that window.");
+                TeamForgeTeammateNews.Tell($"Scene '{sceneName}' is shared once the Animation or Timeline preview is off. Turn off Preview in that window.",
+                    $"Animation이나 Timeline 미리보기가 꺼지면 Scene '{sceneName}'을(를) 공유해요. 그 창에서 Preview를 꺼 주세요.");
             Previewed.SeedWaits = true;
             SetStatus($"Waiting for the Animation or Timeline preview to end before sharing '{sceneName}'.");
             return true;

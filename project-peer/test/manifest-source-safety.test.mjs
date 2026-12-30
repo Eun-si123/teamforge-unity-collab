@@ -4,7 +4,7 @@ import filesystem from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { buildManifest } from "../src/manifest.mjs";
+import { buildManifest, uniqueManifestChunks } from "../src/manifest.mjs";
 import { discoverProjectContent } from "../src/path-policy.mjs";
 import { cleanup, createUnityProject, temporaryRoot } from "./helpers.mjs";
 
@@ -154,6 +154,29 @@ test("manifest rejects a real file replacement immediately before open without s
     assert.equal(retired && installed, true, "Both native pathname mutations must complete.");
     assert.equal(offered.length, 0, "The opened replacement must be rejected before any source bytes reach the store.");
   } finally { await cleanup(f.root); }
+});
+
+test("a store that takes one chunk at a time gets them in turn", async () => {
+  const root = await temporaryRoot();
+  try {
+    const assetFiles = Object.fromEntries(Array.from({ length: 40 }, (_, index) => [`Assets/Item${index}.txt`, `item ${index}`]));
+    await createUnityProject(root, { assetFiles });
+    let isBusy = false;
+    const hashes = [];
+    const store = {
+      async put(_bytes, hash) {
+        assert.equal(isBusy, false, "Another chunk is still being stored.");
+        isBusy = true;
+        await new Promise((resolve) => setImmediate(resolve));
+        isBusy = false;
+        hashes.push(hash);
+      },
+    };
+    const { manifest } = await buildManifest({ projectRoot: root, projectUuid: PROJECT_UUID, baselineRevision: 1, store });
+    assert.deepEqual(new Set(hashes), new Set(uniqueManifestChunks(manifest).map(({ hash }) => hash)));
+  } finally {
+    await cleanup(root);
+  }
 });
 
 test("manifest compares exact wide inode and nanosecond identities before reading", async () => {
@@ -308,7 +331,8 @@ test("manifest preserves store and cancellation failures when source close also 
     undefined, null, false, 0, "",
   ];
   for (const primary of failures) {
-    const f = await fixture();
+    // More than one chunk: only such a file is still open while its bytes are stored.
+    const f = await fixture("Assets/Target.bin", "x".repeat(1_048_577));
     try {
       let closed = false;
       await withOperations({ open: async (original, ...args) => {
@@ -426,7 +450,7 @@ test("Publish rejects a guaranteed oversized Manifest before hashing content (#6
       // reserving disk space on Windows or depending on sparse-file support.
       lstat: async (original, candidate, ...rest) => {
         const info = await original(candidate, ...rest);
-        if (candidate === f.target && typeof info.size === "bigint") info.size = 2n * 1024n * 1024n * 1024n;
+        if (candidate === f.target && typeof info.size === "bigint") info.size = 16n * 1024n * 1024n * 1024n;
         return info;
       },
       open: async (original, candidate, ...rest) => {

@@ -51,7 +51,7 @@ namespace EunSung.TeamForge
                 }
 
                 var information = new FileInfo(path);
-                if ((information.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                if ((information.Attributes & FileAttributes.Directory) != 0 || TeamForgeLinks.IsLink(information) ||
                     information.Length <= 0 || information.Length > MaximumMarkerBytes)
                 {
                     return false;

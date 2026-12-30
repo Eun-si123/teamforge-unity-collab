@@ -458,6 +458,45 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Unity gives a new Prefab instance the number of one that is gone, when it is asked for it only after that.
+        // The deletion is made here as the connection comes back.
+        [UnityTest]
+        public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo)
+        {
+            GameObject tower = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                tower = SaveTower();
+                PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-placed-while-away");
+                var first = GameObject.Find("Tower 0");
+                yield return Until(() => SharedRow(first) != null && teammate.Rows.Count == 7, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(first).SceneId;
+                var firstId = SharedRow(first).ObjectId;
+
+                yield return live.Drop();
+                teammate.Delete(firstId);
+                yield return Until(() => teammate.Rows.Count == 1, "the teammate's deletion");
+                if (isDeletedHereToo) Undo.DestroyObjectImmediate(first);
+                var second = (GameObject)PrefabUtility.InstantiatePrefab(tower);
+                second.name = "Tower 1";
+                Undo.RegisterCreatedObjectUndo(second, "Place");
+                yield return live.Connect("ci-placed-while-away");
+                yield return Until(() => teammate.Rows.Values.Any(row => row.name == "Tower 1"), "the new one");
+                yield return live.UntilSameAsServer(second.scene);
+                Assert.That(first == null, Is.True);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(7));
+                Assert.That(teammate.Rows.ContainsKey(firstId), Is.False);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(tower));
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatIsDeletedBeforeItsCreationIsAnsweredStaysDeleted()
         {

@@ -149,7 +149,7 @@ namespace EunSung.TeamForge
                 try { attributes = File.GetAttributes(path); }
                 catch (FileNotFoundException) { return true; }
                 catch (DirectoryNotFoundException) { return true; }
-                if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                if ((attributes & FileAttributes.Directory) != 0 || TeamForgeLinks.IsLink(path, attributes) ||
                     !SafeDirectory(Path.GetDirectoryName(path), false)) throw new IOException();
                 string json;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -188,7 +188,7 @@ namespace EunSung.TeamForge
                 var payload = JsonUtility.ToJson(new Snapshot { rows = new List<TeamForgeTransformRecoveryRow>(rows.Values).ToArray() });
                 var json = JsonUtility.ToJson(new Envelope { payload = payload, checksum = Digest(payload) });
                 if (Encoding.UTF8.GetByteCount(json) > MaximumBytes || !SafeDirectory(Path.GetDirectoryName(path), true) ||
-                    (File.Exists(path) && (new FileInfo(path).Attributes & FileAttributes.ReparsePoint) != 0)) throw new IOException();
+                    (File.Exists(path) && TeamForgeLinks.IsLink(new FileInfo(path)))) throw new IOException();
                 temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
@@ -210,7 +210,7 @@ namespace EunSung.TeamForge
             if (!current.Exists)
             { if (!create || current.Parent == null || !SafeDirectory(current.Parent.FullName, true)) return false; current.Create(); }
             for (var part = current; part != null; part = part.Parent)
-                if ((part.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                if (TeamForgeLinks.IsLink(part)) return false;
             return true;
         }
         internal static string Digest(string value)

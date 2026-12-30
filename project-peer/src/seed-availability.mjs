@@ -22,6 +22,11 @@ export class SeedAvailability {
     };
   }
 
+  // The hashes that the last look at each chunk found to be good.
+  verifiedHashes() {
+    return this.chunks.map(chunk => chunk.hash).filter(hash => !this.#unverified.has(hash)).sort();
+  }
+
   // Called only for a signed Manifest chunk after a verified cache write.
   recordVerifiedWrite(hash) {
     if (this.#checking?.hash === hash) this.#checking.verifiedByWrite = true;
