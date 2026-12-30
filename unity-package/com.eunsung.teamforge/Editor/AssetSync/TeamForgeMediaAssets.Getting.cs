@@ -185,6 +185,7 @@ namespace EunSung.TeamForge
             ToGet[file.asset] = new Wanted { File = file, Meta = meta, Hash = hash };
             // It may be here already, or have been changed here too.
             if (TeamForgeNewAssets.IsHere(file.asset)) ToRead.Insert(0, file.asset);
+            else if (TeamForgeSharedDeletes.IsGoneForBoth(file.asset)) StopGetting(file.asset);
         }
 
         private static void Take(AssetMediaChunkMessage chunk)

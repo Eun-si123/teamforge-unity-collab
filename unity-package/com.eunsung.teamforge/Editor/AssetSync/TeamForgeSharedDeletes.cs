@@ -38,6 +38,8 @@ namespace EunSung.TeamForge
         private static string _requestId;
         // Deleted in this Project, by whoever uses it.
         private static readonly HashSet<string> Gone = new HashSet<string>(StringComparer.Ordinal);
+        // Deleted in this Project, and a teammate's newer version is on its way here.
+        private static readonly HashSet<string> Returning = new HashSet<string>(StringComparer.Ordinal);
         // Of these, those that teammates were not told of, because they were too many.
         private static readonly HashSet<string> Quiet = new HashSet<string>(StringComparer.Ordinal);
         // The user wants to go on with these.
@@ -67,6 +69,7 @@ namespace EunSung.TeamForge
             Queue();
             Deleted.Clear();
             Used.Clear();
+            Returning.Clear();
         }
 
         private static void Queue()
@@ -157,7 +160,7 @@ namespace EunSung.TeamForge
         // Someone shared the file itself again.
         internal static void Returned(string guid)
         {
-            Gone.Remove(guid);
+            if (Gone.Remove(guid) && !TeamForgeNewAssets.IsHere(guid)) Returning.Add(guid);
             Quiet.Remove(guid);
             Forget(guid);
             // My deletion was of what it was before, and nobody is to delete this one.
@@ -167,6 +170,9 @@ namespace EunSung.TeamForge
 
         // Deleted here, and nobody shared it again since.
         internal static bool IsGone(string guid) => Gone.Contains(guid);
+
+        // The same, and a teammate deleted theirs too, after the last version that anyone shared.
+        internal static bool IsGoneForBoth(string guid) => Gone.Contains(guid) && Deleted.ContainsKey(guid);
 
         private static void Forget(string guid)
         {
@@ -213,11 +219,12 @@ namespace EunSung.TeamForge
         {
             if (type == "asset_deletes_snapshot")
             {
-                foreach (var file in TeamForgeProtocol.Deserialize<AssetDeletesSnapshotMessage>(json)?.deletes ?? Array.Empty<TeamForgeAssetDeleteDto>()) Receive(file);
+                foreach (var file in TeamForgeProtocol.Deserialize<AssetDeletesSnapshotMessage>(json)?.deletes ?? Array.Empty<TeamForgeAssetDeleteDto>())
+                    Receive(file, file?.by == TeamForgeConnectionService.Settings.UserName?.Trim());
                 return;
             }
             var applied = TeamForgeProtocol.Deserialize<AssetDeletesAppliedMessage>(json);
-            foreach (var file in applied?.deletes ?? Array.Empty<TeamForgeAssetDeleteDto>()) Receive(file);
+            foreach (var file in applied?.deletes ?? Array.Empty<TeamForgeAssetDeleteDto>()) Receive(file, applied.connectionId == connection);
             if (applied == null || applied.connectionId != connection || applied.requestId != _requestId) return;
             InFlight.Clear();
             _requestId = null;
@@ -234,12 +241,26 @@ namespace EunSung.TeamForge
                 $"'{path}'을(를) 지운 것은 팀원에게 알리지 못했습니다. " + (error.code == "asset_deletes_limit" ? "이 Session에서 알릴 수 있는 수를 넘었습니다." : "Session이 받지 않았습니다."));
         }
 
-        private static void Receive(TeamForgeAssetDeleteDto file)
+        private static void Receive(TeamForgeAssetDeleteDto file, bool isMine)
         {
             if (!TeamForgeMediaFiles.IsGuid(file?.asset) || file.path == null || (file.path.Length != 0 && !IsDeletedPath(file.path)))
                 TeamForgeDiagnostics.Warning("Rejected an invalid deletion of an asset.");
-            else if (file.path.Length == 0) Forget(file.asset);
-            else Deleted[file.asset] = (file, EditorApplication.timeSinceStartup);
+            else if (file.path.Length == 0)
+            {
+                // Someone took back their own deletion. Mine still holds, and the Session kept only one of the two.
+                if (!isMine && IsGoneForBoth(file.asset) && !Quiet.Contains(file.asset) && !TeamForgeNewAssets.IsHere(file.asset) && !ToSend.ContainsKey(file.asset))
+                    ToSend[file.asset] = Deleted[file.asset].File.path;
+                Forget(file.asset);
+            }
+            else
+            {
+                Deleted[file.asset] = (file, EditorApplication.timeSinceStartup);
+                if (isMine) return;
+                // It is about the newer version, so nothing takes this one back, and that version is not to come here any more.
+                if (ToSend.TryGetValue(file.asset, out var path) && path.Length == 0) ToSend.Remove(file.asset);
+                if (Returning.Remove(file.asset) && !TeamForgeNewAssets.IsHere(file.asset)) Gone.Add(file.asset);
+                if (Gone.Contains(file.asset)) TeamForgeMediaAssets.StopGetting(file.asset);
+            }
         }
 
         internal static void Refresh()
