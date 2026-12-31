@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -17,6 +18,28 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         private const string ReloadKey = "TeamForge.Tests.SceneReload.";
+        private static readonly string ReferenceReloadDomain = Guid.NewGuid().ToString("N");
+
+        [Serializable]
+        private sealed class ReloadReferenceWatch
+        {
+            public string owner;
+            public string stale;
+            public string current;
+        }
+
+        [Serializable]
+        private sealed class ReloadReferenceState
+        {
+            public ReloadReferenceComponent[] components;
+        }
+
+        [Serializable]
+        private sealed class ReloadReferenceComponent
+        {
+            public string key;
+            public TeamForgeComponentValueDto[] retryReferences;
+        }
 
         [UnityTest]
         public IEnumerator RealServer_WhatBothDidAroundAScriptReloadIsMerged() => ReloadBesideATeammate(play: false);
@@ -115,11 +138,28 @@ namespace EunSung.TeamForge.Tests
                     componentEdits = new[] { new TeamForgeComponentEditDto { type = script + ", Assembly-CSharp", index = 0, count = 1, whole = true,
                         values = Array.Empty<TeamForgeComponentValueDto>() } },
                 });
-                File.WriteAllText(Path.Combine(folder, "teammate.json"), "{\"url\":\"ws://127.0.0.1:" + TeammatePort + "/ws\",\"hello\":" + hello + ",\"edits\":[" + string.Join(",",
+                var teammateEdits = new List<string>
+                {
                     EditOf("rename_object", shelfId, "Tall shelf", string.Empty),
                     EditOf("create_object", "tf:" + Guid.NewGuid().ToString("N"), "Theirs", shelfId),
                     EditOf("delete_object", SharedRow(GameObject.Find("Old")).ObjectId, string.Empty, string.Empty),
-                    scriptMessage.Insert(1, "\"data\":\"" + Convert.ToBase64String(code) + "\","), componentMessage) + "]}");
+                    scriptMessage.Insert(1, "\"data\":\"" + Convert.ToBase64String(code) + "\","), componentMessage,
+                };
+                var referenceWatch = string.Empty;
+                if (!play)
+                {
+                    var watch = new ReloadReferenceWatch { owner = SharedRow(crate).ObjectId, stale = "object:" + shelfId, current = "object:" + Kept("earlier") };
+                    referenceWatch = ",\"referenceWatch\":" + JsonUtility.ToJson(watch);
+                    var peerReference = TeammateEdit(crate, crate.GetComponent<TeamForgeComponentEditProbe>(), "target", "reference", watch.current);
+                    peerReference.userId = "ci-reload-teammate";
+                    peerReference.componentEdits[0].values = new[] {
+                        new TeamForgeComponentValueDto { path = "target", kind = "reference", value = watch.current },
+                        new TeamForgeComponentValueDto { path = "speed", kind = "number", value = "7" },
+                    };
+                    teammateEdits.Add(TeamForgePrimitiveHierarchyWire.SerializeOperation(peerReference));
+                }
+                File.WriteAllText(Path.Combine(folder, "teammate.json"), "{\"url\":\"ws://127.0.0.1:" + TeammatePort + "/ws\",\"hello\":" + hello + ",\"edits\":[" +
+                    string.Join(",", teammateEdits) + "]" + referenceWatch + "}");
                 File.WriteAllText(Path.Combine(folder, "teammate.mjs"), ReloadTeammateScript);
                 using (Process.Start(new ProcessStartInfo { FileName = node, Arguments = "teammate.mjs", WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true })) { }
                 yield return UntilTeammate("ready");
@@ -133,6 +173,7 @@ namespace EunSung.TeamForge.Tests
                 late.transform.SetParent(earlier.transform, false);
                 earlier.transform.localPosition = new Vector3(3f, 0f, 0f);
                 EditorSceneManager.MarkSceneDirty(scene);
+                if (!play) StageReferenceBeforeReload(crate, GameObject.Find("Shelf"));
             }
 
             if (play)
@@ -161,6 +202,7 @@ namespace EunSung.TeamForge.Tests
             {
                 Assert.That(TeamForgeConnectionService.State, Is.Not.EqualTo(TeamForgeConnectionState.Connected));
                 yield return UntilTeammate("done");
+                if (!play) CheckRetainedReferenceAfterReload();
                 EditAfterReload();
                 yield return null;
                 yield return ConnectAsPrepared();
@@ -168,6 +210,19 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => !TeamForgeHierarchySyncService.HasPendingOperation && UnsharedHere() == null &&
                     SharedRow(GameObject.Find("Mine earlier"))?.Transform.LocalPosition == new Vector3(3f, 0f, 0f), "both to have everything");
                 yield return Until(HasEditsAfterReload, "what I changed before I was connected again");
+                if (!play)
+                {
+                    var probe = GameObject.Find("Crate of mine").GetComponent<TeamForgeComponentEditProbe>();
+                    yield return Until(() => !TeamForgeHierarchySyncService.HasUnsentComponents &&
+                        probe.target == GameObject.Find("Mine earlier") && probe.speed == 7f,
+                        "the newer peer reference and unrelated value to arrive without retrying the old target");
+                    Assert.That(SharedRow(GameObject.Find("Mine earlier")).ObjectId, Is.EqualTo(Kept("earlier")));
+                    Assert.That(probe.title, Is.EqualTo("After"));
+                    // Prove the peer sees a later allowed effect on the same ordered path, not mere silence.
+                    Edit(probe, "title", property => property.stringValue = "Reference confirmed");
+                    yield return UntilTeammate("reference-observed");
+                    Assert.That(probe.target, Is.SameAs(GameObject.Find("Mine earlier")));
+                }
                 Assert.That(TeamForgeHierarchySyncService.TrackedObjectCount, Is.EqualTo(5));
                 Assert.That(GameObject.Find("Tall shelf/Theirs"), Is.Not.Null);
                 Assert.That(GameObject.Find("Crate of mine"), Is.Not.Null);
@@ -197,6 +252,69 @@ namespace EunSung.TeamForge.Tests
             if (Type.GetType(Path.GetFileNameWithoutExtension(Kept("script")) + ", Assembly-CSharp") == null && Kept("cleaned").Length == 0) yield return new WaitForDomainReload();
             if (Kept("cleaned").Length == 0) yield return UseRenamedScript();
             yield return new RecompileScripts(false);
+        }
+
+        // Reproduce the local lookup gap at a precise point. The server and scene keep B;
+        // only this Editor's view temporarily cannot encode its shared reference. This is
+        // controlled scheduling, not a claim that all real object-creation schedules were tested.
+        private static Type ReloadComponentState =>
+            typeof(TeamForgeHierarchySyncService).GetNestedType("ComponentEdits", System.Reflection.BindingFlags.NonPublic);
+
+        private static void StageReferenceBeforeReload(GameObject owner, GameObject deferred)
+        {
+            const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var service = typeof(TeamForgeHierarchySyncService);
+            var tracker = (TeamForgeComponentEditTracker)ReloadComponentState.GetField("Tracker", Flags).GetValue(null);
+            var objects = (Dictionary<string, GameObject>)service.GetField("LocalObjectByKey", Flags).GetValue(null);
+            string Key(TeamForgeHierarchyState row) => (string)service.GetMethod("Key", Flags).Invoke(null, new object[] { row.SceneId, row.ObjectId });
+            var ownerRow = SharedRow(owner);
+            var targetKey = Key(SharedRow(deferred));
+            var probe = owner.GetComponent<TeamForgeComponentEditProbe>();
+            Assert.That(probe.target, Is.Null);
+            tracker.Observe(probe);
+            Assert.That(objects.Remove(targetKey), Is.True);
+            var staged = false;
+            try
+            {
+                Assert.That(TeamForgeHierarchySyncService.TryFindSharedRow(deferred, out _), Is.False);
+                Edit(probe, "target", property => property.objectReferenceValue = deferred);
+                tracker.NoteChanged(probe);
+                // Use the live production sender with the controlled identity gap.
+                var sent = (bool)service.GetMethod("SendComponentEditsOf", Flags).Invoke(null,
+                    new object[] { owner, ownerRow, Key(ownerRow), EditorApplication.timeSinceStartup });
+                Assert.That(sent, Is.False, "The deferred-only field must not be sent yet.");
+                var pending = tracker.LocalRetryReferences(probe);
+                Assert.That(pending.TryGetValue("target", out var local) && local.HasValue && local.Value.IsLocal, Is.True);
+                Assert.That(local.Value.Text, Is.EqualTo(deferred.GetEntityId().ToString()));
+                Keep("referenceOwnerKey", Key(ownerRow));
+                Keep("referenceEntity", local.Value.Text);
+                Keep("referenceDomain", ReferenceReloadDomain);
+                staged = true;
+            }
+            finally
+            {
+                // On success the actual reload/reconnect rebuilds the lookup. On a
+                // setup failure restore the original mapping before ordinary teardown.
+                if (!staged) objects[targetKey] = deferred;
+            }
+        }
+
+        private static void CheckRetainedReferenceAfterReload()
+        {
+            Assert.That(Kept("referenceDomain"), Is.Not.Empty);
+            Assert.That(ReferenceReloadDomain, Is.Not.EqualTo(Kept("referenceDomain")), "A managed domain reload must actually occur.");
+            var oldTarget = GameObject.Find("Shelf");
+            Assert.That(oldTarget, Is.Not.Null);
+            Assert.That(oldTarget.GetEntityId().ToString(), Is.EqualTo(Kept("referenceEntity")), "This must still be the same native object.");
+            var probe = GameObject.Find("Crate of mine").GetComponent<TeamForgeComponentEditProbe>();
+            Assert.That(probe.target, Is.SameAs(oldTarget));
+            var kept = ReloadComponentState.GetField("Kept", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+            Assert.That(kept, Is.Not.Null, "Actual before/after-assembly-reload capture must retain the retry.");
+            var state = JsonUtility.FromJson<ReloadReferenceState>(JsonUtility.ToJson(kept));
+            Assert.That(state?.components, Is.Not.Null);
+            Assert.That(state.components.Any(c => c.key == Kept("referenceOwnerKey") && c.retryReferences != null &&
+                c.retryReferences.Any(value => value.path == "target" && value.kind == "local" && value.value == Kept("referenceEntity"))), Is.True,
+                "The staged deferred reference must survive the actual managed-domain boundary before reconnect.");
         }
 
         // Work goes on while the connection is not back yet.
@@ -310,14 +428,14 @@ namespace EunSung.TeamForge.Tests
             if (File.Exists(Kept("script"))) AssetDatabase.DeleteAsset(Kept("script"));
             RemoveTemporaryFolderIfEmpty();
             SessionState.EraseBool(ReloadKey + "playOptions");
-            foreach (var name in new[] { "settings", "scene", "folder", "earlier", "reloading", "descriptor", "script", "taken", "renamed", "cleaned" }) SessionState.EraseString(ReloadKey + name);
+            foreach (var name in new[] { "settings", "scene", "folder", "earlier", "reloading", "descriptor", "script", "taken", "renamed", "cleaned", "referenceOwnerKey", "referenceEntity", "referenceDomain" }) SessionState.EraseString(ReloadKey + name);
         }
 
         // Joins, waits until the other one has left, makes its edits one after
         // the other and stays, so that the Coordinator keeps the Session.
         private const string ReloadTeammateScript = @"
 import fs from 'node:fs';
-const { url, hello, edits } = JSON.parse(fs.readFileSync('teammate.json', 'utf8'));
+const { url, hello, edits, referenceWatch } = JSON.parse(fs.readFileSync('teammate.json', 'utf8'));
 const socket = new WebSocket(url);
 const mark = (stage, text = '') => { fs.writeFileSync(stage + '.tmp', text); fs.renameSync(stage + '.tmp', stage); };
 const fail = (reason) => { mark('failed', String(reason)); process.exit(1); };
@@ -333,6 +451,16 @@ socket.addEventListener('error', () => fail('No connection.'));
 socket.addEventListener('message', ({ data }) => {
     const message = JSON.parse(data);
     revision = Math.max(revision, message.serverRevision ?? 0);
+    if (referenceWatch && message.type === 'hierarchy_applied' && message.userId === 'ci-reload') {
+        const row = (message.changedObjects ?? []).find(o => o.objectId === referenceWatch.owner);
+        const values = (row?.componentEdits ?? []).flatMap(edit => edit.values ?? []);
+        const read = path => values.find(v => v.path === path)?.value;
+        if (read('target') === referenceWatch.stale) fail('The deferred target was emitted instead of the authoritative reference.');
+        if (read('title') === 'Reference confirmed') {
+            if (read('target') !== referenceWatch.current || read('speed') !== '7') fail('The later edit lost the peer reference or speed.');
+            else mark('reference-observed');
+        }
+    }
     if (message.type === 'hierarchy_snapshot') mark('ready');
     else if (message.type === 'user_left') next();
     else if (message.type === 'asset_media_wanted') socket.send(JSON.stringify({ type: 'asset_media_chunk', protocolVersion: 1, requestId: message.requestId,
