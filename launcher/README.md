@@ -165,6 +165,19 @@ If Unity is still loading or reports a package or compile error, check the
 Editor first instead of downloading again. Once it has loaded, check the
 collaboration connection in **TeamForge Home**.
 
+The storage selection is a parent folder, not the actual Unity Project root.
+After the Editor process starts, **Last project sent to Unity** displays the
+canonical local revision folder, including after reopening the Launcher.
+It may be copied or shown in Explorer. This local preference contains only a
+folder path; it does not keep a handoff, authorization, or a ready-to-launch
+action. A removed folder is reported when the user tries to show it. The
+Launcher starts the Editor directly, not through automatic Unity Hub registration.
+For a normally accessible project root, Unity Hub's Projects tab can add an
+existing project from its actual folder; use the exact required Editor version.
+If the Launcher uses a short execution alias for path compatibility, retain that
+verified Launcher workflow instead of assuming direct opening of the long
+canonical path will work. Opening a local folder does not join a session.
+
 If automatic Editor verification fails and the Launcher still offers
 **Choose Unity executable**, select the exact matching Unity version and open
 the verified copy; there is no need to receive it again for that Editor

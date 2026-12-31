@@ -497,6 +497,14 @@ internal static partial class UnityLaunchTests
         f.Wait(task);
         Require(f.Starts == (changeContext ? 0 : 1), "Existing Active did not respect its context.");
         if (changeContext) Require(f.Status.Text == "new public context", "Stale existing preparation overwrote current UI.");
+        var receipt = (TextBox)f.Window.FindName("LastOpenedProjectPath");
+        var panel = (StackPanel)f.Window.FindName("LastOpenedProjectPanel");
+        var stored = ((LauncherStateStore)Get(f.Window, "_stateStore")!).Load();
+        Require(changeContext
+            ? panel.Visibility == Visibility.Collapsed && stored.LastOpenedProjectPath is null
+            : panel.Visibility == Visibility.Visible && receipt.Text == f.Existing.ActivePath && stored.LastOpenedProjectPath == f.Existing.ActivePath,
+            "Only a successful existing-project launch may update the local folder receipt.");
+
         if (!changeContext)
         {
             Require(!f.TokenSeen && !f.LastStartInfo!.Environment.ContainsKey("TEAMFORGE_GUEST_HANDOFF_PATH"),
@@ -860,9 +868,9 @@ internal static partial class UnityLaunchTests
             // Keep the independently owned alias root short enough for the same
             // real path-budget policy; this fixture tests orchestration, not long-root rejection.
             AliasRoot = Path.Combine(Path.GetTempPath(), useTestChild ? "tf 작업" : "tfx-ui", Guid.NewGuid().ToString("N")[..16]);
-            Window = new MainWindow(); // No production Runtime startup, transfer or state saving.
+            var userPaths = new LauncherUserPaths(projects, state, Path.Combine(state, "state.json"));
+            Window = new MainWindow(userPaths); // Isolated preferences, no production Runtime startup or transfer.
             Window.Closed += (_, _) => Closed++;
-            Set(Window, "_userPaths", new LauncherUserPaths(projects, state, Path.Combine(state, "state.json")));
             ((TextBox)Window.FindName("InviteTextBox")).Text = "public original invite";
             ((TextBox)Window.FindName("DestinationTextBox")).Text = projects;
             Set(Window, "_readyProject", Project);

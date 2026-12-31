@@ -113,6 +113,25 @@ internal static partial class UnityLaunchTests
         Require(searches == 1 && selections == 3 && f.Starts == 1 && f.Status.Text.StartsWith($"Unity {Version} started") &&
             !open.IsEnabled && !select.IsEnabled && folder.Text.Length == 0 && details.Text.Length == 0,
             "Manual opening must launch once and clear the completed selection.");
+        var lastPath = (TextBox)f.Window.FindName("LastOpenedProjectPath");
+        var lastPanel = (StackPanel)f.Window.FindName("LastOpenedProjectPanel");
+        Require(lastPanel.Visibility == Visibility.Visible && lastPath.IsReadOnly && lastPath.Text == f.Project.ActivePath,
+            "Closing the ready action must leave the exact canonical local project folder visible.");
+        var stored = ((LauncherStateStore)Get(f.Window, "_stateStore")!).Load();
+        Require(stored.LastOpenedProjectPath == f.Project.ActivePath,
+            "The next Launcher session must be able to recover the canonical path without a handoff.");
+        Require(Get(f.Window, "_pendingAccessCode") is null && Get(f.Window, "_readyProject") is null,
+            "The read-only project receipt must not retain a ready action or access code.");
+        var reopened = new TeamForge.Launcher.MainWindow((LauncherUserPaths)Get(f.Window, "_userPaths")!);
+        try
+        {
+            Require(((StackPanel)reopened.FindName("LastOpenedProjectPanel")).Visibility == Visibility.Visible &&
+                ((TextBox)reopened.FindName("LastOpenedProjectPath")).Text == f.Project.ActivePath &&
+                Get(reopened, "_readyProject") is null && Get(reopened, "_pendingAccessCode") is null &&
+                !((Button)reopened.FindName("OpenUnityButton")).IsEnabled,
+                "A fresh Launcher must find the exact folder without resurrecting session access or a stale launch.");
+        }
+        finally { reopened.Close(); }
         Require(File.ReadAllBytes(saved).SequenceEqual(before), "Opening the new revision changed the earlier Scene.");
         var earlier = (TextBlock)f.Window.FindName("EarlierProjectsText");
         WaitUntil(() => earlier.Visibility == Visibility.Visible, pump, "The earlier version was not mentioned.");
