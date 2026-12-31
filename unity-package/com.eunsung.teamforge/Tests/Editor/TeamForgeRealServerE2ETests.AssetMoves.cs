@@ -215,6 +215,42 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The files of a large Project are read little by little after joining, and nobody waits for that.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsSavedRightAfterJoiningReachesEveryone()
+        {
+            const int Count = 40;
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Ground");
+                for (var index = 0; index < Count; index++) AssetDatabase.CreateAsset(new AnimationClip { frameRate = 60f }, $"{TemporaryFolder}/Early {index}.anim");
+                AssetDatabase.CreateAsset(new TerrainData { size = new Vector3(10f, 5f, 10f) }, TemporaryFolder + "/Early hills.asset");
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-early");
+                yield return Until(() => TeamForgeNewAssets.IsFollowing, "the Session's files");
+                Debug.Log($"All files were read before the first change: {TeamForgeNewAssets.HasReadAll}");
+                for (var index = 0; index < Count; index++)
+                {
+                    var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>($"{live.Folder}/Early {index}.anim");
+                    clip.frameRate = 24f;
+                    EditorUtility.SetDirty(clip);
+                }
+                var hills = AssetDatabase.LoadAssetAtPath<TerrainData>(live.Folder + "/Early hills.asset");
+                hills.size = new Vector3(20f, 5f, 20f);
+                EditorUtility.SetDirty(hills);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => teammate.Files.Where(file => TeamForgeNewAssets.Unpack(file.data).Contains("m_SampleRate: 24")).Select(file => file.asset).Distinct().Count() == Count,
+                    "the clips");
+                yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(live.Folder + "/Early hills.asset")) != null, "the Terrain");
+                yield return Until(() => !TeamForgeNewAssets.HasUnsent, "nothing left to send");
+                for (var index = 0; index < Count; index++) AssetDatabase.DeleteAsset($"{live.Folder}/Early {index}.anim");
+                AssetDatabase.DeleteAsset(live.Folder + "/Early hills.asset");
+            }
+        }
+
         private static void SetRate(string guid, float rate)
         {
             var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(AssetDatabase.GUIDToAssetPath(guid));

@@ -330,10 +330,23 @@ namespace EunSung.TeamForge
                 var guid = ToRead.Dequeue();
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 if (Shared.ContainsKey(guid) || OnlyHere.Contains(guid) || !(TryReadText(path) is { } text)) continue;
-                if (NoteUnread(guid, path)) continue;
-                Shared[guid] = HashOf(text);
-                KeepText(guid, text);
+                if (!NoteUnread(guid, path)) Learn(guid, text);
             }
+        }
+
+        private static void Learn(string guid, string text)
+        {
+            Shared[guid] = HashOf(text);
+            KeepText(guid, text);
+        }
+
+        // Unity is about to save it. In a large Project its turn may not have come yet, and
+        // afterwards nobody can tell what was changed in it.
+        internal static void ReadBeforeSave(string guid, string path)
+        {
+            if (!_known.Contains(guid) || OnlyHere.Contains(guid)) return;
+            if (!IsWhole(path)) TeamForgeMediaAssets.ReadBeforeSave(guid, path);
+            else if (!Shared.ContainsKey(guid) && File.GetLastWriteTimeUtc(path) <= _startedUtc && TryReadText(path) is { } text) Learn(guid, text);
         }
 
         // What it was before is not known, so nobody can tell what this replaces.
@@ -381,7 +394,7 @@ namespace EunSung.TeamForge
 
         internal static bool IsFollowing => _known != null;
 
-        // False for a moment after joining. What is changed before that cannot be shared.
+        // False for a moment after joining. What another program writes before that cannot be shared.
         internal static bool HasReadAll => _known != null && ToRead.Count == 0;
 
         internal static bool IsOnItsWay(string guid) => ToSend.Contains(guid) ||

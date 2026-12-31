@@ -365,6 +365,15 @@ namespace EunSung.TeamForge
             ToRead.Add(guid);
         }
 
+        // A Terrain, for example, that Unity is about to save before its turn came.
+        internal static void ReadBeforeSave(string guid, string path)
+        {
+            if (!_isOn || Shared.ContainsKey(guid) || Changed.Contains(guid) || ToGet.ContainsKey(guid) || Unknown.Contains(guid) || Fresh.Contains(guid) ||
+                !Stamps.ContainsKey(guid) || !TeamForgeMediaFiles.IsData(path) || new FileInfo(path).Length > TeamForgeConnectionService.MaxAssetMediaFileBytes) return;
+            if (TeamForgeMediaFiles.Read(path) is { } version)
+                NoteRead(guid, path, version, TypeNameOf(path) == TeamForgeTerrainMerge.TypeName && TryKeepBase(BaseOf(guid), path));
+        }
+
         // False for a file that is none of these.
         internal static bool Note(string guid, string path, bool isNew)
         {
