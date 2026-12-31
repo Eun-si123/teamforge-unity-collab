@@ -653,11 +653,21 @@ namespace EunSung.TeamForge.Tests
                     foreach (var value in edit.values)
                         if ((!shown.TryGetValue(value.path, out var now) || now.Text != value.value) &&
                             // Where the deletion came first it is empty.
-                            !(now.Text is TeamForgeComponentProperties.Missing or "" && (value.value.Length == 0 || IsDeleted(value.value))))
+                            !(now.Text is TeamForgeComponentProperties.Missing or "" && (value.value.Length == 0 || IsDeleted(value.value))) &&
+                            !(IsDeleted(value.value) && IsInAnotherScene(component, value.path)))
                             return $"{value.path} of '{target.name}' is {now.Text}, not {value.value}";
                 }
             }
             return objects.Count == rows.Count ? null : $"{rows.Count} rows and {objects.Count} objects";
+        }
+
+        // Moved there by whoever has it. Unity does not save that, and TeamForge says that it is not shared.
+        private static bool IsInAnotherScene(Component component, string path)
+        {
+            using var serialized = new SerializedObject(component);
+            var other = serialized.FindProperty(path)?.objectReferenceValue;
+            var target = other is Component one ? one.gameObject : other as GameObject;
+            return target != null && target.scene.IsValid() && target.scene != component.gameObject.scene;
         }
 
         private static Vector3 PositionOf(TeamForgeHierarchyObjectRecord row) =>
