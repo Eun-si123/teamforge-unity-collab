@@ -679,7 +679,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     var guid = AssetDatabase.AssetPathToGUID(path);
                     // One that was set aside for whoever changed the same file.
-                    if (!TeamForgeNewAssets.IsCopy(guid)) text.Append($"{path} {guid} {(path.EndsWith(".txt") ? File.ReadAllText(path) : ValuesOf(AssetDatabase.LoadMainAssetAtPath(path)))}\n");
+                    if (!TeamForgeNewAssets.IsCopy(guid)) text.Append($"{path} {guid} {(path.EndsWith(".txt") ? File.ReadAllText(path).Replace('\n', '|') : ValuesOf(AssetDatabase.LoadMainAssetAtPath(path)))}\n");
                 }
             if (round.HasMore) AddMore(text, round, Add);
             return text.ToString();
