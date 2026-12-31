@@ -125,7 +125,7 @@ namespace EunSung.TeamForge.Tests
         {
             var settings = TeamForgeConnectionSettings.instance;
             settings.EnsureDefaults();
-            var previous = (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine, settings.HostedSessionId);
+            var previous = (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine, settings.HostedSessionId, settings.HostedSessionDescriptorHash);
             try
             {
                 settings.UserId = "kept";
@@ -138,15 +138,41 @@ namespace EunSung.TeamForge.Tests
 
                 settings.UserMachine = "another PC";
                 settings.HostedSessionId = "their-session";
+                settings.HostedSessionDescriptorHash = new string('a', 64);
                 settings.EnsureDefaults();
                 Assert.That(settings.UserId, Is.Not.EqualTo("kept").And.Not.Empty);
                 Assert.That(settings.UserName, Is.Not.EqualTo("Someone").And.Not.Empty);
                 Assert.That(settings.HostedSessionId, Is.Empty, "The other PC was the Host of it.");
+                Assert.That(settings.HostedSessionDescriptorHash, Is.Empty);
             }
             finally
             {
-                (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine, settings.HostedSessionId) = previous;
+                (settings.UserId, settings.UserName, settings.UserColorHtml, settings.UserMachine, settings.HostedSessionId, settings.HostedSessionDescriptorHash) = previous;
             }
+        }
+
+        [Test]
+        public void LastHostedSessionSurvivesFailedPublicationButCannotResumeAgainstNewBaseline()
+        {
+            var approvedA = new string('a', 64);
+            var publishedB = new string('b', 64);
+            // Upgrade from existing UserSettings and persist the approved pointer
+            // before sending the new publication request.
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", "", approvedA, false), Is.EqualTo("session-a"));
+            var kept = TeamForgeHostFlow.RetainHostedSessionDuringStart("session-a", "", approvedA, false, true);
+            Assert.That(kept, Is.EqualTo(("session-a", approvedA)));
+            // The failed/aborted request leaves the saved values intact. A
+            // fresh review of A offers Continue; a fresh review of B does not.
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession(kept.sessionId, kept.descriptorHash, approvedA, false),
+                Is.EqualTo("session-a"));
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession(kept.sessionId, kept.descriptorHash, publishedB, false),
+                Is.Empty);
+            Assert.That(TeamForgeHostFlow.RetainHostedSessionDuringStart(kept.sessionId, kept.descriptorHash,
+                publishedB, false, true), Is.EqualTo(kept), "Do not delete the old recovery pointer just for reviewing B.");
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", approvedA, approvedA, true), Is.Empty);
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", approvedA, "", false), Is.Empty);
+            Assert.That(TeamForgeHostFlow.RetainHostedSessionDuringStart("legacy", "", "", false, true),
+                Is.EqualTo(("", "")), "An unscoped legacy pointer must not be attached to an unknown new publication.");
         }
 
         [TestCase("external_local_package")]

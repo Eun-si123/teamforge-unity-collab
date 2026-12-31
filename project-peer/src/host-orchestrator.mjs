@@ -675,6 +675,8 @@ export class TeamForgeHostOrchestrator {
         state: "awaiting_publish_confirmation",
         planId,
         reviewFingerprint: plan.fingerprint,
+        // This is the verified approved publication, not the proposed new one.
+        previousBaselineDescriptorHash: plan.previousPublication?.descriptor.descriptorHash ?? "",
         review: publicPublishReview(plan.review),
       });
     } catch (error) {

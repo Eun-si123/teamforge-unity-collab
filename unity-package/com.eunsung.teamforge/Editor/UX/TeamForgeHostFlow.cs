@@ -117,6 +117,7 @@ namespace EunSung.TeamForge
             public string state;
             public string planId;
             public string reviewFingerprint;
+            public string previousBaselineDescriptorHash;
             public Review review;
             public Failure failure;
             public Failure[] failures;
@@ -407,8 +408,11 @@ namespace EunSung.TeamForge
                     plan.review.reuseExistingBaseline
                         ? T("Review the existing approved Baseline before starting its verified Seed.", "바뀐 파일이 없습니다. 열린 창에서 시작할지 골라 주세요.")
                         : T("Review the saved source changes before publishing.", "열린 창에서 무엇을 보내는지 확인해 주세요."));
-                var lastSessionId = plan.review.firstPublish ? string.Empty
-                    : TeamForgeConnectionService.Settings.HostedSessionId?.Trim() ?? string.Empty;
+                var originalHostSettings = TeamForgeConnectionService.Settings;
+                var originalHostedId = originalHostSettings.HostedSessionId;
+                var originalHostedHash = originalHostSettings.HostedSessionDescriptorHash;
+                var lastSessionId = ReviewedHostedSession(originalHostedId, originalHostedHash,
+                    plan.previousBaselineDescriptorHash, plan.review.firstPublish);
                 var continuedSessionId = string.Empty;
                 bool approved;
                 if (lastSessionId.Length != 0)
@@ -424,7 +428,11 @@ namespace EunSung.TeamForge
                         plan.review.reuseExistingBaseline
                             ? T("TeamForge Existing Baseline Review", "TeamForge: 바뀐 파일 없음")
                             : T("TeamForge Publish Review", "TeamForge: 보낼 파일 확인"),
-                        PublishReviewText(plan.review),
+                        PublishReviewText(plan.review) + (!plan.review.firstPublish &&
+                            !string.IsNullOrWhiteSpace(originalHostedId) && lastSessionId.Length == 0
+                            ? "\n\n" + T("The last Session could not be matched to this approved Baseline. Starting now will not resume it.",
+                                "지난 세션이 현재 승인된 버전과 일치하는지 확인하지 못했습니다. 지금 시작하면 그 세션을 이어서 열지 않습니다.")
+                            : string.Empty),
                         plan.review.reuseExistingBaseline ? T("Start Existing Baseline", "시작") : T("Publish & Start", "공유하고 시작"),
                         T("Cancel", "취소"));
                 }
@@ -438,6 +446,14 @@ namespace EunSung.TeamForge
 
                 var currentSettings = TeamForgeConnectionService.Settings;
                 currentSettings.EnsureDefaults();
+                if (!string.Equals(currentSettings.HostedSessionId, originalHostedId, StringComparison.Ordinal) ||
+                    !string.Equals(currentSettings.HostedSessionDescriptorHash, originalHostedHash, StringComparison.Ordinal))
+                {
+                    SetState(TeamForgeHostFlowState.NeedsAction,
+                        T("The last hosted Session changed during review. Start collaboration again.",
+                            "검토 중 지난 호스트 세션 정보가 바뀌었습니다. 다시 협업을 시작하세요."));
+                    return;
+                }
                 if (continuedSessionId.Length != 0)
                 {
                     // It has the Project files that it started from. What was saved since goes to
@@ -487,10 +503,18 @@ namespace EunSung.TeamForge
                     SetState(TeamForgeHostFlowState.NeedsAction, firewallError);
                     return;
                 }
-                if (!plan.review.reuseExistingBaseline)
+                // Persist the previous Session and its approved Baseline together.
+                // A failed or interrupted new publication leaves this pointer intact.
+                // A subsequent plan must prove that the OLD Baseline is still approved
+                // before the normal Continue Session choice can use it.
+                var retained = RetainHostedSessionDuringStart(currentSettings.HostedSessionId,
+                    currentSettings.HostedSessionDescriptorHash, plan.previousBaselineDescriptorHash,
+                    plan.review.firstPublish, !plan.review.reuseExistingBaseline);
+                if (!string.Equals(retained.sessionId, currentSettings.HostedSessionId, StringComparison.Ordinal) ||
+                    !string.Equals(retained.descriptorHash, currentSettings.HostedSessionDescriptorHash, StringComparison.Ordinal))
                 {
-                    // The last Session belongs to the files before these.
-                    currentSettings.HostedSessionId = string.Empty;
+                    currentSettings.HostedSessionId = retained.sessionId;
+                    currentSettings.HostedSessionDescriptorHash = retained.descriptorHash;
                     currentSettings.SaveSettings();
                 }
                 var ready = await SendAsync("commitHost", new Arguments
@@ -604,6 +628,7 @@ namespace EunSung.TeamForge
                 _runningLanSeedPort = ready.seed.port;
                 _ownedHostRoute = launchRoute;
                 currentSettings.HostedSessionId = exportedSettings.sessionId;
+                currentSettings.HostedSessionDescriptorHash = ready.baseline.descriptorHash ?? string.Empty;
                 currentSettings.SaveSettings();
                 PinCheckpointPreview(launchPath, ready.baseline, exportedSettings.projectUuid);
                 if (ready.previousSessionArchived)
@@ -663,6 +688,30 @@ namespace EunSung.TeamForge
                 _workflowRunning = false;
                 Changed?.Invoke();
             }
+        }
+
+        internal static string ReviewedHostedSession(string sessionId, string pinnedHash,
+            string previousHash, bool firstPublish)
+        {
+            if (firstPublish || string.IsNullOrWhiteSpace(sessionId) ||
+                !TeamForgeProjectValidation.TryValidateSha256(previousHash, "Previous Baseline", out _))
+                return string.Empty;
+            // Legacy local settings have no pin. Bind them only to the approved
+            // previous Baseline exposed by this review, before crossing commitHost.
+            return string.IsNullOrEmpty(pinnedHash) || string.Equals(pinnedHash, previousHash, StringComparison.Ordinal)
+                ? sessionId.Trim() : string.Empty;
+        }
+
+        internal static (string sessionId, string descriptorHash) RetainHostedSessionDuringStart(
+            string sessionId, string pinnedHash, string previousHash, bool firstPublish, bool newPublication)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId)) return (string.Empty, string.Empty);
+            if (!string.IsNullOrEmpty(pinnedHash)) return (sessionId, pinnedHash);
+            if (ReviewedHostedSession(sessionId, pinnedHash, previousHash, firstPublish).Length != 0)
+                return (sessionId, previousHash);
+            // Older bridges or missing provenance cannot safely preserve an unscoped
+            // pointer across publication: it could be mistaken for the new Baseline.
+            return newPublication ? (string.Empty, string.Empty) : (sessionId, string.Empty);
         }
 
         internal static bool CanStopCollaboration
