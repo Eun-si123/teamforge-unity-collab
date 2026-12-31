@@ -1253,7 +1253,7 @@ export class ProjectPeerEngine {
         } catch { /* Diagnostics must not interrupt live transfers. */ }
       }
     });
-    const withLiveSeedRetry = async operation => {
+    const withLiveSeedRetry = async (operation, { allowCachedOnly = false } = {}) => {
       // Seeds already offered to this operation. A later round runs only after
       // the exact publication shows a source or coverage the Guest did not
       // have, so a departed Seed never returns and no round repeats unchanged.
@@ -1262,11 +1262,12 @@ export class ProjectPeerEngine {
         const seeds = availableSeeds();
         for (const peer of seeds) offered.set(peer.connectionId, peer);
         let failure;
-        if (seeds.length > 0) {
+        if (seeds.length > 0 || allowCachedOnly) {
           try {
             return await operation(seeds);
           } catch (error) {
-            if (!coordinator || error?.code !== "direct_transfer_unavailable") throw error;
+            if (!coordinator || (error?.code !== "direct_transfer_unavailable" &&
+                !(allowCachedOnly && seeds.length === 0 && error?.code === "baseline_unavailable"))) throw error;
             throwIfDownloadCancelled(signal);
             failure = error;
           }
@@ -1299,7 +1300,31 @@ export class ProjectPeerEngine {
       onProgress,
       onDiagnostic,
     });
-    const discovered = await withLiveSeedRetry(seeds => downloader.discover({
+    const managed = new ManagedProjectStore({
+      managedRoot: this.managedRoot,
+      projectUuid: project.projectUuid,
+      chunkStore: store,
+    });
+    // An already activated, exact signed revision does not need another Seed
+    // solely to fetch the same metadata. A live matching Coordinator and its
+    // signed invite are still required; a disconnected Coordinator or Session
+    // that does not match the invite never gains this route. The downloader verifies every cached chunk.
+    let cachedCurrent;
+    if (!reuse && coordinator && invite && coordinator.sessionId === effectiveSessionId &&
+        invite.sessionId === effectiveSessionId && invite.projectId === projectId &&
+        invite.projectUuid === project.projectUuid && availableSeeds().length === 0) {
+      const current = await managed.validatedCurrent();
+      throwIfDownloadCancelled(signal);
+      assertSelectedBaseline(coordinator.snapshot);
+      if (current && matchesSelectedBaseline(current.descriptor)) {
+        validateDescriptor(current.descriptor, {
+          expectedProjectUuid: project.projectUuid, expectedManifestHash: baseline.manifestHash,
+          trustedOwnerKeyId: invite.ownerKeyId,
+        });
+        cachedCurrent = current;
+      }
+    }
+    const discovered = cachedCurrent ?? await withLiveSeedRetry(seeds => downloader.discover({
       seeds,
       projectId,
       projectUuid: project.projectUuid,
@@ -1314,18 +1339,24 @@ export class ProjectPeerEngine {
       fail("project_update_stale", "The direct Seed does not match the exact Coordinator Baseline.");
     }
     assertPublicationMetadataFits({ manifest, descriptor });
-    const managed = new ManagedProjectStore({
-      managedRoot: this.managedRoot,
-      projectUuid: project.projectUuid,
-      chunkStore: store,
-    });
     // The first receive and retries have the same publication boundary as
     // reviewed updates. A disconnected Coordinator has no current snapshot.
     const verifyActivationPublication = () => assertSelectedBaseline(coordinator ? coordinator.snapshot : snapshot);
-    let expectedCurrent;
+    const verifyCachedReentry = cachedCurrent ? async () => {
+      throwIfDownloadCancelled(signal);
+      verifyActivationPublication();
+      const latest = await managed.current();
+      if (!latest || ["projectUuid", "baselineRevision", "manifestHash", "descriptorHash", "publisherKeyId",
+        "activePath", "activeRelativePath", "activatedAtUnixMs"].some(key => latest[key] !== cachedCurrent[key])) {
+        fail("project_update_stale", "The verified local Project changed before it could be reopened.");
+      }
+      throwIfDownloadCancelled(signal);
+      verifyActivationPublication();
+    } : undefined;
+    let expectedCurrent = cachedCurrent;
     let verifyReviewedBaseline;
     if (reviewProjectUpdate || reuse) {
-      expectedCurrent = await managed.validatedCurrent();
+      expectedCurrent = cachedCurrent ?? await managed.validatedCurrent();
       throwIfDownloadCancelled(signal);
       if (expectedCurrent && !matchesSelectedBaseline(expectedCurrent.descriptor)) {
         if (expectedCurrent.descriptor.projectId !== projectId ||
@@ -1353,8 +1384,12 @@ export class ProjectPeerEngine {
       matchingCopy = await prepareMatchingCopyCache({
         selectedProjectRoot: selectedCopyRoot, managedRoot: this.managedRoot, cache: store,
         trustedOwnerKeyId: invite.ownerKeyId, expectedBaseline: descriptor, descriptor, manifest,
-        maximumScanBytes: 16 * MAXIMUM_CHUNK_SIZE,
-        maximumBufferedBytes: 2 * MAXIMUM_CHUNK_SIZE,
+        // Read at most the selected signed Baseline's total size, not a fixed
+        // project-size ceiling. The donor buffer is still bounded; larger
+        // matching content is streamed to the verified cache in a second pass.
+        maximumScanBytes: manifest.totalBytes,
+        maximumBufferedBytes: Math.min(manifest.totalBytes, 2 * MAXIMUM_CHUNK_SIZE),
+        streamRemaining: true,
         isSelectedBaselineCurrent: () => {
           verifyActivationPublication();
           return true;
@@ -1419,12 +1454,15 @@ export class ProjectPeerEngine {
 
     try {
       schedulePartialAudit(0);
-      const download = await withLiveSeedRetry(seeds => downloader.download({ manifest, seeds, sessionId: effectiveSessionId, signal }));
+      const download = await withLiveSeedRetry(seeds => downloader.download({
+        manifest, seeds, sessionId: effectiveSessionId, signal, allowCachedOnly: Boolean(cachedCurrent),
+      }), { allowCachedOnly: Boolean(cachedCurrent) });
       stopPartialUpdates();
       throwIfDownloadCancelled(signal);
       if (coordinator) {
         // A successful HTTP transfer does not imply the live registry survived.
-        assertCoordinatorView(coordinator.snapshot);
+        if (cachedCurrent) assertSelectedBaseline(coordinator.snapshot);
+        else assertCoordinatorView(coordinator.snapshot);
         await coordinator.announce({
           descriptor,
           completeBaseline: true,
@@ -1451,8 +1489,10 @@ export class ProjectPeerEngine {
         signal,
         sourcePeers: download.peers.filter((peer) => peer.successes > 0).map((peer) => peer.id),
       });
+      if (verifyCachedReentry) await verifyCachedReentry();
       return {
         project, descriptor, manifest, download, activation, partialServer, endpoint, transferToken,
+        ...(verifyCachedReentry ? { verifyCachedReentry } : {}),
         ...(reuse ? { matchingCopy } : {}),
       };
     } catch (error) {

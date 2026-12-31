@@ -39,7 +39,7 @@ const FRIENDLY_ERRORS = Object.freeze({
     "Choose a copy of the signed revision or retry without reusing local files.",
   ],
   matching_copy_scan_limit: [
-    "The selected copy exceeded the pilot's verification budget.",
+    "The selected copy could not be checked within the signed Baseline's scan budget.",
     "Retry without reusing local files.",
   ],
 
@@ -984,6 +984,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
           throw new TeamForgePeerError("publisher_not_trusted", "Publisher fingerprint approval was declined.");
         }
       }
+      if (synced.verifyCachedReentry) await synced.verifyCachedReentry();
       let handoff = { handoffPath: "", handoffSha256: "" };
       if (envelope && sessionJoin) {
         this.#assertContinuing(active);
@@ -1015,6 +1016,7 @@ export class TeamForgeGuestOrchestrator extends EventEmitter {
         }
         try {
           this.#assertContinuing(active);
+          if (synced.verifyCachedReentry) await synced.verifyCachedReentry();
         } catch (error) {
           try {
             await removeInterruptedGuestHandoff(active.guestStateRoot, handoff);

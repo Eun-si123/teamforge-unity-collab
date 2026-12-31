@@ -135,7 +135,7 @@ TeamForge intentionally avoids treating an arbitrary partially downloaded direct
 
 ### Resume is verification-aware
 
-When transfer is interrupted, TeamForge can reuse already verified content where the transfer contract allows it. Reuse does not mean “trust whatever file happens to be on disk”; hashes and the activation contract remain authoritative.
+When transfer is interrupted, TeamForge can reuse already verified content where the transfer contract allows it. Reuse does not mean “trust whatever file happens to be on disk”; hashes and the activation contract remain authoritative. An explicitly selected matching Project copy may contribute verified chunks to the separate managed cache; large matching files are streamed with bounded buffers rather than skipped just because they exceed the buffer. Only signed matching bytes are reused; the selected copy is never modified. The scan is bounded by the signed Baseline size, so larger or otherwise unverified local files can still require transfer. A previously activated Project can prepare to reopen the exact same live signed Baseline without another Seed if its complete cached content is still verified. This requires the matching live Coordinator and verified invite; it is not offline session access or proof a Unity editor has joined.
 
 ## What happens when someone edits a supported Scene object
 
