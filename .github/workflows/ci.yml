@@ -1,12 +1,610 @@
 name: CI
-# A rehearsal on a trial branch only: builds the package as a release would and publishes nothing.
+
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  change-scope:
+    name: Change scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.classify.outputs.heavy }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "heavy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            scope_base="$PR_BASE"
+            # GitHub checks out the proposed merge. Compare that exact tree
+            # with its verified base, not two divergent branch tips.
+            if [[ "$(git rev-parse HEAD)" != "$PUSH_SHA" ||
+                  "$(git rev-parse HEAD^1 2>/dev/null || true)" != "$PR_BASE" ||
+                  "$(git rev-parse HEAD^2 2>/dev/null || true)" != "$PR_HEAD" ]]; then
+              echo "::warning::Unexpected PR merge parents; run full validation."
+              echo "heavy=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git diff --no-renames --name-only "$PR_BASE" HEAD > changed-files.txt
+          elif [[ "$EVENT_NAME" == "push" && -n "$PUSH_BEFORE" && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
+            if [[ "$(git rev-parse HEAD)" == "$PUSH_SHA" ]] &&
+               git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null &&
+               git merge-base --is-ancestor "$PUSH_BEFORE" "$PUSH_SHA"; then
+              scope_base="$PUSH_BEFORE"
+              git diff --no-renames --name-only "$PUSH_BEFORE" "$PUSH_SHA" > changed-files.txt
+            else
+              echo "::warning::Push checkout or ancestor is unavailable; run full validation."
+              echo "heavy=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            echo "heavy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Check Git object types and modes as well as names. Only regular,
+          # non-executable Markdown and an existing regular lock qualify.
+          heavy=true
+          standards_lock=false
+          if classification="$(python3 - "$scope_base" <<'PYCLASSIFY'
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output([
+              'git', 'diff', '--no-renames', '--ignore-submodules=none', '--raw', '-z', sys.argv[1], 'HEAD'
+          ])
+          fields = raw.split(b'\0')
+          if not raw or fields.pop() != b'' or len(fields) % 2:
+              sys.exit(1)
+          lock = False
+          allowed = {(b'000000', b'100644', b'A'),
+                     (b'100644', b'000000', b'D'),
+                     (b'100644', b'100644', b'M')}
+          for record, path in zip(fields[::2], fields[1::2]):
+              old, new, _, _, status = record.split()
+              if (old.removeprefix(b':'), new, status) not in allowed:
+                  sys.exit(1)
+              if path == b'.agents/standards-lock.json' and status == b'M':
+                  lock = True
+              elif not path.endswith(b'.md'):
+                  sys.exit(1)
+              elif path == b'AGENTS.md' or path.startswith(b'.agents/skills/'):
+                  lock = True
+          print('lock' if lock else 'markdown')
+          PYCLASSIFY
+          )"; then
+            case "$classification" in
+              lock) heavy=false; standards_lock=true ;;
+              markdown) heavy=false ;;
+            esac
+          fi
+
+          # The lock describes agent guidance, not runtime input. Only a
+          # verified managed guidance update follows the existing docs-only
+          # path. Any checker/config/source change still runs all product CI.
+          if [[ "$heavy" == false && "$standards_lock" == true ]]; then
+            if checker="$(mktemp "$RUNNER_TEMP/standards-check.XXXXXX.py")" &&
+               git show "$scope_base:.agents/check_standards.py" > "$checker" &&
+               python3 "$checker" .; then
+              echo "Managed guidance integrity verified with base checker; product source unchanged."
+            else
+              echo "::warning::Unable to verify managed guidance; run full product validation."
+              heavy=true
+            fi
+          fi
+
+          echo "Changed files:"
+          cat changed-files.txt || true
+          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+
+  source-contract:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Public source contract (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+
+      - name: Validate GitHub Actions policy
+        run: npm run validate:workflows
+
+      - name: Test resolved Docker Compose security defaults
+        run: python3 scripts/test_compose_defaults.py
+
+      - name: Test release C# source contract
+        run: node --test scripts/release-csharp-contract.test.mjs scripts/private-storage-runtime.test.mjs
+
+      - name: Test WP6 NUnit evidence parser and fail-closed XML fixtures
+        run: python3 -m unittest discover -s scripts -p test_verify_wp6_editmode_results.py
+      - name: Test bounded Unity license retry decisions
+        run: python3 -m unittest discover -s scripts -p test_unity_license_retry.py
+      - name: Test production Collider E2E evidence rejection paths
+        run: python3 -m unittest discover -s scripts -p test_verify_component_e2e_results.py
+      - name: Test production Collider lifecycle evidence rejection paths
+        run: python3 -m unittest discover -s scripts -p test_verify_component_structure_e2e_results.py
+
+      - name: Test Agent identity CLI on the checked-out revision
+        run: node --test scripts/preflight-push-identity.test.mjs
+
+      - name: Test candidate commit attribution snapshot binding offline
+        run: node scripts/check-commit-identity.mjs --self-test
+
+      - name: Validate Test Lab scenario contract and regressions
+        run: |
+          npm run testlab:validate
+          npm run test:testlab
+
+      - name: Validate public source and current documentation contract
+        run: npm run validate
+
+      - name: Test read-only agent work queue and archival regression
+        run: npm run test:agent-queue
+
+      - name: Verify localized document reviewed-source pins
+        run: python3 scripts/verify_localized_doc_revisions.py .
+
+  server:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Server (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            project-peer/package-lock.json
+
+      - name: Install locked integration dependencies
+        run: npm run install:all
+
+      - name: Syntax and source checks
+        run: npm --prefix server run check
+
+      - name: Run tests
+        run: npm --prefix server test
+
+      - name: Measure coverage (informational)
+        continue-on-error: true
+        run: |
+          mkdir -p test-results/coverage
+          npm --prefix server run test:coverage > test-results/coverage/server.lcov
+
+      - name: Upload server coverage evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-node24-coverage
+          path: test-results/coverage/server.lcov
+          if-no-files-found: warn
+          retention-days: 14
+
+  project-peer:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Project Peer (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            project-peer/package-lock.json
+
+      - name: Install locked integration dependencies
+        run: npm run install:all
+
+      - name: Source and policy checks
+        run: npm --prefix project-peer run check
+
+      - name: Setup .NET 10 for the existing Host–Guest–Core crossover
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.303'
+
+      - name: Build Launcher Core crossover probe
+        run: dotnet build launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
+
+      - name: Run tests
+        run: |
+          export TF_CROSSOVER_PROBE="$GITHUB_WORKSPACE/launcher/tests/TeamForge.Launcher.Core.Tests/bin/Release/net10.0/TeamForge.Launcher.Core.Tests"
+          test -x "$TF_CROSSOVER_PROBE"
+          set -o pipefail
+          npm --prefix project-peer test | tee "$RUNNER_TEMP/teamforge-project-peer-tests.log"
+          grep -F "REAL_GENERATION_CROSS:" "$RUNNER_TEMP/teamforge-project-peer-tests.log"
+          grep -F "PRIVATE_RECOVERED_B_CORE_CROSS:" "$RUNNER_TEMP/teamforge-project-peer-tests.log"
+
+      - name: Validate physical field-runner source fixtures
+        run: npm run test:field-two-pc
+
+      - name: Validate physical Unity-vs-Peer harness source tests
+        run: npm run test:field-realtime
+
+      - name: Measure coverage (informational)
+        continue-on-error: true
+        run: |
+          mkdir -p test-results/coverage
+          npm --prefix project-peer run test:coverage > test-results/coverage/project-peer.lcov
+
+      - name: Upload Project Peer coverage evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: project-peer-node24-coverage
+          path: test-results/coverage/project-peer.lcov
+          if-no-files-found: warn
+          retention-days: 14
+
+  server-node22:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Server compatibility (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.2'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            project-peer/package-lock.json
+
+      - name: Install locked integration dependencies
+        run: npm run install:all
+
+      - name: Syntax and source checks
+        run: npm --prefix server run check
+
+      - name: Run tests
+        run: npm --prefix server test
+
+  realtime-transport-recovery-windows:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Realtime transport recovery (Windows / Node ${{ matrix.node }})
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.23.2', '24.19.0']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            project-peer/package-lock.json
+
+      - name: Install locked integration dependencies
+        run: npm run install:all
+
+      - name: Run isolated realtime transport faults and authoritative rejoin
+        run: node --test --test-reporter=spec server/test/realtime-transport-recovery.test.mjs
+
+      - name: Reopen durable SQLite Sessions after a Coordinator process loss
+        run: node --test --test-reporter=spec server/test/durable-session-store.test.mjs server/test/primitive-collaboration.test.mjs
+
+  project-peer-node22:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Project Peer compatibility (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.23.2'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            project-peer/package-lock.json
+
+      - name: Install locked integration dependencies
+        run: npm run install:all
+
+      - name: Source and policy checks
+        run: npm --prefix project-peer run check
+
+      - name: Run tests
+        run: npm --prefix project-peer test
+
+  project-peer-windows-identity:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Project Peer identity recovery (Windows / Node ${{ matrix.node }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.19.0', '22.23.2']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            project-peer/package-lock.json
+
+      - name: Validate Test Lab execution and preflight on Windows
+        run: npm run test:testlab
+
+      - name: Install locked integration dependencies
+        run: npm run install:all
+
+      - name: Source and policy checks
+        run: npm --prefix project-peer run check
+
+      - name: Verify Unity package metadata preflight on Windows
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "preflight CLI catches missing or malformed Unity package metadata before Host publication" project-peer/test/unified-preflight.test.mjs
+
+      - name: Verify Publish discovery closes on Windows
+        run: node --test --test-reporter=spec project-peer/test/publish-discovery-cleanup.test.mjs
+
+      - name: Verify pinned Unity ProjectVersion reads on Windows
+        run: node --test --test-reporter=spec project-peer/test/unity-version-file-safety.test.mjs
+
+      - name: Verify pinned Publish Manifest source reads on Windows
+        run: node --test --test-reporter=spec project-peer/test/manifest-source-safety.test.mjs project-peer/test/manifest-path.test.mjs project-peer/test/owner-json-scan.test.mjs project-peer/test/unity-import-cache.test.mjs
+
+      - name: Verify denied chunk publication has matching bytes on Windows
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "Windows rename denial accepts only an already verified concurrent chunk" project-peer/test/content-store.test.mjs
+
+      - name: Verify Guest trust pinned read and redirected-root safety on Windows
+        run: node --test --test-reporter=spec project-peer/test/guest-trust-read-race.test.mjs project-peer/test/guest-safety.test.mjs
+
+      - name: Verify Project identity and interrupted activation recovery on Windows
+        run: node --test --test-reporter=spec project-peer/test/project-identity-concurrency.test.mjs project-peer/test/process-bound-lock.test.mjs project-peer/test/orphan-active-activation.test.mjs
+
+      - name: Verify signed empty Asset folder transfer on Windows
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "signed Project transfer preserves nested empty Asset folders and their GUIDs across updates (#674)" project-peer/test/project-transfer-integration.test.mjs
+
+      - name: Verify opt-in Guest copy reuse and Publisher approval on Windows
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust" project-peer/test/matching-copy-preview.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses small verified files and downloads skipped content when the copy exceeds 64 MiB" project-peer/test/matching-copy-preview.test.mjs
+
+      - name: Verify the Launcher matching-copy receive and stale Host gate on Windows
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "Guest bridge preflights a transient chosen copy before any Guest state writes and retains trust and handoff" project-peer/test/guest-refresh.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/test-lab-verified-node-tests.mjs --exact "a real Host republish while the selected copy is being read blocks cache reuse and activation" project-peer/test/guest-refresh.test.mjs
+
+      - name: Verify bounded Guest Launcher NDJSON input on Windows
+        run: node --test --test-reporter=spec project-peer/test/guest-bridge.test.mjs
+
+      - name: Verify Guest cancellation and Project record restoration on Windows
+        shell: bash
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "cancelling the Guest bridge before its first chunk allows an explicit receive on the same child" project-peer/test/guest-refresh.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Guest receives beside a damaged sibling and reopens after target repair (#678)" project-peer/test/guest-refresh.test.mjs
+
+      - name: Verify bounded Host NDJSON bridge on Windows
+        run: node --test --test-reporter=spec project-peer/test/host-orchestrator-cli-json-error.test.mjs
+
+      - name: Verify Host Session archive after a real SQLite writer loss on Windows
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "Host archives the committed SQLite WAL after writer loss and leaves the next Session independent" project-peer/test/host-durable-archive-wal.test.mjs
+
+      - name: Verify owned Coordinator pause, cancel and A restart on Windows
+        run: node scripts/test-lab-verified-node-tests.mjs --exact "M5 owned Coordinator pause cancel and controlled close preserve A across restart" project-peer/test/host-orchestrator.test.mjs
+
+      - name: Verify owned Host and Seed startup cleanup on Windows
+        run: node --test --test-reporter=spec project-peer/test/process-seed-startup-cleanup.test.mjs project-peer/test/process-startup-cleanup.test.mjs project-peer/test/host-stop-unconfirmed-child.test.mjs
+
+      - name: Verify bounded owned Seed availability and repair on Windows
+        shell: bash
+        run: |
+          node scripts/test-lab-verified-node-tests.mjs --exact "#745 Ready Host refuses repeat publication without disturbing the owned Seed" project-peer/test/host-orchestrator.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Host and Coordinator reflect verified owned Seed loss, corruption, and repair (#666)" project-peer/test/host-orchestrator.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Seed audit rotates with a ceiling on chunks and signed bytes per pass (#666)" project-peer/test/seed-availability.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "unreadable chunks stay unavailable and disconnected reads cannot restore availability (#666)" project-peer/test/seed-availability.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "Seed re-verifies after restart and replaces an unacknowledged registration (#666)" project-peer/test/server-engine-e2e.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "WP4 Host rejects a prior cached Scene fingerprint after a reviewed Scene source change" project-peer/test/host-orchestrator.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "same signed Host generation takes over another endpoint after its owner stops" project-peer/test/host-orchestrator.test.mjs
+
+      - name: Verify publication approval and metadata crash recovery on Windows
+        run: node --test --test-reporter=spec project-peer/test/publication-recovery.test.mjs project-peer/test/publication-metadata.test.mjs
+
+      - name: Verify concurrent Peer client identity on Windows
+        run: node --test --test-reporter=spec project-peer/test/peer-client-identity.test.mjs
+
+      - name: Verify failed Chunk write cleanup on Windows
+        run: node --test --test-reporter=spec project-peer/test/content-store.test.mjs
+
+      - name: Validate physical two-PC field-runner source safety on Windows
+        run: npm run test:field-two-pc
+
+      - name: Validate physical Unity-vs-Peer harness source tests on Windows
+        run: npm run test:field-realtime
+
+      - name: Verify read-only Host LAN diagnostics with mocked Windows queries
+        run: node --test --test-reporter=spec project-peer/test/host-lan-diagnostics.test.mjs
+
+  launcher-js:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Launcher runtime loader (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+
+      - name: Check runtime loader syntax
+        run: node --check launcher/runtime-loader.mjs
+
+      - name: Check site locale runtime syntax
+        run: node --check site/locale-picker.js
+
+      - name: Run locale picker behavior tests
+        run: node --test --test-reporter=spec site/locale-picker.test.mjs site/i18n.test.mjs
+
+      - name: Run runtime loader tests
+        run: node --test --test-reporter=spec launcher/test/runtime-loader.test.mjs
+
+  launcher-dotnet:
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.heavy != 'false') }}
+    name: Launcher (.NET 10 / Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.303'
+
+      - name: Run launcher core tests
+        run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release
+
+      - name: Setup pinned Node.js for the native storage cross-runtime test
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+
+      - name: Install locked integration dependencies
+        run: npm run install:all
+
+      - name: Run Windows access-code UI tests
+        run: dotnet run --project launcher/tests/TeamForge.Launcher.Ui.Tests/TeamForge.Launcher.Ui.Tests.csproj -c Release -- --signed-guest
+
+      - name: Verify real Node private storage pipe on Windows
+        run: dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross
+
+      - name: Validate published self-contained Windows private storage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Build only the existing Runtime~ layout in this disposable CI checkout.
+          # No Launcher release ZIP, artifact publication or deployment.
+          $contract = Get-Content -LiteralPath release-contract.json -Raw | ConvertFrom-Json
+          $archive = Join-Path $env:RUNNER_TEMP $contract.node.sourceArchive
+          $extract = Join-Path $env:RUNNER_TEMP 'teamforge-private-node'
+          Invoke-WebRequest -Uri ("https://nodejs.org/dist/v"+$contract.node.version+"/"+$contract.node.sourceArchive) -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne $contract.node.sourceArchiveSha256) { throw 'Node archive pin mismatch.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract
+          $nodeRoot = Join-Path $extract ([IO.Path]::GetFileNameWithoutExtension($contract.node.sourceArchive))
+          node scripts/build-runtime-bundle.mjs --node-root $nodeRoot --node-archive $archive
+          node scripts/verify-runtime-bundle.mjs --packaged
+          $runtime = (Resolve-Path -LiteralPath 'unity-package/com.eunsung.teamforge/Runtime~').Path
+          $helper = Join-Path $runtime 'platforms/win-x64/private-storage/TeamForge.PrivateStorage.exe'
+          $bundledNode = Join-Path $runtime 'platforms/win-x64/node.exe'
+          dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-published $helper $bundledNode
+          $pinSource = Get-Content -LiteralPath 'unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeRuntimeManifest.g.cs' -Raw
+          if ($pinSource -notmatch 'ExpectedSha256 = "([a-f0-9]{64})"') { throw 'Missing compiled Runtime pin.' }
+          $pin = $Matches[1]
+          dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-bundle $runtime $bundledNode $pin
+
+      - name: Validate Unity result handling on Windows PowerShell
+        shell: powershell
+        run: ./scripts/test-teamforge-unity-results.ps1
+
+      - name: Verify bounded release archive stream reads
+        shell: pwsh
+        run: ./scripts/test-bounded-archive-read.ps1
+
+      - name: Run diagnostics support bundle safety tests
+        run: dotnet run --project launcher/tests/TeamForge.Diagnostics.Tests/TeamForge.Diagnostics.Tests.csproj -c Release
+
+      - name: Restore Windows launcher
+        run: dotnet restore launcher/src/TeamForge.Launcher/TeamForge.Launcher.csproj -r win-x64
+
+      - name: Build Windows launcher
+        run: dotnet build launcher/src/TeamForge.Launcher/TeamForge.Launcher.csproj -c Release -r win-x64 --self-contained true --no-restore
+
+  # A rehearsal on a trial branch only: builds the package as a release would and publishes nothing.
   rehearse:
     name: Build and verify the package, publish nothing
     runs-on: windows-latest
