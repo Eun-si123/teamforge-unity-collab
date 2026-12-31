@@ -50,6 +50,7 @@ namespace EunSung.TeamForge
             public bool componentStructureSync;
             public bool primitiveTemplateSync;
             public string continueSessionId;
+            public string previousHostedSessionId;
             public bool onlyThisSession;
         }
 
@@ -117,6 +118,9 @@ namespace EunSung.TeamForge
             public string state;
             public string planId;
             public string reviewFingerprint;
+            public string previousBaselineDescriptorHash;
+            public long previousBaselineRevision;
+            public string verifiedPreviousSessionId;
             public Review review;
             public Failure failure;
             public Failure[] failures;
