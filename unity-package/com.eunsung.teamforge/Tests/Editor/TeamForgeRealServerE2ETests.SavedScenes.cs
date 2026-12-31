@@ -644,18 +644,18 @@ namespace EunSung.TeamForge.Tests
                         var what = $"{(isAnswered ? "answered" : "unanswered")}, closed after {frames} frames";
                         turn++;
                         var jar = GameObject.Find("Jar").transform;
-                        live.LosesAnswers = !isAnswered;
                         Undo.RecordObject(jar, "Move");
                         jar.localPosition = new Vector3(0f, 0f, turn);
                         Undo.FlushUndoRecordObjects();
                         yield return Until(() => Mathf.Abs(teammate.Rows[id].localPosition.z - turn) < 0.01f, "the move, " + what);
+                        // The teammate has it at once, and the answer to this Editor takes its time.
                         if (isAnswered) yield return Until(() => !TeamForgeTransformSyncService.HasMovesToSend, "the answer, " + what);
                         Undo.RecordObject(jar, "Turn");
                         jar.localRotation = Quaternion.Euler(0f, turn * 20f, 0f);
                         Undo.FlushUndoRecordObjects();
                         yield return null;
+                        Assert.That(TeamForgeTransformSyncService.HasMovesToSend, Is.True, what);
                         yield return live.Drop();
-                        live.LosesAnswers = false;
                         yield return live.Connect("ci-turned-at-drop");
                         for (var frame = 0; frame < frames; frame++) yield return null;
                         Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
