@@ -19,6 +19,7 @@ namespace EunSung.TeamForge.Tests
     {
         private const string ReloadKey = "TeamForge.Tests.SceneReload.";
         private static readonly string ReferenceReloadDomain = Guid.NewGuid().ToString("N");
+        private static double? ReferenceSendPauseBeforeReload;
 
         [Serializable]
         private sealed class ReloadReferenceWatch
@@ -303,6 +304,7 @@ namespace EunSung.TeamForge.Tests
             // actual script reload. The production capture must keep the retry.
             tracker.RetryLocalValues();
             Assert.That(tracker.IsChanged(probe), Is.True);
+            ReferenceSendPauseBeforeReload = (double)nextSend.GetValue(null);
             nextSend.SetValue(null, double.PositiveInfinity);
         }
 
@@ -393,6 +395,9 @@ namespace EunSung.TeamForge.Tests
                 yield return UntilTeammate("reference-final");
                 // New real input, unlike mere resolution, is still a valid edit.
                 Edit(probe, "target", property => property.objectReferenceValue = probe.gameObject);
+                yield return Until(() => SharedRow(probe.gameObject) is { } row &&
+                    HasShared(row.SceneId, row.ObjectId, "target", "object:" + row.ObjectId) &&
+                    !TeamForgeHierarchySyncService.HasUnsentComponents, "the new explicit reference to be acknowledged");
                 Edit(probe, "title", property => property.stringValue = "Reference assigned again");
                 yield return UntilTeammate("reference-new-assignment");
                 Assert.That(probe.target, Is.SameAs(probe.gameObject));
@@ -440,6 +445,15 @@ namespace EunSung.TeamForge.Tests
         [UnityTearDown]
         public IEnumerator EndReloadTest()
         {
+            if (ReferenceSendPauseBeforeReload is { } previous)
+            {
+                var nextSend = ReloadComponentState.GetField("NextSend",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                // If recompilation was interrupted, do not leave the production
+                // sender paused in this test domain. A real reload resets the static.
+                if (double.IsPositiveInfinity((double)nextSend.GetValue(null))) nextSend.SetValue(null, previous);
+                ReferenceSendPauseBeforeReload = null;
+            }
             if (Kept("folder").Length == 0) yield break;
             if (EditorApplication.isPlaying) yield return new ExitPlayMode();
             File.WriteAllText(Path.Combine(Kept("folder"), "stop"), string.Empty);
