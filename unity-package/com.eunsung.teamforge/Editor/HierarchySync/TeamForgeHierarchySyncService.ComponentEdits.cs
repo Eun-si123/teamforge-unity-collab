@@ -136,6 +136,7 @@ namespace EunSung.TeamForge
         private static void InitializeComponentEdits()
         {
             ObjectChangeEvents.changesPublished += NoteComponentChanges;
+            Undo.postprocessModifications += NoteModifiedComponents;
             Selection.selectionChanged += ObserveSelectedComponents;
             PrefabUtility.prefabInstanceUpdated += ForgetPrefabInstance;
             EditorApplication.projectChanged += RetryWaitingComponentEdits;
@@ -145,6 +146,21 @@ namespace EunSung.TeamForge
             {
                 if (TracksComponentEdits && !TeamForgeRemoteApplyScope.IsActive && ComponentEdits.Tracker.IsKnown(map)) ComponentEdits.Tracker.NoteChanged(map);
             });
+        }
+
+        // Of an object that gets or loses a Component, also a teammate's, Unity publishes only that and not
+        // which values changed in the same frame.
+        private static UndoPropertyModification[] NoteModifiedComponents(UndoPropertyModification[] modifications)
+        {
+            if (!TracksComponentEdits || TeamForgeRemoteApplyScope.IsActive) return modifications;
+            Component last = null;
+            foreach (var modification in modifications)
+            {
+                if (!(modification.currentValue?.target is Component component) || component == null || component == last) continue;
+                last = component;
+                ComponentEdits.Tracker.NoteChanged(component);
+            }
+            return modifications;
         }
 
         private static void NoteComponentChanges(ref ObjectChangeEventStream stream)
