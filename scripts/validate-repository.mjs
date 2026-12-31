@@ -508,8 +508,10 @@ const uxBootstrapWp3Report = await readFile(
   join(root, "docs/ux-bootstrap-wp3-one-click-host-report.md"),
   "utf8",
 );
-const unityHostFlow = (await Promise.all(["", ".Bridge", ".CheckpointPreview", ".Invites", ".RetainedRuntime", ".Text"].map(part =>
-  readFile(join(root, `unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostFlow${part}.cs`), "utf8")))).join("\n");
+// All of its files, also one that it is divided into later.
+const unityHostFlowFolder = join(root, "unity-package/com.eunsung.teamforge/Editor/UX");
+const unityHostFlow = (await Promise.all((await readdir(unityHostFlowFolder)).filter(name => /^TeamForgeHostFlow(?:\.\w+)?\.cs$/u.test(name)).sort()
+  .map(name => readFile(join(unityHostFlowFolder, name), "utf8")))).join("\n");
 const unityHostEndpointPolicy = await readFile(
   join(root, "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHostEndpointPolicy.cs"),
   "utf8",
@@ -764,7 +766,7 @@ assert.match(launcherOpenUnityBody,
   /finally\s*\{\s*try\s*\{\s*if \(!started && launchProject is not null\) UnityLaunchPolicy\.DeleteRefreshedHandoff\(launchProject\)/u,
   "WP4 must retire only the launcher-created one-shot handoff after a failed start.");
 assert.match(launcherOpenUnityBody,
-  /if \(IsCurrentUnityOperation\(operation\)\)\s*\{\s*try\s*\{\s*var safeDetail = DiagnosticHistory\.Redact\(exception\.Message, _pendingAccessCode, AccessCodeBox\.Password\);\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*ShowFailure\("Unity handoff cleanup could not complete safely[\s\S]*?"unity_open_failed", safeDetail\);/u,
+  /if \(IsCurrentUnityOperation\(operation\)\)\s*\{\s*try\s*\{\s*var safeDetail = DiagnosticHistory\.Redact\(exception\.Message, _pendingAccessCode, AccessCodeBox\.Password\);\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*ShowFailure\((?:Of\()?"Unity handoff cleanup could not complete safely[\s\S]*?"unity_open_failed", safeDetail\);/u,
   "Failed handoff cleanup must redact, clear the code, retire Ready, then show only safe details.");
 assert.match(launcherUnityPolicy, /GuestAuthenticationEnvironmentVariable\s*=\s*"TEAMFORGE_GUEST_AUTHENTICATION_TOKEN"/u);
 assert.match(launcherUnityPolicy,
