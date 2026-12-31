@@ -29,19 +29,6 @@ namespace EunSung.TeamForge.Tests
             public string current;
         }
 
-        [Serializable]
-        private sealed class ReloadReferenceState
-        {
-            public ReloadReferenceComponent[] components;
-        }
-
-        [Serializable]
-        private sealed class ReloadReferenceComponent
-        {
-            public string key;
-            public TeamForgeComponentValueDto[] retryReferences;
-        }
-
         [UnityTest]
         public IEnumerator RealServer_WhatBothDidAroundAScriptReloadIsMerged() => ReloadBesideATeammate(play: false);
 
@@ -321,13 +308,23 @@ namespace EunSung.TeamForge.Tests
             Assert.That(oldTarget.GetEntityId().ToString(), Is.EqualTo(Kept("referenceEntity")), "This must still be the same native object.");
             var probe = GameObject.Find("Crate of mine").GetComponent<TeamForgeComponentEditProbe>();
             Assert.That(probe.target, Is.SameAs(oldTarget));
-            var kept = ReloadComponentState.GetField("Kept", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
-            Assert.That(kept, Is.Not.Null, "Actual before/after-assembly-reload capture must retain the retry.");
-            var state = JsonUtility.FromJson<ReloadReferenceState>(JsonUtility.ToJson(kept));
-            Assert.That(state?.components, Is.Not.Null);
-            Assert.That(state.components.Any(c => c.key == Kept("referenceOwnerKey") && c.retryReferences != null &&
-                c.retryReferences.Any(value => value.path == "target" && value.kind == "local" && value.value == Kept("referenceEntity"))), Is.True,
-                "The staged deferred reference must survive the actual managed-domain boundary before reconnect.");
+            // RestoreKeptScenes runs after the domain reload. GoOnWithoutConnection
+            // restores each Component into the live tracker, then Forget(sceneId)
+            // consumes the temporary serialized entries. Inspect the actual
+            // restored intent, not a staging list which should now be empty.
+            Assert.That(SharedRow(probe.gameObject) is { } row &&
+                row.SceneId + "\n" + row.ObjectId == Kept("referenceOwnerKey"), Is.True,
+                "The original authoritative owner must have been restored before reconnect.");
+            var tracker = ReloadReferenceTracker;
+            var pending = tracker.LocalRetryReferences(probe);
+            Assert.That(pending.TryGetValue("target", out var local) && local.HasValue &&
+                local.Value.IsLocal && local.Value.Text == Kept("referenceEntity"), Is.True,
+                "Deferred identity must survive actual managed-domain reload in the restored live tracker.");
+            var refused = tracker.RefusedValues(probe);
+            Assert.That(refused != null && refused.TryGetValue("target", out var shared) &&
+                shared.HasValue && shared.Value.Kind == TeamForgeComponentEdits.Reference &&
+                string.IsNullOrEmpty(shared.Value.Text), Is.True,
+                "The original shared baseline must survive as well, so a newer peer edit can win.");
         }
 
         // Work goes on while the connection is not back yet.
