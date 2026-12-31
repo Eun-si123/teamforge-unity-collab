@@ -22,6 +22,7 @@ SEMANTIC_SITEMAP_RELATED = (
 
 DEFAULT_PAGE_SOURCES = {
     "docs/": "docs-index.txt",
+    "compatibility/": "compatibility.txt",
     "about/": "about.txt",
     "contributing/": "contributing.txt",
     "": "readme.txt",
