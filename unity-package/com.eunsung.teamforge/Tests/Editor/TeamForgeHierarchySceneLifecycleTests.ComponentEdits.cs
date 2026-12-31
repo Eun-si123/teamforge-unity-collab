@@ -171,7 +171,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void ALocalReferenceCanBecomeSharedAfterScriptReload(bool sharedBeforeRestore)
+        [Category("Trial")] public void ALocalReferenceCanBecomeSharedAfterScriptReload(bool sharedBeforeRestore)
         {
             var (owner, target) = (new GameObject("Owner"), new GameObject("Late shared target"));
             try

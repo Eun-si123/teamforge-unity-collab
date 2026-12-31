@@ -152,7 +152,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void LastHostedSessionRequiresMatchingBaselineOrVerifiedLegacyCheckpoint()
+        [Category("Trial")] public void LastHostedSessionRequiresMatchingBaselineOrVerifiedLegacyCheckpoint()
         {
             var approvedA = new string('a', 64);
             var publishedB = new string('b', 64);

@@ -10,7 +10,7 @@ namespace EunSung.TeamForge.Tests
         private const string Folder = "Assets/TeamForgeProjectMarks";
 
         [Test]
-        public void AFileThatTeammatesHaveOpenIsMarkedAndSoAreItsFolders()
+        [Category("Trial")] public void AFileThatTeammatesHaveOpenIsMarkedAndSoAreItsFolders()
         {
             var before = Selection.activeObject;
             AssetDatabase.CreateFolder("Assets", "TeamForgeProjectMarks");
