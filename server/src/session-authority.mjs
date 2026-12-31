@@ -98,6 +98,8 @@ export function createSessionState() {
     // By GUID: where one is that was moved.
     assetMoves: new Map(),
     assetMoveBytes: 0,
+    // By GUID: the versions that a withdrawn file had. Not stored with the Session.
+    withdrawnVersions: new Map(),
     // By GUID: what someone deleted and others may still have.
     assetDeletes: new Map(),
     assetDeleteBytes: 0,

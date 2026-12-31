@@ -693,7 +693,7 @@ namespace EunSung.TeamForge.Tests
                 finally { PrefabUtility.UnloadPrefabContents(root); }
                 if (isAway) yield return live.Connect("ci-prefab-first-part");
 
-                yield return Until(() => SharedRow(Inside("Theirs", "Lid")) != null && SharedRow(Inside("Saved", "Lid")) != null, "the instances to be renewed");
+                yield return Until(() => GameObject.Find("Theirs") != null && SharedRow(Inside("Theirs", "Lid")) != null && SharedRow(Inside("Saved", "Lid")) != null, "the instances to be renewed");
                 yield return live.UntilSameAsServer(GameObject.Find("Saved").scene);
                 Assert.That(teammate.Refusals, Is.Empty);
                 Assert.That(teammate.Rows.Count, Is.EqualTo(4));

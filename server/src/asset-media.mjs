@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
+import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, noteWithdrawn, replacedHashes, textOf, versionsBefore } from "./asset-files.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
 // Images, sounds, videos, models, fonts, Sprite Atlases, text and shaders someone puts into the Project
@@ -193,11 +193,14 @@ export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, ma
     if (!prior) return "kept";
     // Of what it was before a teammate changed it. Nobody deleted this one.
     if (message.changedFrom && message.changedFrom !== assetMediaHash(prior)) return "asset_media_outdated";
-    if (commit) put(session, message.asset, prior, null);
+    if (commit) {
+      put(session, message.asset, prior, null);
+      noteWithdrawn(session, message.asset, prior, assetMediaHash(prior));
+    }
     return "removed";
   }
   const by = isCode(message) ? session.members.get(message.userId)?.presence.displayName : undefined;
-  let file = copyOf({ ...message, by, replaces: message.changedFrom ? [message.changedFrom] : undefined });
+  let file = copyOf({ ...message, by, replaces: versionsBefore(session, message.asset, message.changedFrom) });
   if (prior) {
     const was = assetMediaHash(prior);
     if (assetMediaHash(message) === was) return session.mediaStore.has(prior.sha256, prior.size) ? "kept" : "wanted";
