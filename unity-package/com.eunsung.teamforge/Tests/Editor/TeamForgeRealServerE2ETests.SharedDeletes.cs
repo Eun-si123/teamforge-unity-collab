@@ -142,7 +142,7 @@ namespace EunSung.TeamForge.Tests
 
         // It is large enough to be still on its way when teammates are told of the deletion.
         [UnityTest]
-        public IEnumerator RealServer_ANewerVersionOfWhatWasDeletedWhileAwayStaysForEveryone()
+        [Category("Trial")] public IEnumerator RealServer_ANewerVersionOfWhatWasDeletedWhileAwayStaysForEveryone()
         {
             var path = string.Empty;
             using (var live = new SavedSceneSession(() =>
@@ -177,7 +177,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate changes a file and deletes it, while it is deleted here too: before that, in between, after, or with the connection away.
         [UnityTest]
-        public IEnumerator RealServer_AFileThatBothDeletedIsGoneForBoth([Values(".anim", ".txt")] string kind,
+        [Category("Trial")] public IEnumerator RealServer_AFileThatBothDeletedIsGoneForBoth([Values(".anim", ".txt")] string kind,
             [Values("at once", "teammate later", "teammate first", "away", "taken back")] string order)
         {
             string path = null;
@@ -264,7 +264,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
+        [Category("Trial")] public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
         {
             string prefab = null, paint = null, clip = null, notes = null;
             using (var live = new SavedSceneSession(() =>
