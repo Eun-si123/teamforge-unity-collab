@@ -381,6 +381,9 @@ namespace EunSung.TeamForge
 
         internal static bool IsFollowing => _known != null;
 
+        // False for a moment after joining. What is changed before that cannot be shared.
+        internal static bool HasReadAll => _known != null && ToRead.Count == 0;
+
         internal static bool IsOnItsWay(string guid) => ToSend.Contains(guid) ||
             new List<(string Guid, string Text, string Contents)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
 

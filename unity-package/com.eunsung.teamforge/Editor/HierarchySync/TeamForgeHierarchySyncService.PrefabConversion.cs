@@ -256,6 +256,10 @@ namespace EunSung.TeamForge
              (link.Length != 0 && TeamForgeConnectionService.AssetFilesAvailable && !string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
               ShapeOf(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid)).Order != row.PrefabSourceOrderHash));
 
+        // Of an object that was in the Scene before the Session, the row does not say it.
+        private static bool IsPlainForAll(TeamForgeHierarchyState row) =>
+            TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) && !row.PrefabPart && string.IsNullOrEmpty(row.PrefabAssetGuid);
+
         // Teammates who have that Scene open could not tell which part is which.
         internal static bool IsPlacedInClosedScene(string changed)
         {
@@ -368,7 +372,8 @@ namespace EunSung.TeamForge
             {
                 var target = pair.Value;
                 if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out var shared) || !(PrefabLinkOf(target) is { } link)) continue;
-                if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = link;
+                // One a teammate made is what its row says, also when it was made into a Prefab here before the first look at it.
+                if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = IsPlainForAll(shared) ? string.Empty : link;
                 if (NeedsRenewal(pair.Key, shared, link) || IsLeftOfInstance(shared, target) ||
                     (PrefabLinks.Settled.Contains(target) && PrefabUtility.IsPartOfPrefabInstance(target)))
                 {

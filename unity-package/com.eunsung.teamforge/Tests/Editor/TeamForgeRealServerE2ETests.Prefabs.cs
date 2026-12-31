@@ -99,6 +99,32 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Before this Editor has looked at its own copy of it even once.
+        [UnityTest]
+        public IEnumerator RealServer_APrefabMadeOfWhatATeammateJustMadeReachesEveryone([Values] bool isAway)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-new-prefab");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null && teammate.Rows.Count == 1, "the Session");
+                var scene = GameObject.Find("Ground").scene;
+                teammate.SceneId = SharedRow(GameObject.Find("Ground")).SceneId;
+                var id = teammate.Create("Lantern", string.Empty);
+                yield return Until(() => GameObject.Find("Lantern") != null, "the teammate's object");
+                var lantern = GameObject.Find("Lantern");
+                if (isAway) yield return live.Drop();
+                var path = $"{live.Folder}/{Guid.NewGuid():N}.prefab";
+                PrefabUtility.SaveAsPrefabAssetAndConnect(lantern, path, InteractionMode.UserAction);
+                if (isAway) yield return live.Connect("ci-new-prefab");
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                yield return Until(() => SharedRow(lantern)?.PrefabAssetGuid == guid && teammate.Rows.Count == 2 && !teammate.Rows.ContainsKey(id), "the instance");
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_AnInstanceUnpackedAndPackedAgainAtOnceIsOneForEveryone()
         {

@@ -112,7 +112,7 @@ namespace EunSung.TeamForge.Tests
                 _second.Begin(round);
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-first");
-                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Lamp 0")) != null && live.Teammate.Rows.Count == (tower == null ? 9 : 15) + (round.HasTwoScenes ? 6 : 0), "the saved Scene to be shared");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && TeamForgeNewAssets.HasReadAll && SharedRow(GameObject.Find("Lamp 0")) != null && live.Teammate.Rows.Count == (tower == null ? 9 : 15) + (round.HasTwoScenes ? 6 : 0), "the saved Scene to be shared");
                 _second.Say("begin");
                 yield return _second.Reach("ready", 600);
                 _second.Say("go");
@@ -571,7 +571,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         yield return Hear("begin");
                         yield return Connect();
-                        yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Lamp 0")) != null, "the Session");
+                        yield return Until(() => TeamForgeAssetEditService.IsReady && TeamForgeNewAssets.HasReadAll && SharedRow(GameObject.Find("Lamp 0")) != null, "the Session");
                         Say("ready");
                         yield return Hear("go");
                     }
