@@ -55,6 +55,7 @@ STATIC_ENTRIES: tuple[tuple[str, tuple[str, ...] | None], ...] = (
     ("sitemap.md", None),
     ("project.json", None),
     ("release-contract.json", ("release-contract.json",)),
+    ("published-candidate.json", ("builds/published-candidate.json",)),
     ("repository-manifest.json", None),
     ("llms.txt", ("llms.txt",)),
     (

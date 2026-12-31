@@ -12,12 +12,14 @@ Current source contract: product `0.5.1`, release ID `0.5.1-wp5.1-path-resilienc
 
 ## Start here
 
+- [Documentation hub](https://eun-si123.github.io/teamforge-unity-collab/docs/index.md): Choose a task, from checking your setup to contributing.
 - [Project overview](https://eun-si123.github.io/teamforge-unity-collab/index.md): Human-oriented project overview mirrored as clean Markdown.
 - [Current status](https://eun-si123.github.io/teamforge-unity-collab/status/index.md): Current capabilities, validation state, limitations, source-versus-package boundary, blockers, and release readiness.
 - [How TeamForge works](https://eun-si123.github.io/teamforge-unity-collab/how-it-works/index.md): End-to-end Host, Guest, direct project transfer, realtime authority, reconnect, and recovery flow. Canonical source: `docs/HOW_IT_WORKS.md`.
 - [Compatibility](https://eun-si123.github.io/teamforge-unity-collab/compatibility/index.md): Supported and unverified Unity versions, platforms, network requirements, and actual validation scope.
 - [Published release candidates](https://github.com/Eun-si123/teamforge-unity-collab/releases): Select the actual test package using the current status and exact release notes; do not infer package features from newer main.
 - [Release contract](https://eun-si123.github.io/teamforge-unity-collab/release-contract.json): Exact current product, release, runtime, protocol, and target identity.
+- [Published Windows candidate](https://eun-si123.github.io/teamforge-unity-collab/published-candidate.json): Compare the ZIP filename and SHA-256 with the Release. Use this record's source commit for that package.
 - [Project metadata](https://eun-si123.github.io/teamforge-unity-collab/project.json): Generated Pages snapshot metadata, source commit, and discovery routes.
 - [Repository manifest](https://eun-si123.github.io/teamforge-unity-collab/repository-manifest.json): Exhaustive git-tracked file inventory for the exact Pages source commit.
 
@@ -41,6 +43,7 @@ Current source contract: product `0.5.1`, release ID `0.5.1-wp5.1-path-resilienc
 ## Localized documentation
 
 - [한국어 프로젝트 개요](https://eun-si123.github.io/teamforge-unity-collab/ko/index.md): Maintained Korean project overview.
+- [한국어 문서 길잡이](https://eun-si123.github.io/teamforge-unity-collab/ko/docs/index.md): 설치 전 확인과 기여 안내.
 - [한국어 현재 상태](https://eun-si123.github.io/teamforge-unity-collab/ko/status/index.md): Maintained Korean current-status document.
 - [한국어 작동 방식](https://eun-si123.github.io/teamforge-unity-collab/ko/how-it-works/index.md): Maintained Korean end-to-end explanation.
 - [한국어 호환성](https://eun-si123.github.io/teamforge-unity-collab/ko/compatibility/index.md): Korean compatibility guidance; check translation freshness against the canonical English source.

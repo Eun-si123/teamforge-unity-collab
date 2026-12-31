@@ -169,6 +169,7 @@ def verify_sitemap(site_root: Path) -> int:
         BASE_URL + "changelog/",
         BASE_URL + "security/",
         BASE_URL + "release-contract.json",
+        BASE_URL + "published-candidate.json",
     }
     missing_urls = sorted(required_urls - urls.keys())
     if missing_urls:
@@ -206,6 +207,9 @@ def verify_release_identity(
     if deployed_release != repository_release:
         raise SystemExit("deployed release-contract.json differs from the source-controlled release contract")
 
+    if (site_root / "published-candidate.json").read_bytes() != (repo_root / "builds/published-candidate.json").read_bytes():
+        raise SystemExit("published-candidate.json differs from the archived package identity")
+
     expected_fields = {
         "version": repository_release.get("productVersion"),
         "releaseId": repository_release.get("releaseId"),
@@ -231,6 +235,7 @@ def verify_release_identity(
     if documentation.get("releaseContract") != BASE_URL + "release-contract.json":
         raise SystemExit("project.json does not expose the canonical Pages release-contract URL")
     required_doc_routes = {
+        "publishedCandidate": "published-candidate.json",
         "howItWorks": "how-it-works.txt",
         "engineeringGuide": "engineering-guide.txt",
         "documentationGuide": "documentation-guide.txt",
