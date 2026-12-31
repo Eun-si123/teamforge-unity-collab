@@ -16,6 +16,17 @@ public static partial class LauncherLanguage
         ["Preview invite"] = "초대 미리 보기",
         ["Verified invite"] = "확인된 초대",
         ["Save project in"] = "Project를 저장할 폴더",
+        ["Project storage folder (parent)"] = "Project를 저장할 상위 폴더",
+        ["TeamForge creates the received project inside this folder and activates it only after every signed file is verified."] =
+            "이 폴더 아래에 받은 Project를 만들고 서명된 파일을 모두 확인한 뒤에만 사용합니다.",
+        ["Last project sent to Unity"] = "마지막으로 Unity에 연 Project",
+        ["Actual local Unity project folder"] = "실제 로컬 Unity Project 폴더",
+        ["This is the actual local project folder. Unity may still be loading. TeamForge does not register projects in Unity Hub."] =
+            "실제 Project 폴더입니다. Unity가 아직 불러오는 중일 수 있습니다. TeamForge는 Unity Hub에 Project를 등록하지 않습니다.",
+        ["TeamForge could not remember this folder for the next Launcher session. Copy the path before closing."] = "다음 실행을 위해 폴더를 기억하지 못했습니다. 창을 닫기 전에 경로를 복사하세요.",
+        ["Show project folder"] = "Project 폴더 보기",
+        ["The last project folder is no longer available at this location."] = "이 위치에서 마지막 Project 폴더를 찾을 수 없습니다.",
+        ["Windows could not show the project folder. You can copy its path instead."] = "폴더를 열 수 없습니다. 대신 경로를 복사할 수 있습니다.",
         ["Choose…"] = "선택…",
         ["TeamForge protects existing files and activates the project only after every signed file is verified."] =
             "이미 있는 파일은 건드리지 않고, 받은 파일을 모두 확인한 뒤에만 Project를 씁니다.",
