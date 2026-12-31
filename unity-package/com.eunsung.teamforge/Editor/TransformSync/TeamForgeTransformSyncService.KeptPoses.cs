@@ -219,11 +219,10 @@ namespace EunSung.TeamForge
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         // Its first UI Component gives it a layout, and not always the same one:
-                        // that of an object with a Sprite Renderer has its size. And one that was
-                        // moved in the frame in which it got a Component: Unity says only the latter.
+                        // that of an object with a Sprite Renderer has its size.
                         stream.GetChangeGameObjectStructureEvent(index, out var structure);
-                        if (TeamForgeHierarchySyncService.ObjectOf(structure) is GameObject changed && !(changed.transform is RectTransform layout && layout.drivenByObject != null))
-                            KeptPoses.Moved.Add(changed);
+                        if (TeamForgeHierarchySyncService.ObjectOf(structure) is GameObject { transform: RectTransform layout } && layout.drivenByObject == null)
+                            KeptPoses.Moved.Add(layout.gameObject);
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
                         // A Prefab instance was reverted, for example. What a layout places

@@ -418,6 +418,9 @@ namespace EunSung.TeamForge
 
         public static IDisposable Enter()
         {
+            // What a tool or script changed in this frame is an edit of this user. Unity looks for
+            // it only later, and ClearUndo makes it forget that: nobody would hear of the change.
+            if (_depth == 0) Undo.FlushUndoRecordObjects();
             _depth += 1;
             return new Scope();
         }
