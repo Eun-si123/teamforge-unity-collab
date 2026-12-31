@@ -225,6 +225,7 @@ The discovery system is intentionally tested instead of relying on a checklist t
 - Markdown-link-only entries inside H2 resource sections;
 - existence of all internal TeamForge Pages links referenced by `llms.txt`;
 - exact parity with the Markdown regenerated from each source and the route registry;
+- independent generated Markdown local-target existence verification, including relative links, images and reference destinations; this does not claim that external URLs or search indexing were verified;
 - `rel="describedby"` discovery on generated HTML;
 - `rel="alternate" type="text/markdown"` only where a real page Markdown variant exists;
 - prevention of the older ambiguous `sitemap.md`-as-page-alternate behavior.

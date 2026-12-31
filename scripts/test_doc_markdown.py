@@ -188,4 +188,41 @@ class MarkdownAlternates(unittest.TestCase):
                          f"[task]({REPOSITORY_URL}/blob/main/docs/TEST_LAB.md#test) "
                          "![image](https://raw.githubusercontent.com/Eun-si123/teamforge-unity-collab/main/demo.gif)\n" + examples)
 
+class GeneratedMarkdownLinkIntegrity(unittest.TestCase):
+    def test_independent_output_checker_rejects_missing_target_and_escaped_relative_path(self):
+        import importlib.util
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        module_path = Path(__file__).resolve().parent / "verify-agent-site.py"
+        spec = importlib.util.spec_from_file_location("verify_agent_site", module_path)
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            docs = root / "ko" / "docs"
+            docs.mkdir(parents=True)
+            target = root / "status"
+            target.mkdir()
+            (target / "index.html").write_text("Status")
+            (target / "index.md").write_text("# Status")
+            mirror = docs / "index.md"
+            body = (
+                "[relative](../../status/index.md)\n"
+                "[absolute](" + verifier.BASE_URL + "status/)\n"
+                "[external](https://example.org/missing)\n"
+                "[anchor](#heading)\n"
+                "`[example](missing.md)`\n"
+                "```md\n[example](missing.md)\n```\n"
+                "[demo]: ../../status/index.md\n"
+            )
+            mirror.write_text(body)
+            self.assertEqual(verifier.verify_markdown_outputs(root), (2, 3))
+            for bad in ("[missing](missing.md)", "[missing](" + verifier.BASE_URL + "missing.md)",
+                        "[escape](../../../other.md)", "[empty](../../status/empty.md)"):
+                with self.subTest(bad=bad):
+                    (target / "empty.md").write_text("")
+                    mirror.write_text(body + bad)
+                    with self.assertRaisesRegex(SystemExit, "invalid local link"):
+                        verifier.verify_markdown_outputs(root)
+
 if __name__ == '__main__': unittest.main()
