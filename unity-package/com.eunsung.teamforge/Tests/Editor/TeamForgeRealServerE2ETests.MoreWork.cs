@@ -102,7 +102,7 @@ namespace EunSung.TeamForge.Tests
             var all = AllIn(place);
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
-            var kind = random.Next(10);
+            var kind = random.Next(13);
             if (target == null) kind = 8;
             done++;
             switch (kind)
@@ -173,6 +173,24 @@ namespace EunSung.TeamForge.Tests
                     if (random.Next(2) == 0) change.Revert(InteractionMode.UserAction);
                     else change.Apply(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance), InteractionMode.UserAction);
                     return $"revert or apply the {name} of '{instance.name}'";
+                case 10:
+                case 11:
+                case 12:
+                    // Often at an object that is new too, which teammates do not have yet.
+                    var probe = all.Select(item => item.GetComponent<TeamForgeComponentEditProbe>()).Where(one => one != null).OrderBy(_ => random.Next()).FirstOrDefault();
+                    if (probe == null) probe = Undo.AddComponent<TeamForgeComponentEditProbe>(target);
+                    if (random.Next(3) != 0)
+                    {
+                        other = new GameObject("Aim " + number);
+                        SceneManager.MoveGameObjectToScene(other, place);
+                        if (random.Next(2) == 0) other.transform.SetParent(target.transform, false);
+                        Undo.RegisterCreatedObjectUndo(other, "Create");
+                    }
+                    Undo.RecordObject(probe, "Aim");
+                    if (random.Next(2) == 0) probe.target = other;
+                    else probe.anchor = other.transform;
+                    if (random.Next(3) == 0) probe.title = "aims at " + number;
+                    return $"aim '{probe.name}' at '{other.name}'";
             }
             done--;
             return "nothing more";
