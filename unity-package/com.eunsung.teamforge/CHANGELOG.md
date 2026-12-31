@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- A Prefab that gets its first child object at the moment a teammate places it is the same for everyone. Before, sharing of the Scene stopped for the one who changed the Prefab. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - An unexpected error while a teammate's change is made in your Scene, or while yours is sent, no longer ends your Session or leaves it standing still. Your Editor connects again and gets what it missed, up to three times in ten minutes, and the Console says where the error was. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Pictures in `.svg` files, which Unity reads itself since 6.3, go to every teammate like other pictures. One for the older Vector Graphics package does not. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - The Project window shows who has which file open: a dot and the name on a file that a teammate has selected or edits in Prefab Mode, a ring on the folders it is in, and a line in the Inspector. The look of the marks NOT CHECKED. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

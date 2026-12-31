@@ -658,6 +658,49 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Found by two Editors at work: an instance without parts does not say of which version it is, and sharing stopped.
+        [UnityTest]
+        public IEnumerator RealServer_APrefabThatGetsItsFirstPartWhileATeammatePlacesItIsTheSameForEveryone([Values] bool isAway)
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                var crate = new GameObject("Crate", typeof(BoxCollider));
+                asset = PrefabUtility.SaveAsPrefabAsset(crate, $"{TemporaryFolder}/{Guid.NewGuid():N}.prefab");
+                UnityEngine.Object.DestroyImmediate(crate);
+                PrefabUtility.InstantiatePrefab(asset).name = "Saved";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-first-part");
+                yield return Until(() => SharedRow(GameObject.Find("Saved")) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Saved")).SceneId;
+                // It reads what the Prefabs are like now.
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the assets");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                if (isAway) yield return live.Drop();
+                teammate.Place("Theirs", asset);
+                if (isAway) yield return Until(() => teammate.IsAnswered && teammate.Rows.Count == 2, "the teammate's instance");
+                var path = AssetDatabase.GetAssetPath(asset);
+                var root = PrefabUtility.LoadPrefabContents(path);
+                try
+                {
+                    new GameObject("Lid").transform.SetParent(root.transform);
+                    PrefabUtility.SaveAsPrefabAsset(root, path);
+                }
+                finally { PrefabUtility.UnloadPrefabContents(root); }
+                if (isAway) yield return live.Connect("ci-prefab-first-part");
+
+                yield return Until(() => SharedRow(Inside("Theirs", "Lid")) != null && SharedRow(Inside("Saved", "Lid")) != null, "the instances to be renewed");
+                yield return live.UntilSameAsServer(GameObject.Find("Saved").scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(4));
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         // Found by two Editors at work: it was taken for another copy of the Prefab, and sharing stopped.
         [UnityTest]
         public IEnumerator RealServer_AnInstanceUnpackedHereMakesRoomForWhatATeammateMadeBeforeIt([Values] bool isDeleted)
