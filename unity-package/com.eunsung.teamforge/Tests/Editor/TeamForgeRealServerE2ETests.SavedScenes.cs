@@ -623,7 +623,7 @@ namespace EunSung.TeamForge.Tests
 
         // It was turned as the connection ended, and the Scene is closed before that could be sent.
         [UnityTest]
-        public IEnumerator RealServer_ATurnJustBeforeADropIsSharedWhenItsSceneIsClosedRightAfter()
+        [Category("Trial")] public IEnumerator RealServer_ATurnJustBeforeADropIsSharedWhenItsSceneIsClosedRightAfter()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {

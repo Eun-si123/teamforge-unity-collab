@@ -741,6 +741,7 @@ namespace EunSung.TeamForge
             if (kind == "create_object" || kind == "reparent_object")
             {
                 var transform = current.Transform;
+                UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "DIAG {0} {1} {2} {3}", "send " + kind, current.Name, current.ObjectId, transform.LocalRotation);
                 message.localPosition = transform.PositionDto();
                 message.localRotation = transform.RotationDto();
                 message.localScale = transform.ScaleDto();
