@@ -715,6 +715,8 @@ namespace EunSung.TeamForge
             }
             catch (Exception exception)
             {
+                // The message alone does not say where to look when someone sends their Console.
+                TeamForgeDiagnostics.Info($"{exception.GetType().Name} {exception.StackTrace}");
                 HandleConnectionLoss(
                     epoch,
                     transport,
