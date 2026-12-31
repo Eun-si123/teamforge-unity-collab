@@ -1,3 +1,4 @@
+import { assertHydratedLfsSources } from "./git-lfs-source.mjs";
 import { randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
@@ -809,6 +810,7 @@ export class ProjectPeerEngine {
     expectedOwnerKeyId = "",
     chunkSize = undefined,
     retainSourceCheck = false,
+    allowUnhydratedLfsReview = false,
   }) {
     const source = await this.resolveSourceProject({
       projectRoot,
@@ -827,15 +829,19 @@ export class ProjectPeerEngine {
     const metadataRoot = this.metadataRoot(project.projectUuid);
     const store = new ChunkStore(path.join(metadataRoot, "chunks"));
     const unityVersion = source.unityVersion;
-    const { manifest, manifestHash, embeddedPackages, omitted, assertSourceUnchanged } = await buildManifest({
+    const { manifest, manifestHash, embeddedPackages, omitted, lfsMissing, lfsUnverifiedPaths, assertSourceUnchanged } = await buildManifest({
       projectRoot,
       projectUuid: project.projectUuid,
       baselineRevision,
       ...(chunkSize === undefined ? {} : { chunkSize }),
       store,
       checkPublicationBudget: true,
+      checkGitLfsSource: true,
       retainSourceCheck,
     });
+    // Only the Host's review of a Project with an already-approved previous
+    // Baseline may inspect unresolved files without authorizing their transfer.
+    if (!allowUnhydratedLfsReview) assertHydratedLfsSources(lfsMissing);
     const descriptor = createDescriptor({
       projectId: project.projectId,
       projectUuid: project.projectUuid,
@@ -860,8 +866,13 @@ export class ProjectPeerEngine {
         await repair();
       }, { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
     });
-    await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft, isManifest: true });
-    await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor, { repairDraft });
+    // A review-only incomplete proposal is never stored as signed publication
+    // metadata, and cannot become a Seed. Only the prior approved object can
+    // be selected when the owner continues the preceding Session.
+    if (!lfsMissing?.length) {
+      await writePublicationMetadata(path.join(metadataRoot, "manifests", `${manifestHash}.json`), manifest, { repairDraft, isManifest: true });
+      await writePublicationMetadata(path.join(metadataRoot, "descriptors", `${descriptor.descriptorHash}.json`), descriptor, { repairDraft });
+    }
     return {
       project,
       ownerIdentity,
@@ -870,6 +881,8 @@ export class ProjectPeerEngine {
       requiresCompactGuest,
       embeddedPackages,
       omitted,
+      ...(lfsMissing?.length ? { lfsMissing } : {}),
+      ...(lfsUnverifiedPaths?.length ? { lfsUnverifiedPaths } : {}),
       descriptor,
       store,
       sourceProjectRoot: source.projectRoot,
@@ -900,6 +913,7 @@ export class ProjectPeerEngine {
     publish = false,
     maxBytesPerSecond = LEGACY_TRANSFER_DEFAULTS.maxBytesPerSecond,
   }) {
+    assertHydratedLfsSources(publication?.lfsMissing);
     const { project, manifest, descriptor, store } = publication;
     assertPublicationMetadataFits({ manifest, descriptor });
     const effectiveSessionId = sessionId ?? coordinatorOptions?.sessionId;

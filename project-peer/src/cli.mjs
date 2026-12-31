@@ -562,6 +562,7 @@ async function main() {
       publication.embeddedPackages,
     );
     review.requiresCompactGuest = publication.requiresCompactGuest;
+    review.lfsUnverifiedPaths = publication.lfsUnverifiedPaths;
     enforceNoOpPublishPolicy(options, review);
     const fingerprint = launch
       ? createPublishReviewFingerprint({

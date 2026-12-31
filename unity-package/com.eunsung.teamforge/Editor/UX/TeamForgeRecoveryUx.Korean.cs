@@ -39,6 +39,8 @@ namespace EunSung.TeamForge
             ["invalid_path_control"] = NameOfOnePc,
             ["symlink_rejected"] = ("다른 폴더로 가는 링크가 Project에 있습니다",
                 "TeamForge는 실제 파일과 폴더만 공유합니다. " + LookAtDetails + "링크 이름이 나옵니다. 링크 대신 파일을 직접 넣고 다시 시작하세요."),
+            ["git_lfs_source_unhydrated"] = ("Git LFS 파일을 아직 받지 않았습니다",
+                LookAtDetails + "파일 이름이 나옵니다. 사용 중인 Git LFS에서 실제 파일을 받은 뒤 다시 확인하고 협업을 시작하세요. TeamForge는 파일을 덮어쓰지 않았습니다."),
             ["metadata_too_large"] = ("파일 목록이 너무 큽니다",
                 "파일 목록에는 에셋 용량과 다른 한도가 따로 있습니다. " + LookAtDetails + "자세한 내용이 나옵니다. 경로가 아주 긴 에셋을 줄이거나 Project를 복사해서 작게 만든 것으로 해 보세요. 원래 Project는 그대로 두세요."),
             ["teamforge_version_mismatch"] = OtherVersion,

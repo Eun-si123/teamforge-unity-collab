@@ -129,6 +129,8 @@ public static partial class RecoveryUx
             case "active_teamforge_package_invalid":
             case "active_teamforge_package_incompatible":
                 return ("받은 Project를 TeamForge로 열 수 없습니다", "호스트에게 같은 버전의 TeamForge 패키지를 Project에 넣고 다시 공유해 달라고 하세요.");
+            case "git_lfs_source_unhydrated":
+                return ("Git LFS 파일을 아직 받지 않았습니다", "진단에 표시된 실제 파일을 사용 중인 Git LFS에서 받은 뒤 다시 시도하세요. TeamForge는 파일을 덮어쓰지 않았습니다.");
             case "metadata_too_large":
                 return ("공유할 때 보내는 목록이 너무 큽니다",
                     "Project 전체 크기가 아니라 파일 목록 크기에 걸린 제한입니다. 진단 정보를 호스트에게 보내 이 버전과 TeamForge 버전을 확인해 달라고 하세요.");

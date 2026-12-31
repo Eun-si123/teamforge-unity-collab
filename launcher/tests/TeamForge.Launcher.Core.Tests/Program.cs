@@ -1361,6 +1361,11 @@ static Task TestWp5RecoveryModelAsync()
     True(version.Message.Contains("Invite: TeamForge 0.5.1", StringComparison.Ordinal));
     True(version.Message.Contains("Launcher: TeamForge 0.5.0", StringComparison.Ordinal));
 
+    var lfs = RecoveryUx.Resolve("git_lfs_source_unhydrated", new DiagnosticContext());
+    Equal("Git LFS files have not been downloaded", lfs.Title);
+    True(lfs.Message.Contains("existing Git LFS client", StringComparison.Ordinal));
+    True(lfs.Actions.Contains(RecoveryActionKind.Retry));
+
     var metadata = RecoveryUx.Resolve("metadata_too_large", new DiagnosticContext());
     Equal("Project sharing metadata is too large", metadata.Title);
     True(metadata.Message.Contains("not the total project size", StringComparison.Ordinal));

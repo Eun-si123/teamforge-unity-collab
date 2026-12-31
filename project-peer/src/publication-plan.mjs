@@ -82,6 +82,10 @@ export function publicPublishReview(review, options = {}) {
     totalChunks: review.totalChunks,
     embeddedPackages: Object.freeze(review.embeddedPackages.map((item) => Object.freeze({ ...item }))),
     ...(review.omitted?.count > 0 ? { omitted: review.omitted.count, omittedPreview: Object.freeze([...review.omitted.paths]) } : {}),
+    ...(review.lfsMissing?.length ? { lfsMissing: review.lfsMissing.length,
+      lfsMissingPreview: sortedPreview(review.lfsMissing.map(file=>file.path), {}) } : {}),
+    ...(review.lfsUnverifiedPaths?.length ? { lfsUnverified: review.lfsUnverifiedPaths.length,
+      lfsUnverifiedPreview: sortedPreview(review.lfsUnverifiedPaths, {}) } : {}),
     addedPreview,
     changedPreview,
     deletedPreview,
@@ -113,6 +117,8 @@ export function createPublishReviewFingerprint({
       totalFiles: review.totalFiles,
       totalBytes: review.totalBytes,
       totalChunks: review.totalChunks,
+      ...(review.lfsMissing?.length ? { lfsMissingPaths: review.lfsMissing.map(file=>file.path).sort() } : {}),
+      ...(review.lfsUnverifiedPaths?.length ? { lfsUnverifiedPaths: [...review.lfsUnverifiedPaths].sort() } : {}),
     },
   };
   return sha256(JSON.stringify(payload));
