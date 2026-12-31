@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- A script or other text file that two people change at the same time gets the work of both when they changed different lines, as Prefabs, animations and Terrains do. Before, whoever was second had to put theirs in again from a `(mine)` copy. That copy is still made when both changed the same lines. A teammate's script still comes only after you take it. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Who joins later gets no `(mine)` copy any more of a file that was deleted during the Session and brought back by a teammate. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A Prefab that gets its first child object at the moment a teammate places it is the same for everyone. Before, sharing of the Scene stopped for the one who changed the Prefab. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - An unexpected error while a teammate's change is made in your Scene, or while yours is sent, no longer ends your Session or leaves it standing still. Your Editor connects again and gets what it missed, up to three times in ten minutes, and the Console says where the error was. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)

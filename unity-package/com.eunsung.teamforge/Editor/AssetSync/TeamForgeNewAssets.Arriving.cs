@@ -98,8 +98,7 @@ namespace EunSung.TeamForge
                         {
                             // It differs from what everyone has, so it is sent like any other change.
                             File.WriteAllText(here, Named(merged.Text, file.asset, here));
-                            TeamForgeTeammateNews.Tell($"A teammate changed '{here}' while you did. It has the work of both now.",
-                                $"'{here}'을(를) 팀원도 동시에 바꿨어요. 두 사람이 한 것을 모두 넣었어요.", false);
+                            TeamForgeTeammateNews.TellMerged(here);
                         }
                         paths.Add(here);
                         replaced |= IsPrefab(here);

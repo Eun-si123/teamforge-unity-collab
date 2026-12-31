@@ -293,13 +293,23 @@ namespace EunSung.TeamForge
             _nextImportWhileMoreComes = done + Math.Min(LongestImportPause, (done - now) * WorkPerImport);
             foreach (var wanted in written)
             {
+                var guid = wanted.File.asset;
+                if (wanted.Merged != null) Shared[guid].HasBase = TryKeepBase(BaseOf(guid), PartOf(wanted));
                 Remove(wanted);
                 // Unity did not take it.
-                if (!TeamForgeNewAssets.IsHere(wanted.File.asset)) continue;
-                var path = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
-                Stamps[wanted.File.asset] = TeamForgeMediaFiles.StampOf(path);
-                Shared[wanted.File.asset].Here = TeamForgeMediaFiles.HashOf(wanted.File.sha256, TeamForgeMediaFiles.ReadMeta(path));
-                KeepBase(wanted.File.asset, path, Stamps[wanted.File.asset]);
+                if (!TeamForgeNewAssets.IsHere(guid)) continue;
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                Stamps[guid] = TeamForgeMediaFiles.StampOf(path);
+                Shared[guid].Here = TeamForgeMediaFiles.HashOf(wanted.File.sha256, TeamForgeMediaFiles.ReadMeta(path));
+                if (wanted.Merged == null) KeepBase(guid, path, Stamps[guid]);
+                else
+                {
+                    // It differs from what everyone has, so it is sent like any other change.
+                    Changed.Add(guid);
+                    ToRead.Insert(0, guid);
+                    TeamForgeNewAssets.SetOnlyHere(guid, true);
+                    TeamForgeTeammateNews.TellMerged(path);
+                }
             }
             // Saved like any other change, so that everyone gets the work of both.
             foreach (var wanted in written)
@@ -386,10 +396,13 @@ namespace EunSung.TeamForge
             if (wanted.SafeStamp != own.Stamp && !(isFont && !TeamForgeFontAssets.IsBaked(here)) && IsChangedHere(wanted))
             {
                 // Only from the version that the teammate began with. Another one was different here before the Session.
-                wanted.Painted = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase &&
-                    (shared.IsInStep || Array.IndexOf(file.replaces ?? Array.Empty<string>(), shared.Hash) >= 0)
-                    ? TeamForgeTerrainMerge.Find(BaseOf(file.asset), AssetDatabase.LoadMainAssetAtPath(here), PartOf(wanted)) : null;
-                if (wanted.Painted == null || wanted.Painted.HasOverlap) TeamForgeNewAssets.KeepCopy(here, copy =>
+                var hasBase = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase &&
+                    (shared.IsInStep || Array.IndexOf(file.replaces ?? Array.Empty<string>(), shared.Hash) >= 0);
+                var isText = TeamForgeTextMerge.Takes(here);
+                wanted.Merged = hasBase && isText && own.Sha256 != file.sha256
+                    ? TeamForgeTextMerge.Merge(File.ReadAllBytes(BaseOf(file.asset)), File.ReadAllBytes(here), File.ReadAllBytes(PartOf(wanted))) : null;
+                wanted.Painted = hasBase && !isText ? TeamForgeTerrainMerge.Find(BaseOf(file.asset), AssetDatabase.LoadMainAssetAtPath(here), PartOf(wanted)) : null;
+                if (wanted.Merged == null && (wanted.Painted == null || wanted.Painted.HasOverlap)) TeamForgeNewAssets.KeepCopy(here, copy =>
                 {
                     // As text: two scripts with the same class would not compile.
                     if (!isCode) File.WriteAllText(copy + ".meta", own.Meta.Replace("guid: " + file.asset, "guid: " + Guid.NewGuid().ToString("N")));
@@ -397,20 +410,24 @@ namespace EunSung.TeamForge
                     AssetDatabase.ImportAsset(copy);
                 }, isCode ? ".txt" : string.Empty);
             }
+            else if (wanted.SafeStamp != own.Stamp) wanted.Merged = null;
             wanted.SafeStamp = own.Stamp;
-            if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
+            if (wanted.Merged != null) Put(temporary => File.WriteAllBytes(temporary, wanted.Merged), here);
+            else if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
             if (own.Meta != wanted.Meta) File.WriteAllText(here + ".meta", wanted.Meta);
             paths.Add(here);
             return true;
         }
 
         // Nobody is left with half of a file when the disk is full. Unity does not look at a .tmp file.
-        private static void Put(string contents, string path)
+        private static void Put(string contents, string path) => Put(temporary => File.Copy(contents, temporary, true), path);
+
+        private static void Put(Action<string> write, string path)
         {
             var temporary = path + ".tmp";
             try
             {
-                File.Copy(contents, temporary, true);
+                write(temporary);
                 if (File.Exists(path)) File.Delete(path);
                 File.Move(temporary, path);
             }

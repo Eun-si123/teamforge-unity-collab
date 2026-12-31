@@ -30,7 +30,7 @@ namespace EunSung.TeamForge
             // Whoever sent it.
             internal string By;
             internal bool IsNew;
-            // Then the user's own is kept as a copy.
+            // Then it gets the work of both, or the user's own is kept as a copy.
             internal bool IsChangedHere;
             // Another file has its place, so it cannot come yet.
             internal bool IsBlocked;
@@ -95,7 +95,7 @@ namespace EunSung.TeamForge
             var what = offer.IsBlocked ? (isKorean ? "같은 이름의 파일이 이미 있어요. 그 파일의 이름을 바꾸면 받을 수 있어요" : "another file has this name here; rename that one to get it")
                 : offer.MovedFrom != null ? (isKorean ? $"옮김, 지금은 {offer.MovedFrom}" : $"moved, now at {offer.MovedFrom}")
                 : offer.IsNew ? (isKorean ? "새 파일" : "new")
-                : offer.IsChangedHere ? (isKorean ? "내가 바꾼 것은 (mine) 사본으로 남아요" : "yours is kept as a (mine) copy") : (isKorean ? "바뀜" : "changed");
+                : offer.IsChangedHere ? (isKorean ? "나도 바꿨어요. 합쳐지고, 같은 줄을 고쳤으면 내 것은 (mine) 사본으로 남아요" : "you changed it too; it gets the work of both, or yours is kept as a (mine) copy where both changed the same lines") : (isKorean ? "바뀜" : "changed");
             return offer.By.Length == 0 ? $"{offer.Path} · {what}" : $"{offer.Path} · {offer.By} · {what}";
         }
 

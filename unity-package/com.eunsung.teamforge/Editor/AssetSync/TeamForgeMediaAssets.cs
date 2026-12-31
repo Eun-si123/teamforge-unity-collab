@@ -15,7 +15,7 @@ namespace EunSung.TeamForge
     // come down in chunks, one at a time, so that moves and other edits go in
     // between. A Terrain, NavMesh or other data goes the same way each time it is saved.
     // As with Prefabs, the first version made from another stays, and
-    // a file that was changed here too is kept as a copy. A script goes the same way,
+    // a file that was changed here too gets the work of both, or is kept as a copy. A script goes the same way,
     // but nothing of a teammate's comes here before the user takes it in TeamForgeSharedScripts.
     // TeamForgeNewAssets notices the files and calls this.
     internal static partial class TeamForgeMediaAssets
@@ -48,7 +48,7 @@ namespace EunSung.TeamForge
             internal string Here;
             // Sent or received in this Session. One that was only read when it began can be another than everyone has.
             internal bool IsInStep;
-            // Its contents are kept, to tell later what was painted on it since.
+            // Its contents are kept, to tell later what was painted or written in it since.
             internal bool HasBase;
         }
 
@@ -77,6 +77,8 @@ namespace EunSung.TeamForge
             internal string SafeStamp;
             // What was painted on the one here, for when this one is in its place.
             internal TeamForgeTerrainMerge.Work Painted;
+            // This one with what was written in the one here.
+            internal byte[] Merged;
             internal int Tries;
             // The place it should have, where another file is, and the one it got.
             internal (string Place, string Path)? Renamed;
@@ -371,7 +373,7 @@ namespace EunSung.TeamForge
             if (!_isOn || Shared.ContainsKey(guid) || Changed.Contains(guid) || ToGet.ContainsKey(guid) || Unknown.Contains(guid) || Fresh.Contains(guid) ||
                 !Stamps.ContainsKey(guid) || !TeamForgeMediaFiles.IsData(path) || new FileInfo(path).Length > TeamForgeConnectionService.MaxAssetMediaFileBytes) return;
             if (TeamForgeMediaFiles.Read(path) is { } version)
-                NoteRead(guid, path, version, TypeNameOf(path) == TeamForgeTerrainMerge.TypeName && TryKeepBase(BaseOf(guid), path));
+                NoteRead(guid, path, version, KeepsBase(path) && TryKeepBase(BaseOf(guid), path));
         }
 
         // False for a file that is none of these.
@@ -544,7 +546,7 @@ namespace EunSung.TeamForge
                 var size = new FileInfo(path).Length;
                 // One this large cannot be shared, nor what replaces it told from it.
                 if (!Changed.Contains(guid) && !ToGet.ContainsKey(guid) && size > TeamForgeConnectionService.MaxAssetMediaFileBytes) continue;
-                files.Add((guid, path, !Changed.Contains(guid) && !ToGet.ContainsKey(guid) && TypeNameOf(path) == TeamForgeTerrainMerge.TypeName));
+                files.Add((guid, path, !Changed.Contains(guid) && !ToGet.ContainsKey(guid) && KeepsBase(path)));
                 bytes += size;
             }
             if (files.Count == 0) return;
@@ -558,15 +560,22 @@ namespace EunSung.TeamForge
             }));
         }
 
-        // The version of a Terrain that this Project and the Session last had in common.
+        // The version of a Terrain or text that this Project and the Session last had in common.
         private static string BaseOf(string guid) => Folder + "/base-" + guid;
+
+        // What two people did to one of these can be put together.
+        private static bool KeepsBase(string path) => TeamForgeTextMerge.Takes(path)
+            ? new FileInfo(path) is { Exists: true } file && file.Length <= TeamForgeTextMerge.MaximumBytes
+            : TypeNameOf(path) == TeamForgeTerrainMerge.TypeName;
 
         private static bool TryKeepBase(string kept, string path)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(kept));
-                File.Copy(path, kept, true);
+                // A copy has the time of what it was made from.
+                var (now, before) = (new FileInfo(path), new FileInfo(kept));
+                if (!before.Exists || before.Length != now.Length || before.LastWriteTimeUtc != now.LastWriteTimeUtc) File.Copy(path, kept, true);
                 return true;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
@@ -575,10 +584,10 @@ namespace EunSung.TeamForge
             }
         }
 
-        // After it was sent or received, and before anyone paints on it again.
+        // After it was sent or received, and before anyone changes it again.
         private static void KeepBase(string guid, string path, string stamp)
         {
-            Shared[guid].HasBase = TypeNameOf(path) == TeamForgeTerrainMerge.TypeName && TeamForgeMediaFiles.StampOf(path) == stamp && TryKeepBase(BaseOf(guid), path);
+            Shared[guid].HasBase = KeepsBase(path) && TeamForgeMediaFiles.StampOf(path) == stamp && TryKeepBase(BaseOf(guid), path);
         }
 
         private static void NoteRead(string guid, string path, TeamForgeMediaFiles.Version version, bool hasBase)
@@ -598,8 +607,8 @@ namespace EunSung.TeamForge
             {
                 wanted.Own = version;
                 if (isChanged && IsUpToUser(wanted)) TeamForgeAssetEditService.Notice("script " + guid,
-                    $"What you change in '{path}' is not sent now, because a teammate's version of it waits in the TeamForge window. Yours is kept as a copy when you get theirs.",
-                    $"'{path}'에서 바꾼 것은 지금 보내지 않습니다. 팀원이 보낸 버전이 TeamForge 창에서 기다리고 있습니다. 그 버전을 받으면 내 것은 사본으로 남습니다.");
+                    $"What you change in '{path}' is not sent now, because a teammate's version of it waits in the TeamForge window. When you get it, it has the work of both, or yours is kept as a copy where both changed the same lines.",
+                    $"'{path}'에서 바꾼 것은 지금 보내지 않습니다. 팀원이 보낸 버전이 TeamForge 창에서 기다리고 있습니다. 그 버전을 받으면 두 사람이 한 것을 합치고, 같은 줄을 고쳤으면 내 것은 사본으로 남깁니다.");
             }
             else if (!isChanged)
             {

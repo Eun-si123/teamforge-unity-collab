@@ -531,6 +531,55 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator RealServer_AFileThatTwoPeopleWroteInHasTheWorkOfBoth([Values("Player.cs", "Notes.txt")] string name)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var hadFolder = AssetDatabase.IsValidFolder("Assets/StreamingAssets");
+                var folder = "Assets/StreamingAssets/TeamForgeCi" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-text-of-both");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                var guid = Guid.NewGuid().ToString("N");
+                var path = folder + "/" + name;
+                var meta = $"fileFormatVersion: 2\nguid: {guid}\nDefaultImporter:\n  userData: \n";
+                byte[] Player(string jump, string walk) => Encoding.UTF8.GetBytes("class Player\n{\n    // 뛰기\n    float Jump() => " + jump + ";\n\n    // 걷기\n    float Walk() => " + walk + ";\n}\n");
+                string HashOf(byte[] bytes) => TeamForgeMediaFiles.HashOf(TeamForgeMediaFiles.Sha256Of(new MemoryStream(bytes)), meta);
+                bool Has(byte[] bytes) => File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(bytes);
+                // Both begin with `before`. Mine is saved here, and the teammate's is shared first.
+                IEnumerator WriteBoth(byte[] before, byte[] mine, byte[] theirs)
+                {
+                    if (mine != null) File.WriteAllBytes(path, mine);
+                    teammate.MakeMedia(guid, path, theirs, meta, before == null ? string.Empty : HashOf(before));
+                    if (!name.EndsWith(".cs", StringComparison.Ordinal)) yield break;
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the script to be offered");
+                    Assert.That(TeamForgeSharedScripts.Offers[0].IsChangedHere, Is.EqualTo(mine != null));
+                    TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                }
+                try
+                {
+                    yield return WriteBoth(null, null, Player("1f", "2f"));
+                    yield return Until(() => AssetDatabase.AssetPathToGUID(path) == guid && Has(Player("1f", "2f")), "the file");
+                    yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+
+                    yield return WriteBoth(Player("1f", "2f"), Player("5f", "2f"), Player("1f", "7f"));
+                    yield return Until(() => teammate.ContentsOf(guid) is { } shared && shared.SequenceEqual(Player("5f", "7f")), "the work of both to be shared");
+                    Assert.That(Has(Player("5f", "7f")), Is.True);
+                    Assert.That(Directory.GetFiles(folder, "*(mine)*"), Is.Empty, "Nothing of mine is missing.");
+
+                    // And again from there. Both change one line now: nobody can tell what is meant.
+                    yield return WriteBoth(Player("5f", "7f"), Player("6f", "7f"), Player("8f", "7f"));
+                    yield return Until(() => Has(Player("8f", "7f")) && Directory.GetFiles(folder, "*(mine)*.txt").Length == 1, "both versions");
+                    Assert.That(File.ReadAllBytes(Directory.GetFiles(folder, "*(mine)*.txt")[0]), Is.EqualTo(Player("6f", "7f")));
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+                finally { AssetDatabase.DeleteAsset(hadFolder ? folder : "Assets/StreamingAssets"); }
+            }
+        }
+
         [Test]
         public void WhatAFileBeginsWithFitsItsName()
         {
