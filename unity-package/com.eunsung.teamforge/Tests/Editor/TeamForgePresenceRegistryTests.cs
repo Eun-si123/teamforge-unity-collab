@@ -40,7 +40,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AdvancedKeepsNavigationControlsDuringCameraUpdatesButNotAcrossReconnections()
+        [Category("Trial")] public void AdvancedKeepsNavigationControlsDuringCameraUpdatesButNotAcrossReconnections()
         {
             var registry = TeamForgePresenceService.Registry;
             var peer = ValidPresence(System.Guid.NewGuid().ToString("N"), "Streaming editor");
@@ -97,7 +97,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AdvancedPreservesFollowOnMissingSelectionAndIgnoresAnObsoleteStop()
+        [Category("Trial")] public void AdvancedPreservesFollowOnMissingSelectionAndIgnoresAnObsoleteStop()
         {
             var registry = TeamForgePresenceService.Registry;
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||

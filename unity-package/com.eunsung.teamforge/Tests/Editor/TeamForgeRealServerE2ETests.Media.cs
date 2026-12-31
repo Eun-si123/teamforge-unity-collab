@@ -214,7 +214,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Theme.tss", "@import url(\"unity-theme://default\");\nVisualElement {}\n")]
         [TestCase("Look.uss", "VisualElement { color: red; }\n")]
         [TestCase("Panel.uxml", "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Hi\" /></ui:UXML>\n")]
-        public void AFileUnityImportsHasTheSettingsThatTeammatesTake(string name, string text)
+        [Category("Trial")] public void AFileUnityImportsHasTheSettingsThatTeammatesTake(string name, string text)
         {
             string path = null;
             try
@@ -349,7 +349,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AFileOfAnotherKindIsNotPassedOverInSilence()
+        [Category("Trial")] public void AFileOfAnotherKindIsNotPassedOverInSilence()
         {
             foreach (var path in new[] { "Assets/a.dll", "Assets/a.blend", "Assets/a.preset" }) Assert.That(TeamForgeMediaFiles.IsMedia(path), Is.False, path);
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", true), Does.StartWith("'Assets/a.dll'").And.Contain("팀원"));
