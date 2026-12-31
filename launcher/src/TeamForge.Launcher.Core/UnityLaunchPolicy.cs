@@ -95,7 +95,7 @@ public sealed class VerifiedExistingProject
 
 public static partial class UnityLaunchPolicy
 {
-    private const long MaximumProjectVersionBytes = 16 * 1024;
+    internal const long MaximumProjectVersionBytes = 16 * 1024;
     private const long MaximumHandoffBytes = 64 * 1024;
     // The signed Project Peer identity contract uses JavaScript safe integers.
     private const long MaximumActiveBaselineRevision = 9_007_199_254_740_991L;
@@ -563,14 +563,14 @@ public static partial class UnityLaunchPolicy
         }
     }
 
-    private static void RequireUnityProjectShape(string activePath)
+    internal static void RequireUnityProjectShape(string activePath)
     {
         foreach (var directoryName in new[] { "Assets", "Packages", "ProjectSettings" })
         {
             var directory = Path.Combine(activePath, directoryName);
             if (!Directory.Exists(directory))
             {
-                throw new InvalidDataException($"The Active project is missing {directoryName}.");
+                throw new InvalidDataException($"The Unity project is missing {directoryName}.");
             }
 
             PathSafety.RequireNoReparsePointsOnExistingPath(directory);
@@ -579,7 +579,7 @@ public static partial class UnityLaunchPolicy
         PathSafety.RequireRegularFile(Path.Combine(activePath, "Packages", "manifest.json"), 2 * 1024 * 1024);
     }
 
-    private static string ParseUnityVersion(string text)
+    internal static string ParseUnityVersion(string text)
     {
         // Reject conflicting or repeated declarations rather than choosing the
         // first parseable line. The separate WithRevision field is not counted.

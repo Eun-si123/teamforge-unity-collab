@@ -1220,12 +1220,32 @@ public partial class MainWindow : Window
         UpdateButtons();
     }
 
+    private HostPackageInstallDialog? _hostSetupDialog;
+    internal Window? VisibleHostSetup => _hostSetupDialog is { IsVisible: true } dialog ? dialog : null;
+
+    private void HostSetup_Click(object sender, RoutedEventArgs e)
+    {
+        if (!CanMutateRecovery || _previewOperation is not null || _hostSetupDialog is not null) return;
+        var pin = PackagedHostSetup.Pin;
+        if (pin.Size <= 0 || !File.Exists(pin.InventoryPath))
+        {
+            MessageBox.Show(this, Of("Host setup requires the complete packaged TeamForge release. Keep its launcher and unity-package folders together."),
+                Of("Set up a Host project"), MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dialog = new HostPackageInstallDialog(PackagedHostSetup.PackageRoot, pin) { Owner = this };
+        _hostSetupDialog = dialog;
+        try { dialog.ShowDialog(); }
+        finally { _hostSetupDialog = null; }
+    }
+
     private bool CanMutateRecovery => !_closing && !_receiving && _unityOperation is null;
 
     private void UpdateButtons()
     {
         var interactive = !_closing && _unityOperation is null;
         var hasInput = !string.IsNullOrWhiteSpace(InviteTextBox.Text) && !string.IsNullOrWhiteSpace(DestinationTextBox.Text);
+        HostSetupButton.IsEnabled = interactive && !_receiving && _previewOperation is null;
         PreviewButton.IsEnabled = interactive && _runtimeReady && !_receiving && _previewOperation is null && hasInput;
         ReceiveButton.IsEnabled = interactive && _runtimeReady && !_receiving && hasInput;
         ReceiveUsingCopyButton.IsEnabled = ReceiveButton.IsEnabled;
