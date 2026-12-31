@@ -983,7 +983,7 @@ namespace EunSung.TeamForge.Tests
 
         // Two people see that they are about to change the same Prefab.
         [UnityTest]
-        public IEnumerator RealServer_WhoHasAFileOpenIsSeenByOthers()
+        [Category("Trial")] public IEnumerator RealServer_WhoHasAFileOpenIsSeenByOthers()
         {
             using (var live = new SavedSceneSession(() =>
             {

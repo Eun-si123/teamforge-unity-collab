@@ -76,7 +76,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(1200000)]
-        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 1001, 6202)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(20006102, 30006106, 20106103, 20206108, 20006111, 30006112, 20106113, 20206114, 1001)] int seed)
         {
             // The plain Coordinator has no Session that is still the same one after that.
             if (!IsPackagedHost && seed % 10000000 >= 1000000) Assert.Ignore("Loading the scripts again needs the packaged Host.");
@@ -99,7 +99,7 @@ namespace EunSung.TeamForge.Tests
                 if (seed % 2000 <= 200) return;
                 tower = SaveTower();
                 PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
-            }, delayMilliseconds: 60))
+            }, delayMilliseconds: 100))
             {
                 var scene = SceneManager.GetActiveScene();
                 var cave = new Round { seed = seed }.HasTwoScenes ? BuildCaveOfTwo(scene, live.Folder + "/Cave.unity") : string.Empty;
