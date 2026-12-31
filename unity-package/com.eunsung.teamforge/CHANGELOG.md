@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- An unexpected error while a teammate's change is made in your Scene no longer ends your Session. Your Editor connects again and gets what it missed, up to three times in ten minutes, and the Console says where the error was. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Pictures in `.svg` files, which Unity reads itself since 6.3, go to every teammate like other pictures. One for the older Vector Graphics package does not. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - The Project window shows who has which file open: a dot and the name on a file that a teammate has selected or edits in Prefab Mode, a ring on the folders it is in, and a line in the Inspector. The look of the marks NOT CHECKED. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A file that two people delete at the same moment is gone for both, also when one of them had changed it just before or was disconnected. Before, it could stay in one Project without a question. A teammate's file that came in as "Walk 1", because of another "Walk" here, gets its own name once that is free. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
