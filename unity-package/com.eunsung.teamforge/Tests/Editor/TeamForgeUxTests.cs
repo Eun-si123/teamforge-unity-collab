@@ -152,27 +152,22 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void LastHostedSessionSurvivesFailedPublicationButCannotResumeAgainstNewBaseline()
+        public void LastHostedSessionRequiresMatchingBaselineOrVerifiedLegacyCheckpoint()
         {
             var approvedA = new string('a', 64);
             var publishedB = new string('b', 64);
-            // Upgrade from existing UserSettings and persist the approved pointer
-            // before sending the new publication request.
-            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", "", approvedA, false), Is.EqualTo("session-a"));
-            var kept = TeamForgeHostFlow.RetainHostedSessionDuringStart("session-a", "", approvedA, false, true);
-            Assert.That(kept, Is.EqualTo(("session-a", approvedA)));
-            // The failed/aborted request leaves the saved values intact. A
-            // fresh review of A offers Continue; a fresh review of B does not.
-            Assert.That(TeamForgeHostFlow.ReviewedHostedSession(kept.sessionId, kept.descriptorHash, approvedA, false),
-                Is.EqualTo("session-a"));
-            Assert.That(TeamForgeHostFlow.ReviewedHostedSession(kept.sessionId, kept.descriptorHash, publishedB, false),
-                Is.Empty);
-            Assert.That(TeamForgeHostFlow.RetainHostedSessionDuringStart(kept.sessionId, kept.descriptorHash,
-                publishedB, false, true), Is.EqualTo(kept), "Do not delete the old recovery pointer just for reviewing B.");
-            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", approvedA, approvedA, true), Is.Empty);
-            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", approvedA, "", false), Is.Empty);
-            Assert.That(TeamForgeHostFlow.RetainHostedSessionDuringStart("legacy", "", "", false, true),
-                Is.EqualTo(("", "")), "An unscoped legacy pointer must not be attached to an unknown new publication.");
+            // An old Session name without a checkpoint is not proof of its Baseline.
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", "", approvedA, false, ""), Is.Empty);
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", "", publishedB, false, "other"), Is.Empty);
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", "", approvedA, false, "session-a"), Is.EqualTo("session-a"));
+            // After a failed publication, the original values remain and a
+            // subsequent review needs evidence again if the value was unpinned.
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", "", approvedA, false, "session-a"), Is.EqualTo("session-a"));
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", "", publishedB, false, ""), Is.Empty);
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", approvedA, approvedA, false, ""), Is.EqualTo("session-a"));
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", approvedA, publishedB, false, ""), Is.Empty);
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", approvedA, approvedA, true, ""), Is.Empty);
+            Assert.That(TeamForgeHostFlow.ReviewedHostedSession("session-a", approvedA, "", false, ""), Is.Empty);
         }
 
         [TestCase("external_local_package")]

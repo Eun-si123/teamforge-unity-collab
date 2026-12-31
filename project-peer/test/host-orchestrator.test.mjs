@@ -3050,9 +3050,11 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
     // distinguishable from the proposed one on the subsequent review.
     const hostFile = path.join(fixture.projectRoot, "Assets", "Host.txt");
     await writeFile(hostFile, "reviewed new file\n");
-    const rejectedPlan = await host.planHost({launchSettingsPath:fixture.launchPath});
+    const rejectedPlan = await host.planHost({launchSettingsPath:fixture.launchPath, previousHostedSessionId:fixture.sessionId});
     assert.equal(rejectedPlan.state,"awaiting_publish_confirmation",JSON.stringify(rejectedPlan.failure));
     assert.equal(rejectedPlan.previousBaselineDescriptorHash,initialHash);
+    assert.equal(rejectedPlan.previousBaselineRevision,initial.baseline.revision);
+    assert.equal(rejectedPlan.verifiedPreviousSessionId,fixture.sessionId);
     assert.equal(rejectedPlan.review.reuseExistingBaseline,false);
     await writeFile(hostFile,"changed after review\n");
     const rejected = await host.commitHost({planId:rejectedPlan.planId,
@@ -3060,9 +3062,10 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
     assert.equal(rejected.state,"needs_action",JSON.stringify(rejected));
     assert.equal(rejected.failure.rawCode,"source_changed");
     await writeFile(hostFile,"host baseline\n");
-    const preservedPlan = await host.planHost({launchSettingsPath:fixture.launchPath});
+    const preservedPlan = await host.planHost({launchSettingsPath:fixture.launchPath, previousHostedSessionId:fixture.sessionId});
     assert.equal(preservedPlan.state,"awaiting_publish_confirmation",JSON.stringify(preservedPlan.failure));
     assert.equal(preservedPlan.previousBaselineDescriptorHash,initialHash);
+    assert.equal(preservedPlan.verifiedPreviousSessionId,fixture.sessionId);
     const restored = await host.commitHost({planId:preservedPlan.planId,
       reviewFingerprint:preservedPlan.reviewFingerprint,confirmation:"PUBLISH",
       onlyThisSession:true,continueSessionId:fixture.sessionId});
@@ -3109,9 +3112,15 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
     assert.equal(published.baseline.revision,continued.baseline.revision+1);
     assert.notEqual(published.baseline.descriptorHash, initialHash);
     await host.stop();
-    const nextReview = await host.planHost({launchSettingsPath:fixture.launchPath});
+    const nextReview = await host.planHost({launchSettingsPath:fixture.launchPath, previousHostedSessionId:fixture.sessionId});
     assert.equal(nextReview.state,"awaiting_publish_confirmation",JSON.stringify(nextReview.failure));
     assert.equal(nextReview.previousBaselineDescriptorHash,published.baseline.descriptorHash);
+    assert.equal(nextReview.previousBaselineRevision,published.baseline.revision);
+    assert.equal(nextReview.verifiedPreviousSessionId,"","A legacy name from A must not become an approved recovery of B.");
+    const notContinued = await host.commitHost({planId:nextReview.planId, reviewFingerprint:nextReview.reviewFingerprint,
+      confirmation:"PUBLISH",onlyThisSession:true,continueSessionId:fixture.sessionId});
+    assert.equal(notContinued.state,"needs_action");
+    assert.equal(notContinued.failure.rawCode,"owner_metadata_mismatch");
 
   });
 

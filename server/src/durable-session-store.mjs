@@ -351,6 +351,35 @@ function inspectEmptyGeneration(db) {
       db.prepare('SELECT 1 FROM operation_results LIMIT 1').get())
     refuse('SCOPE_CONFLICT', 'A private successor Session generation must be empty.');
 }
+// Shared verification for exact read-only inspection of closed checkpoints.
+function verifyClosedCheckpointRow(scope, row, descriptorHash) {
+  if (typeof row?.checkpoint_json !== 'string') refuse('INTEGRITY_ERROR', 'Closed checkpoint exceeds its budget.');
+  identity(row.epoch, 'stored epoch');
+  integer(row.revision, 'stored revision');
+  const checkpoint = JSON.parse(row.checkpoint_json);
+  if (canonical(checkpoint, DEFAULT_MAX_CHECKPOINT_BYTES) !== row.checkpoint_json ||
+      checkpointChecksum(scope, row.epoch, row.revision, row.checkpoint_json) !== row.checksum ||
+      checkpoint.project?.descriptorHash !== descriptorHash || checkpoint.project?.projectUuid !== scope.projectUuid ||
+      checkpoint.realtime?.revision !== row.revision)
+    refuse('INTEGRITY_ERROR', 'Closed checkpoint identity or checksum differs.');
+  return {scope,epoch:row.epoch,lineageId:identity(checkpoint.lineageId,'stored lineage'),revision:row.revision,checksum:row.checksum};
+}
+
+// Read only the requested checkpoint in the exact closed, descriptor-bound
+// generation. Absence is not proof of an empty collaboration: an older
+// runtime, an external coordinator or an unclosed store may be unverifiable.
+export function hasClosedDurableSessionCheckpoint(filePath, descriptorHash, candidate) {
+  const scope = scopeOf(candidate);
+  return inspectClosedDurableSessionGeneration(filePath, descriptorHash, db => {
+    const row = db.prepare(`SELECT epoch,revision,checksum,
+      CASE WHEN length(CAST(checkpoint_json AS BLOB)) <= ? THEN checkpoint_json END AS checkpoint_json
+      FROM session_checkpoints WHERE ${SCOPE_COLUMNS}`).get(DEFAULT_MAX_CHECKPOINT_BYTES, ...scopeArgs(scope));
+    if (!row) return false;
+    verifyClosedCheckpointRow(scope, row, descriptorHash);
+    return true;
+  });
+}
+
 export function verifyEmptyDurableSessionGeneration(filePath,descriptorHash) {
   inspectClosedDurableSessionGeneration(filePath,descriptorHash,inspectEmptyGeneration);
 }
@@ -369,15 +398,7 @@ function inspectExpectedCut(db,descriptorHash,expected) {
   const actual=indexes.map(index=>{
     const scope=scopeOf({projectId:index.project_id,sessionId:index.session_id,projectUuid:index.project_uuid});
     const row=query.get(DEFAULT_MAX_CHECKPOINT_BYTES,...scopeArgs(scope));
-    if(typeof row?.checkpoint_json!=='string')refuse('INTEGRITY_ERROR','Closed checkpoint exceeds its budget.');
-    identity(row.epoch,'stored epoch');integer(row.revision,'stored revision');
-    const checkpoint=JSON.parse(row.checkpoint_json);
-    if(canonical(checkpoint,DEFAULT_MAX_CHECKPOINT_BYTES)!==row.checkpoint_json ||
-       checkpointChecksum(scope,row.epoch,row.revision,row.checkpoint_json)!==row.checksum ||
-       checkpoint.project?.descriptorHash!==descriptorHash || checkpoint.project?.projectUuid!==scope.projectUuid ||
-       checkpoint.realtime?.revision!==row.revision)
-      refuse('INTEGRITY_ERROR','Closed checkpoint identity or checksum differs.');
-    return {scope,epoch:row.epoch,lineageId:identity(checkpoint.lineageId,'stored lineage'),revision:row.revision,checksum:row.checksum};
+    return verifyClosedCheckpointRow(scope, row, descriptorHash);
   });
   if(!isDeepStrictEqual(ordered(actual),ordered(expected)))
     refuse('SCOPE_CONFLICT','Closed Session cut differs.');

@@ -352,6 +352,27 @@ export function ownedCoordinatorControlAddress(endpoint) {
   return "http://" + authority + ":" + endpoint.port;
 }
 
+// A legacy Editor has a local Session name but no signed Baseline pin.
+// Only an actual checkpoint in the already approved owned generation can
+// establish that connection; a name or a nonempty database alone cannot.
+async function verifiedPreviousHostedSession(plan, sessionId) {
+  if (!plan.previousPublication || typeof sessionId !== "string" || !sessionId.trim()) return "";
+  try {
+    const prior = { ...plan, mode: "existing_baseline", publication: plan.previousPublication };
+    const database = await plannedGenerationPath(prior);
+    if (!database) return "";
+    const { hasClosedDurableSessionCheckpoint } = await import("../../server/src/durable-session-store.mjs");
+    const descriptor = prior.publication.descriptor;
+    return hasClosedDurableSessionCheckpoint(database, descriptor.descriptorHash, {
+      projectId: prior.launch.settings.projectId, projectUuid: descriptor.projectUuid, sessionId: sessionId.trim(),
+    }) ? sessionId.trim() : "";
+  } catch {
+    // Unavailable evidence does not block a normal publication review.
+    // It does prevent treating an unverified legacy Session as recovered.
+    return "";
+  }
+}
+
 async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
   const engine = new ProjectPeerEngine({ managedRoot: launch.managedRoot });
   const settings = launch.settings;
@@ -648,7 +669,7 @@ export class TeamForgeHostOrchestrator {
     return null;
   }
 
-  async planHost({ launchSettingsPath, forceNewRevision = false } = {}) {
+  async planHost({ launchSettingsPath, forceNewRevision = false, previousHostedSessionId = "" } = {}) {
     const operationId = randomUUID();
     const blocked = this.#transitionFailure(operationId, "planHost", true);
     if (blocked) return blocked;
@@ -666,8 +687,9 @@ export class TeamForgeHostOrchestrator {
       }
       const launch = await loadLaunchSettings(launchSettingsPath, { requireSeedSource: true });
       const plan = await buildLocalPlan(launch, { forceNewRevision });
+      const verifiedPreviousSessionId = await verifiedPreviousHostedSession(plan, previousHostedSessionId);
       const planId = randomUUID();
-      this.plans.set(planId, plan);
+      this.plans.set(planId, { ...plan, legacyHostedSessionId: typeof previousHostedSessionId === "string" ? previousHostedSessionId.trim() : "", verifiedPreviousSessionId });
       return Object.freeze({
         apiVersion: ORCHESTRATOR_API_VERSION,
         operationId,
@@ -677,6 +699,8 @@ export class TeamForgeHostOrchestrator {
         reviewFingerprint: plan.fingerprint,
         // This is the verified approved publication, not the proposed new one.
         previousBaselineDescriptorHash: plan.previousPublication?.descriptor.descriptorHash ?? "",
+        previousBaselineRevision: plan.previousPublication?.descriptor.baselineRevision ?? 0,
+        verifiedPreviousSessionId,
         review: publicPublishReview(plan.review),
       });
     } catch (error) {
@@ -730,6 +754,15 @@ export class TeamForgeHostOrchestrator {
       if (typeof continueSessionId !== "string" || continueSessionId.length > 128 || /[\u0000-\u001f\u007f]/u.test(continueSessionId) ||
           (continueSessionId && !plan.previousPublication)) {
         throw new TeamForgePeerError("invalid_cli_option", "Only a Project that was published can continue its last Session.");
+      }
+      // A new client asking to resume an unpinned legacy name must have
+      // verified the exact checkpoint in this review and again before start.
+      // Older clients had no such field and retain their established protocol.
+      if (continueSessionId.trim() && plan.legacyHostedSessionId &&
+          (continueSessionId.trim() !== plan.verifiedPreviousSessionId ||
+            await verifiedPreviousHostedSession(plan, continueSessionId) !== continueSessionId.trim())) {
+        throw new TeamForgePeerError("owner_metadata_mismatch",
+          "The previous Session checkpoint could not be verified. Its existing data was preserved; review again.");
       }
       // It goes on where it ended, from the files it started from. What was saved
       // since is shared by the Host's Editor, as after a lost connection.
