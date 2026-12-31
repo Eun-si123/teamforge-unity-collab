@@ -53,6 +53,7 @@ internal static class Program
             ("real App promotion survives splash retirement and Unity activation", LauncherStartupTests.AppPromotionAndDuplicateActivation),
             ("real App ignores activation during native Launcher cleanup", LauncherStartupTests.ActivationDuringMainWindowCleanup),
             ("MainWindow starts with visible runtime verification progress", MainWindowStartupProgress),
+            ("Host setup requires review and preserves existing project files", () => HostSetupDialogTests.ReviewThenInstall(Pump)),
             ("the window is in Korean on a Korean Windows, and in English else", MainWindowInKorean),
             ("saved-work revision picker requires an explicit selection", SavedWorkRevisionChoiceDialog),
             ("saved-work review offers only explicit folder actions", SavedWorkReviewFolderDialog),

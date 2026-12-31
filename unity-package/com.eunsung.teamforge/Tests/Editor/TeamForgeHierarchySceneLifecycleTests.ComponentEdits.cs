@@ -169,6 +169,326 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ALocalReferenceCanBecomeSharedAfterScriptReload(bool sharedBeforeRestore)
+        {
+            var (owner, target) = (new GameObject("Owner"), new GameObject("Late shared target"));
+            try
+            {
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var shared = false;
+                const string id = "tf:00000000000000000000000000000042";
+                string SharedId(GameObject value) => shared && value == target ? id : null;
+                GameObject Resolve(string value) => shared && value == id ? target : null;
+                var before = new TeamForgeComponentEditTracker(SharedId, Resolve, _ => false);
+                before.Observe(probe);
+                probe.target = target;
+                before.NoteChanged(probe);
+                Assert.That(before.Take(probe, out var local, out _), Is.Null);
+                Assert.That(local, Is.EqualTo("target"));
+                Assert.That(before.HasLocalDifference(probe), Is.True);
+                var references = before.LocalRetryReferences(probe);
+                Assert.That(references.Keys, Is.EqualTo(new[] { "target" }));
+                var refused = before.RefusedValues(probe);
+                var differences = before.Differences(probe);
+                shared = sharedBeforeRestore;
+                var after = new TeamForgeComponentEditTracker(SharedId, Resolve, _ => false);
+                after.Restore(probe, false, differences, refused, references);
+                if (!sharedBeforeRestore) Assert.That(after.HasLocalDifference(probe), Is.True);
+                // The Coordinator still has the old empty target and an
+                // independent field edited by a teammate during the reload.
+                Assert.That(after.Apply(probe, ProbeEdit(Value("target", TeamForgeComponentEdits.Reference, ""),
+                    Value("speed", TeamForgeComponentEdits.Number, "3")).Single(), _ => { }), Is.Null);
+                Assert.That(probe.target, Is.SameAs(target));
+                Assert.That(probe.speed, Is.EqualTo(3f));
+                shared = true;
+                after.RetryLocalValues();
+                Assert.That(after.IsChanged(probe), Is.True);
+                var sent = after.Take(probe, out _, out _);
+                Assert.That(sent.Values.values.Select(value => value.path + "=" + value.value),
+                    Is.EqualTo(new[] { "target=object:" + id }));
+                Assert.That(after.HasLocalDifference(probe), Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(target);
+            }
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void TrimmedReferenceRetryPreservesOnlyThePendingPath(bool reload, bool superseded)
+        {
+            var (owner, target, replacement) = (new GameObject("Owner"), new GameObject("Late target"), new GameObject("Teammate target"));
+            var selection = Selection.objects;
+            try
+            {
+                Selection.activeObject = null;
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var shared = false;
+                const string id = "tf:00000000000000000000000000000042";
+                const string otherId = "tf:00000000000000000000000000000043";
+                string SharedId(GameObject value) => value == replacement ? otherId : shared && value == target ? id : null;
+                GameObject Resolve(string value) => value == otherId ? replacement : shared && value == id ? target : null;
+                var tracker = new TeamForgeComponentEditTracker(SharedId, Resolve, _ => false);
+                tracker.Observe(probe);
+                probe.target = target;
+                tracker.NoteChanged(probe);
+                Assert.That(tracker.Take(probe, out var local, out _), Is.Null);
+                Assert.That(local, Is.EqualTo("target"));
+
+                // The exact eviction routine used when the observation cache fills.
+                typeof(TeamForgeComponentEditTracker).GetMethod("Trim", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).Invoke(tracker, null);
+                Assert.That(tracker.IsKnown(probe), Is.False, "The full unselected baseline must still be evicted.");
+                var refs = tracker.LocalRetryReferences(probe);
+                Assert.That(refs.Keys, Is.EqualTo(new[] { "target" }));
+                if (reload)
+                {
+                    var restored = new TeamForgeComponentEditTracker(SharedId, Resolve, _ => false);
+                    restored.Restore(probe, false, tracker.Differences(probe), tracker.RefusedValues(probe), refs);
+                    tracker = restored;
+                }
+                var incoming = ProbeEdit(Value("target", TeamForgeComponentEdits.Reference, superseded ? "object:" + otherId : ""),
+                    Value("speed", TeamForgeComponentEdits.Number, "3")).Single();
+                Assert.That(tracker.Apply(probe, incoming, _ => { }), Is.Null);
+                Assert.That(probe.speed, Is.EqualTo(3f));
+                Assert.That(probe.target, Is.SameAs(superseded ? replacement : target));
+                shared = true;
+                tracker.RetryLocalValues();
+                var sent = tracker.Take(probe, out _, out _, shared: incoming);
+                if (superseded) Assert.That(sent, Is.Null, "The newer teammate target must not be replayed over.");
+                else Assert.That(sent.Values.values.Select(value => value.path + "=" + value.value), Is.EqualTo(new[] { "target=object:" + id }));
+                Assert.That(tracker.LocalRetryReferences(probe), Is.Empty);
+            }
+            finally
+            {
+                Selection.objects = selection;
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(replacement);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TrimmedReferenceCanRetryWithoutAnInterveningSnapshot(bool observeBeforeRetry)
+        {
+            var (owner, target) = (new GameObject("Owner"), new GameObject("Late target"));
+            var selection = Selection.objects;
+            try
+            {
+                Selection.activeObject = null;
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var shared = false;
+                const string id = "tf:00000000000000000000000000000042";
+                var tracker = new TeamForgeComponentEditTracker(value => shared && value == target ? id : null, _ => null, _ => false);
+                tracker.Observe(probe);
+                var incoming = ProbeEdit(TeamForgeComponentProperties.Read(probe, _ => null)
+                    .Where(pair => !pair.Value.IsLocal)
+                    .Select(pair => Value(pair.Key, pair.Value.Kind, pair.Value.Text)).ToArray()).Single();
+                probe.target = target;
+                tracker.NoteChanged(probe);
+                Assert.That(tracker.Take(probe, out _, out _), Is.Null);
+                typeof(TeamForgeComponentEditTracker).GetMethod("Trim", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).Invoke(tracker, null);
+                Assert.That(tracker.IsKnown(probe), Is.False);
+                shared = true;
+                if (observeBeforeRetry) tracker.Observe(probe);
+                tracker.RetryLocalValues();
+                var sent = tracker.Take(probe, out _, out _, shared: incoming);
+                Assert.That(sent.Values.values.Select(value => value.path + "=" + value.value), Is.EqualTo(new[] { "target=object:" + id }));
+                tracker.PutBack(sent);
+                var resent = tracker.Take(probe, out _, out _, shared: incoming);
+                Assert.That(resent.Values.values.Select(value => value.path + "=" + value.value), Is.EqualTo(new[] { "target=object:" + id }));
+            }
+            finally
+            {
+                Selection.objects = selection;
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(target);
+            }
+        }
+
+        // The child exists in the Scene before its shared identity is available.
+        // Its identity becoming available is not a second Inspector assignment.
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void ADeferredTargetBecomingSharedDoesNotReplaceANewerSnapshot(bool evict, bool superseded)
+        {
+            const string saved = "TeamForge.ComponentEdits.Kept";
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var root = scenario.FirstRoot;
+                var child = root.transform.GetChild(0).gameObject;
+                var probe = root.AddComponent<TeamForgeComponentEditProbe>();
+                RecordStructure(root, scenario, scenario.FirstRootId);
+                var ownerKey = (string)InvokeHierarchy("Key", scenario.FirstSceneId, scenario.FirstRootId);
+                var childKey = (string)InvokeHierarchy("Key", scenario.FirstSceneId, scenario.FirstChildId);
+                var objects = (Dictionary<string, GameObject>)Field(typeof(TeamForgeHierarchySyncService), "LocalObjectByKey").GetValue(null);
+                Assert.That(objects.Remove(childKey), Is.True);
+                Field(EditState, "Session").SetValue(null, "session");
+                try
+                {
+                    EditTracker.Observe(probe);
+                    using (var serialized = new SerializedObject(probe))
+                    {
+                        serialized.FindProperty("target").objectReferenceValue = child;
+                        Assert.That(serialized.ApplyModifiedProperties(), Is.True);
+                    }
+                    EditTracker.NoteChanged(probe);
+                    Assert.That(EditTracker.Take(probe, out var local, out _), Is.Null);
+                    Assert.That(local, Is.EqualTo("target"));
+                    if (evict) EvictObservation(EditTracker, probe);
+                    // A creation receipt woke the retry, but the Editor reloads before its next send.
+                    objects[childKey] = child;
+                    EditTracker.RetryLocalValues();
+                    InvokeHierarchy("KeepEditsForReload");
+                    var json = SessionState.GetString(saved, string.Empty);
+                    Assert.That(json, Does.Contain("retryReferences"));
+                    using (new ComponentEditScope())
+                    {
+                        var kept = Field(EditState, "Kept");
+                        kept.SetValue(null, JsonUtility.FromJson(json, kept.FieldType));
+                        InvokeHierarchy("RestoreKeptEdits", ownerKey, root);
+                        kept.SetValue(null, null);
+                        probe.title = "mine";
+                        EditTracker.NoteChanged(probe);
+                        ReceiveComponentEdits(scenario,
+                            Value("target", "reference", superseded ? "object:" + scenario.FirstRootId : ""),
+                            Value("speed", "number", "7"));
+                        Assert.That(probe.target, Is.SameAs(superseded ? root : child));
+                        Assert.That(probe.speed, Is.EqualTo(7f));
+                        Assert.That(probe.title, Is.EqualTo("mine"));
+                        Assert.That(Sent(scenario.SentOperations.Single()), Is.EquivalentTo(superseded
+                            ? new[] { "title=mine" }
+                            : new[] { "target=object:" + scenario.FirstChildId, "title=mine" }));
+                    }
+                }
+                finally
+                {
+                    objects[childKey] = child;
+                    SessionState.EraseString(saved);
+                    Field(EditState, "Kept").SetValue(null, null);
+                }
+            }
+        }
+
+        private static void EvictObservation(TeamForgeComponentEditTracker tracker, Component component)
+        {
+            typeof(TeamForgeComponentEditTracker).GetMethod("Trim", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic).Invoke(tracker, null);
+            Assert.That(tracker.IsKnown(component), Is.False, "The unselected baseline must still be evicted.");
+        }
+
+        [TestCase("unchanged")]
+        [TestCase("superseded")]
+        [TestCase("reassigned")]
+        public void DeferredRetryAfterARefusalRespectsLaterAssignments(string next)
+        {
+            var owner = new GameObject("Owner");
+            var target = new GameObject("Deferred");
+            var teammate = new GameObject("Theirs");
+            var mine = new GameObject("New local assignment");
+            try
+            {
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                const string peerId = "tf:00000000000000000000000000000081";
+                const string ownId = "tf:00000000000000000000000000000082";
+                const string deferredId = "tf:00000000000000000000000000000083";
+                var shared = false;
+                string Id(GameObject obj) => obj == teammate ? peerId : obj == mine ? ownId : shared && obj == target ? deferredId : null;
+                GameObject Resolve(string id) => id == peerId ? teammate : id == ownId ? mine : shared && id == deferredId ? target : null;
+                var tracker = new TeamForgeComponentEditTracker(Id, Resolve, _ => false);
+                tracker.Observe(probe);
+                probe.target = target;
+                tracker.NoteChanged(probe);
+                Assert.That(tracker.Take(probe, out var local, out _), Is.Null);
+                Assert.That(local, Is.EqualTo("target"));
+                EvictObservation(tracker, probe);
+                shared = true;
+                tracker.RetryLocalValues();
+                var earlier = ProbeEdit(Value("target", "reference", "")).Single();
+                var sent = tracker.Take(probe, out _, out _, shared: earlier);
+                Assert.That(sent.Values.values.Select(v => v.path + "=" + v.value), Is.EqualTo(new[] { "target=object:" + deferredId }));
+                EvictObservation(tracker, probe);
+                tracker.PutBack(sent);
+                Assert.That(tracker.IsChanged(probe), Is.True);
+                if (next == "reassigned")
+                {
+                    probe.target = mine;
+                    tracker.NoteChanged(probe);
+                }
+                var incoming = ProbeEdit(Value("target", "reference", next == "unchanged" ? "" : "object:" + peerId),
+                    Value("speed", "number", "7")).Single();
+                Assert.That(tracker.Apply(probe, incoming, _ => { }), Is.Null);
+                Assert.That(probe.speed, Is.EqualTo(7f));
+                Assert.That(probe.target, Is.SameAs(next == "unchanged" ? target : next == "reassigned" ? mine : teammate));
+                var retry = tracker.Take(probe, out _, out _, shared: incoming);
+                if (next == "superseded") Assert.That(retry, Is.Null);
+                else Assert.That(retry.Values.values.Select(v => v.path + "=" + v.value),
+                    Is.EqualTo(new[] { next == "unchanged" ? "target=object:" + deferredId : "target=object:" + ownId }));
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(teammate);
+                Object.DestroyImmediate(mine);
+            }
+        }
+
+        [Test]
+        public void ASecondLocalTargetAssignedJustBeforeReloadIsStillAnEdit()
+        {
+            var owner = new GameObject("Owner");
+            var earlier = new GameObject("Deferred");
+            var later = new GameObject("Latest local choice");
+            var theirs = new GameObject("Theirs");
+            const string otherId = "tf:00000000000000000000000000000073";
+            const string laterId = "tf:00000000000000000000000000000074";
+            var shared = false;
+            string Id(GameObject obj) => obj == theirs ? otherId : shared && obj == later ? laterId : null;
+            GameObject Resolve(string id) => id == otherId ? theirs : shared && id == laterId ? later : null;
+            try
+            {
+                var probe = owner.AddComponent<TeamForgeComponentEditProbe>();
+                var before = new TeamForgeComponentEditTracker(Id, Resolve, _ => false);
+                before.Observe(probe);
+                probe.target = earlier;
+                before.NoteChanged(probe);
+                Assert.That(before.Take(probe, out var local, out _), Is.Null);
+                Assert.That(local, Is.EqualTo("target"));
+                probe.target = later;
+                before.NoteChanged(probe);
+                var after = new TeamForgeComponentEditTracker(Id, Resolve, _ => false);
+                after.Restore(probe, before.IsChanged(probe), before.Differences(probe),
+                    before.RefusedValues(probe), before.LocalRetryReferences(probe));
+                var incoming = ProbeEdit(Value("target", "reference", "object:" + otherId)).Single();
+                Assert.That(after.Apply(probe, incoming, _ => { }), Is.Null);
+                Assert.That(probe.target, Is.SameAs(later));
+                Assert.That(after.Take(probe, out _, out _, shared: incoming), Is.Null);
+                shared = true;
+                after.RetryLocalValues();
+                var sent = after.Take(probe, out _, out _, shared: incoming);
+                Assert.That(sent.Values.values.Select(v => v.path + "=" + v.value), Is.EqualTo(new[] { "target=object:" + laterId }));
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(earlier);
+                Object.DestroyImmediate(later);
+                Object.DestroyImmediate(theirs);
+            }
+        }
+
         [TestCase(1024, false)]
         [TestCase(1025, true)]
         public void SharedInspectorEditKeepsLocalOnlyNestedListAndStillAppliesSibling(int count, bool local)
@@ -918,6 +1238,52 @@ namespace EunSung.TeamForge.Tests
                 {
                     SessionState.EraseString(saved);
                     Field(EditState, "Kept").SetValue(null, null);
+                }
+            }
+        }
+
+        [Test]
+        public void LocalReferenceRetryIntentIsWrittenWithTheReloadState()
+        {
+            const string saved = "TeamForge.ComponentEdits.Kept";
+            using (var scenario = new SceneLifecycleScenario())
+            using (new ComponentEditScope())
+            {
+                var root = scenario.FirstRoot;
+                var target = new GameObject("Not shared yet");
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(target, root.scene);
+                var key = (string)InvokeHierarchy("Key", scenario.FirstSceneId, scenario.FirstRootId);
+                var probe = root.AddComponent<TeamForgeComponentEditProbe>();
+                RecordStructure(root, scenario, scenario.FirstRootId);
+                EditTracker.Observe(probe);
+                probe.target = target;
+                EditTracker.NoteChanged(probe);
+                Assert.That(EditTracker.Take(probe, out var local, out _), Is.Null);
+                Assert.That(local, Is.EqualTo("target"));
+                Assert.That(EditTracker.IsChanged(probe), Is.False);
+                Field(EditState, "Session").SetValue(null, "session");
+                try
+                {
+                    InvokeHierarchy("KeepEditsForReload");
+                    var json = SessionState.GetString(saved, string.Empty);
+                    Assert.That(json, Does.Contain("retryReferences"));
+                    using (new ComponentEditScope())
+                    {
+                        var kept = Field(EditState, "Kept");
+                        kept.SetValue(null, JsonUtility.FromJson(json, kept.FieldType));
+                        InvokeHierarchy("RestoreKeptEdits", key, root);
+                        Assert.That(EditTracker.HasLocalDifference(probe), Is.True);
+                        Assert.That(EditTracker.IsChanged(probe), Is.False);
+                        EditTracker.RetryLocalValues();
+                        Assert.That(EditTracker.IsChanged(probe), Is.True);
+                        Assert.That(probe.target, Is.SameAs(target));
+                    }
+                }
+                finally
+                {
+                    SessionState.EraseString(saved);
+                    Field(EditState, "Kept").SetValue(null, null);
+                    Object.DestroyImmediate(target);
                 }
             }
         }

@@ -6,6 +6,15 @@ export const excludedSourceDirectories = new Set([
   "test-results", "artifacts",
 ]);
 
+// The package inventory and final staging must describe the same file set.
+export function includeReleaseSourceEntry(relative, isDirectory, allowGeneratedRuntime) {
+  const runtimeDependency = /^(?:unity-package\/com\.eunsung\.teamforge\/Runtime~|launcher\/win-x64\/Runtime)\/backend\/(?:server|project-peer)\/node_modules(?:$|\/ws(?:$|\/))/u
+    .test(relative);
+  if (relative.split("/").includes("node_modules") && !(allowGeneratedRuntime && runtimeDependency)) return false;
+  const name = relative.split("/").at(-1);
+  return !(isDirectory && excludedSourceDirectories.has(name) && !(allowGeneratedRuntime && runtimeDependency));
+}
+
 // Keep this list aligned with the current public-source contract. Historical WP4/WP5
 // release-only evidence files that are no longer part of the public repository must
 // not be resurrected as release requirements.

@@ -464,7 +464,7 @@ namespace EunSung.TeamForge
             catch (ArgumentException) { return null; }
         }
 
-        private static bool TryResolve(string text, Func<string, GameObject> objectOf, out Object target, out string reason)
+        internal static bool TryResolve(string text, Func<string, GameObject> objectOf, out Object target, out string reason)
         {
             target = null;
             reason = null;

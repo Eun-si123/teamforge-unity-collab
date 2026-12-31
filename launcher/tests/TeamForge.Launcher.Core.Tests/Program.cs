@@ -73,6 +73,8 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("each failure is there in Korean, with the same to do", LanguageTests.EachFailureIsThereInKorean),
     ("each text of the windows is in the table of Korean texts", LanguageTests.EachTextOfTheWindowsIsInTheTable),
     ("progress and the question of trust say the same in Korean", LanguageTests.ProgressAndTrustSayTheSameInKorean),
+    ("Host package is verified against its compiled inventory before use", HostPackageInventoryTests.PinnedPackageAsync),
+    ("Host install preserves dependencies and refuses changed projects", HostPackageInstallTests.TransactionAsync),
     ("Windows private storage checks exclusive owner staging, native reads, links and ACLs", WindowsPrivateStorageReaderTests.RunAsync),
     ("Windows private checkpoint seal survives real process termination and refuses occupied names", WindowsPrivateStorageSealTests.RunAsync),
     ("Windows native storage executable speaks bounded private root-pinned protocol", WindowsPrivateStorageProtocolTests.RunAsync),
@@ -94,6 +96,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("bridge interrupted frame retires transport", BridgeClientTests.InterruptedFrameAsync),
     ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
     ("known folder defaults", TestKnownFoldersAsync),
+    ("last opened project is a compatible path-only local preference", TestLastOpenedProjectPreferenceAsync),
     ("launcher uses the known profile when Documents is unavailable", TestMissingDocumentsDefaultsAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),
@@ -227,6 +230,39 @@ static Task TestKnownFoldersAsync()
     Equal(@"C:\Profiles\Guest\AppData\Local\TeamForge\Launcher", paths.StateDirectory);
     var missingDocuments = LauncherPaths.FromKnownFolders(string.Empty, @"C:\State");
     Equal(string.Empty, missingDocuments.DefaultProjectsRoot);
+    return Task.CompletedTask;
+}
+
+static Task TestLastOpenedProjectPreferenceAsync()
+{
+    var root = Path.Combine(Path.GetTempPath(), "tf-last-open-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var projects = Path.Combine(root, "Projects");
+        var active = Path.Combine(projects, "Project 작업", "active", "revision");
+        var paths = new LauncherUserPaths(projects, root, Path.Combine(root, "state.json"));
+        Directory.CreateDirectory(root);
+        // Legacy v1 pref without the new optional field.
+        File.WriteAllText(paths.StateFile, JsonSerializer.Serialize(new { SchemaVersion = 1, LastProjectsRoot = projects, LastUnityEditorPath = (string?)null }));
+        var store = new LauncherStateStore(paths);
+        Equal(projects, store.Load().LastProjectsRoot);
+        True(store.Load().LastOpenedProjectPath is null);
+        store.Save(store.Load() with { LastOpenedProjectPath = active });
+        var afterRestart = new LauncherStateStore(paths).Load();
+        Equal(active, afterRestart.LastOpenedProjectPath);
+        Equal(projects, afterRestart.LastProjectsRoot);
+        store.Save(afterRestart with { LastProjectsRoot = Path.Combine(root, "Other") });
+        Equal(active, new LauncherStateStore(paths).Load().LastOpenedProjectPath);
+        using (var state = JsonDocument.Parse(File.ReadAllText(paths.StateFile)))
+            True(state.RootElement.EnumerateObject().Select(property => property.Name).Order().SequenceEqual(
+                new[] { "LastOpenedProjectPath", "LastProjectsRoot", "LastUnityEditorPath", "SchemaVersion" }.Order()));
+        store.Save(store.Load() with { LastOpenedProjectPath = "relative" });
+        True(store.Load().LastOpenedProjectPath is null);
+    }
+    finally
+    {
+        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
     return Task.CompletedTask;
 }
 
