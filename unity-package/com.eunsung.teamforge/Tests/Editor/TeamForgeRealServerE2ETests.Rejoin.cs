@@ -180,6 +180,7 @@ namespace EunSung.TeamForge.Tests
                     for (var time = 1; time <= 3; time++)
                     {
                         var connection = TeamForgeConnectionService.ConnectionId;
+                        LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("InvalidOperationException"));
                         fails = true;
                         teammate.Rename(shelfId, $"Shelf {time}");
                         yield return Until(() => !fails, "the error");
@@ -190,7 +191,21 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(teammate.Rows.Count, Is.EqualTo(2));
                     Assert.That(teammate.Refusals, Is.Empty);
 
+                    // Nor does one in what is done for this user all the time.
+                    var last = TeamForgeConnectionService.ConnectionId;
+                    var service = typeof(TeamForgeHierarchySyncService);
+                    var kept = (System.Collections.IDictionary)service.GetField("KeptValuesByKey", flags).GetValue(null);
+                    LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex("NullReferenceException"));
+                    kept.Add("a test", null);
+                    service.GetField("_projectAssetsChanged", flags).SetValue(null, true);
+                    yield return Until(() => !TeamForgeHierarchySyncService.SnapshotReady, "the other error");
+                    kept.Remove("a test");
+                    crate.name = "Crate of mine";
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && TeamForgeConnectionService.ConnectionId != last &&
+                        teammate.Rows[crateId].name == crate.name, "the Editor to go on");
+
                     // When it only comes up again, the user is told.
+                    LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("InvalidOperationException"));
                     fails = true;
                     teammate.Rename(shelfId, "Shelf again");
                     yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Faulted, "the Editor to stop");

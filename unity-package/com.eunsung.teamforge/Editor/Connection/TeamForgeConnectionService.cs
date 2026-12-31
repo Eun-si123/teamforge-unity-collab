@@ -716,7 +716,7 @@ namespace EunSung.TeamForge
             catch (Exception exception)
             {
                 // The message alone does not say where to look when someone sends their Console.
-                TeamForgeDiagnostics.Info($"{exception.GetType().Name} {exception.StackTrace}");
+                TeamForgeDiagnostics.Error($"{exception.GetType().Name} {exception.StackTrace}");
                 // The snapshot of a new connection has what this one missed.
                 var goesOn = State == TeamForgeConnectionState.Connected && envelope.type != "hello_ack" && CanRecoverAgain();
                 HandleConnectionLoss(

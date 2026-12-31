@@ -431,6 +431,20 @@ namespace EunSung.TeamForge
 
         private static void Update()
         {
+            try
+            {
+                Tick();
+            }
+            // It would only fail again with the next one, and nothing of this user would reach teammates.
+            catch (Exception exception) when (_wasConnected && _receivedSnapshot && !_recoveryBlocked)
+            {
+                Debug.LogException(exception);
+                PauseHierarchyRecovery("Something went wrong here.");
+            }
+        }
+
+        private static void Tick()
+        {
             TeamForgeAnimationPreview.Follow();
             // Play Mode was called off before it began.
             if (!IsPlayScene) RejoinAfterPlay();
