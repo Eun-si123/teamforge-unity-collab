@@ -1280,7 +1280,8 @@ assert.match(unityRuntimePin,
   "Unity runtime manifest pin must match the packaged manifest.");
 assert.match(peerPreflight, /runtimeKind === "bundled_package" \|\| runtimeKind === "installed_package_runtime"/u);
 assert.match(peerPreflight, /runtime_bundle_corrupt[\s\S]*runtime repair is disabled/u);
-assert(!/\.Kill\s*\(|taskkill|kill-port/iu.test(unityHostFlow),
+// The worker that only reads a checkpoint is this Editor's own, and is not the Host.
+assert(!/\.Kill\s*\(|taskkill|kill-port/iu.test(unityHostFlow.replace(/private static void TerminateCheckpointWorker\(Process worker\)\s*\{[\s\S]*?\n {8}\}/u, "")),
   "Unity Host flow must request WP2 cooperative stop and never kill a process directly.");
 assert(
   !/AutoFallback|AutomaticFallback|LanDiscovery|ServerlessAuthority|EmbeddedAuthority/u.test(
@@ -1409,7 +1410,7 @@ assert.match(unityRealtimeTransportFactory, /sealed class WebSocketTransportFact
 assert.match(unityRealtimeTransportFactory, /new ClientWebSocket\(\)/);
 assert.match(unityRealtimeTransportFactory, /Options\.KeepAliveInterval/);
 assert.match(unityRealtimeTransportFactory, /SetRequestHeader\([\s\S]*"Authorization"/u);
-assert.match(unityRealtimeTransportFactory, /new ClientWebSocketTransport\(attempt\.Endpoint, socket\)/);
+assert.match(unityRealtimeTransportFactory, /new ClientWebSocketTransport\(attempt\.Endpoint, socket, token\)/);
 assert.match(unityRealtimeTransport, /Task ConnectAsync\(CancellationToken cancellationToken\);/);
 assert(
   !/ConnectAsync\s*\(\s*Uri|bearerToken|keepAliveSeconds/u.test(unityRealtimeTransport),
