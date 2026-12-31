@@ -431,6 +431,7 @@ namespace EunSung.TeamForge
             var parentId = ParentIdOf(target, idOf);
             var pose = OwnPose(target, before);
             var (poseBefore, sharedPose) = (SharedPoseFor(before, target), SharedPoseFor(state, target));
+            if (pose != null && sharedPose != null && !pose.ApproximatelyEquals(sharedPose)) UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG rejoin pose " + target.name + " " + state.ObjectId + " here " + (pose == null ? "none" : pose.LocalPosition + "/" + pose.LocalRotation) + " before " + (poseBefore == null ? "none" : poseBefore.LocalPosition + "/" + poseBefore.LocalRotation) + " shared " + (sharedPose == null ? "none" : sharedPose.LocalPosition + "/" + sharedPose.LocalRotation) + " only here " + (poseBefore != null && TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, poseBefore, sharedPose)));
             if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId)
             {
                 // Its new place is shared together with where it is there.

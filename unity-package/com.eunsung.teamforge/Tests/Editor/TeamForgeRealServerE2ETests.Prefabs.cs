@@ -660,7 +660,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: an instance without parts does not say of which version it is, and sharing stopped.
         [UnityTest]
-        public IEnumerator RealServer_APrefabThatGetsItsFirstPartWhileATeammatePlacesItIsTheSameForEveryone([Values] bool isAway)
+        [Category("Trial")] public IEnumerator RealServer_APrefabThatGetsItsFirstPartWhileATeammatePlacesItIsTheSameForEveryone([Values] bool isAway)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
