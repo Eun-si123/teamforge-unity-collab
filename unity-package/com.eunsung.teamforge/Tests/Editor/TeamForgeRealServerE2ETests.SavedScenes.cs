@@ -522,7 +522,7 @@ namespace EunSung.TeamForge.Tests
 
         // How its instance there changes is not known without the Scene, so the Prefab waits for it.
         [UnityTest]
-        public IEnumerator RealServer_APrefabEditedWhileItsSceneWasClosedIsSharedOnceItIsOpened()
+        [Category("Trial")] public IEnumerator RealServer_APrefabEditedWhileItsSceneWasClosedIsSharedOnceItIsOpened()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 1))
             {

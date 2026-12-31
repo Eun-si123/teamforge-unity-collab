@@ -1007,6 +1007,7 @@ namespace EunSung.TeamForge
                 if (part == null)
                 {
                     error = $"Prefab part {ShortId(state.ObjectId)} has no object at its place in the instance.";
+                    UnityEngine.Debug.Log("DIAG part '" + state.Name + "' at " + state.SiblingIndex + " source " + (PrefabParts.Sources.TryGetValue(state.ObjectId, out var diagSource) ? diagSource + " " + (diagSource == null ? "gone" : diagSource.GetEntityId() + " " + AssetDatabase.GetAssetPath(diagSource)) : "none") + " in " + (parentTransform == null ? "nothing" : parentTransform.name + " built " + PrefabParts.Built.Count + " rejoins " + RejoinsScene(state.SceneId) + ": " + string.Join(", ", System.Linq.Enumerable.Select(System.Linq.Enumerable.Cast<Transform>(parentTransform), child => child.name + " " + (TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(child.gameObject, out var diagId) ? diagId : "-") + (PrefabUtility.IsPartOfPrefabInstance(child) ? " of " + PrefabUtility.GetCorrespondingObjectFromSource(child.gameObject)?.GetEntityId() : "") + (child.gameObject.scene.isDirty ? "" : " clean")))));
                     return false;
                 }
                 target = part.gameObject;

@@ -461,7 +461,7 @@ namespace EunSung.TeamForge.Tests
         // Unity gives a new Prefab instance the number of one that is gone, when it is asked for it only after that.
         // The deletion is made here as the connection comes back.
         [UnityTest]
-        public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo)
+        [Category("Trial")] public IEnumerator RealServer_APrefabPlacedWhileAwayIsNotTheOneThatATeammateDeleted([Values] bool isDeletedHereToo)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>

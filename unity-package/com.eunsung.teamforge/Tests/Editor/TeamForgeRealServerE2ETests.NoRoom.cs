@@ -49,7 +49,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_APrefabTooLargeForOneMessageDoesNotStopOtherEdits()
+        [Category("Trial")] public IEnumerator RealServer_APrefabTooLargeForOneMessageDoesNotStopOtherEdits()
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>

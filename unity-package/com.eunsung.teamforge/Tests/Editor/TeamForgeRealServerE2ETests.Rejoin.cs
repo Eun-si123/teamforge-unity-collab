@@ -106,7 +106,7 @@ namespace EunSung.TeamForge.Tests
         // As after a long import, with more messages waiting than it can take.
         // Whatever it was that did not fit together: nothing of either is lost, and nobody has to do anything.
         [UnityTest]
-        public IEnumerator RealServer_AStopOfTheHierarchyEndsByItself()
+        [Category("Trial")] public IEnumerator RealServer_AStopOfTheHierarchyEndsByItself()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -148,7 +148,7 @@ namespace EunSung.TeamForge.Tests
 
         // Whatever it is that no one thought of. One change that cannot be made here does not end the work together.
         [UnityTest]
-        public IEnumerator RealServer_AnErrorWhileATeammatesChangeIsMadeDoesNotEndTheSession()
+        [Category("Trial")] public IEnumerator RealServer_AnErrorWhileATeammatesChangeIsMadeDoesNotEndTheSession()
         {
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             var received = typeof(TeamForgeConnectionService).GetField("HierarchyMessageReceived", flags);
@@ -285,7 +285,7 @@ namespace EunSung.TeamForge.Tests
 
         // Not over and over, and not when the Scene is another one now.
         [Test]
-        public void AStopThatComesBackIsToldToTheUser([Values(true, false)] bool canRejoin)
+        [Category("Trial")] public void AStopThatComesBackIsToldToTheUser([Values(true, false)] bool canRejoin)
         {
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             var type = typeof(TeamForgeHierarchySyncService);
