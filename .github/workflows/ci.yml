@@ -587,6 +587,20 @@ jobs:
           $pin = $Matches[1]
           dotnet run --project launcher/tests/TeamForge.Launcher.Core.Tests/TeamForge.Launcher.Core.Tests.csproj -c Release --no-build -- --private-storage-node-cross-bundle $runtime $bundledNode $pin
 
+      - name: Check everything that a release checks before it is published
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # From the Runtime~ that was built above. Nothing leaves this checkout.
+          node scripts/build-launcher.mjs
+          node scripts/verify-launcher.mjs --scratch-root (Join-Path $env:RUNNER_TEMP 'launcher-verify')
+          npm run validate:release
+          $stageRoot = Join-Path $env:RUNNER_TEMP 'teamforge-stage'
+          node scripts/stage-release.mjs --staging $stageRoot
+          Push-Location $stageRoot
+          try { node scripts/validate-public-source.mjs } finally { Pop-Location }
+
       - name: Validate Unity result handling on Windows PowerShell
         shell: powershell
         run: ./scripts/test-teamforge-unity-results.ps1
