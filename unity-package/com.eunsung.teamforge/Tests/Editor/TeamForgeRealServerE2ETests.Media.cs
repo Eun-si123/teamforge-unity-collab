@@ -353,6 +353,9 @@ namespace EunSung.TeamForge.Tests
             foreach (var path in new[] { "Assets/a.dll", "Assets/a.blend", "Assets/a.preset" }) Assert.That(TeamForgeMediaFiles.IsMedia(path), Is.False, path);
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", true), Does.StartWith("'Assets/a.dll'").And.Contain("팀원"));
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", false), Does.Contain("not sent to teammates"));
+            Assert.That(TeamForgeNewAssets.OtherPlace("Packages/com.mine/a.mat", true), Does.StartWith("'Packages/com.mine/a.mat'").And.Contain("Packages 폴더"));
+            // One from Unity's server, which nobody edits.
+            Assert.That(TeamForgeSharedPackages.PackageOf("Packages/com.unity.ugui/package.json", DateTime.MinValue), Is.Null);
         }
 
         [Test]

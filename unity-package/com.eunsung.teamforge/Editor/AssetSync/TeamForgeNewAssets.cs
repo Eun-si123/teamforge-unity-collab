@@ -532,7 +532,12 @@ namespace EunSung.TeamForge
             var back = new List<string>();
             foreach (var path in imported)
             {
-                if (!path.StartsWith("Assets/", StringComparison.Ordinal) || AssetDatabase.IsValidFolder(path)) continue;
+                if (AssetDatabase.IsValidFolder(path)) continue;
+                if (!path.StartsWith("Assets/", StringComparison.Ordinal))
+                {
+                    if (TeamForgeSharedPackages.PackageOf(path, _startedUtc) is { } package) NoteOther(path, package, OtherPlace);
+                    continue;
+                }
                 var guid = AssetDatabase.AssetPathToGUID(path);
                 var isWrittenOutside = Patterns.Values.IsMatch(path) && TeamForgeDiskEdits.IsOutside(guid, path, _startedUtc);
                 // What a teammate's move changes in it is not an edit of this user.
@@ -891,11 +896,18 @@ namespace EunSung.TeamForge
             : $"{count} files were imported together and are not sent to teammates. Import {MaximumAtOnce} or fewer at a time, or select the files or their folder in the Project window and choose Assets > TeamForge > Share Selected Bulk Imports. The Host can also upload the Project again.";
 
         // Such as a library or a file that only another program can open. Once for each kind.
-        private static void NoteOtherKind(string path)
+        private static void NoteOtherKind(string path) => NoteOther(path, Path.GetExtension(path).ToLowerInvariant(), OtherKind);
+
+        // Listed for each file, and said once for all that are alike.
+        private static void NoteOther(string path, string alike, Func<string, bool, string> text)
         {
-            TeamForgeDifferences.Add(AssetDatabase.AssetPathToGUID(path), OtherKind(path, false), OtherKind(path, true));
-            if (OtherKinds.Add(Path.GetExtension(path).ToLowerInvariant())) TeamForgeTeammateNews.Tell(OtherKind(path, TeamForgeEditorLanguage.UseKorean()), true);
+            TeamForgeDifferences.Add(AssetDatabase.AssetPathToGUID(path), text(path, false), text(path, true));
+            if (OtherKinds.Add(alike)) TeamForgeTeammateNews.Tell(text(path, TeamForgeEditorLanguage.UseKorean()), true);
         }
+
+        internal static string OtherPlace(string path, bool korean) => korean
+            ? $"'{path}'은(는) 팀원에게 가지 않습니다. Packages 폴더에 있는 파일은 Session 중에 보내지 않습니다. Host가 Project를 다시 올리면 전달됩니다."
+            : $"'{path}' is not sent to teammates: files in the Packages folder are not shared during a Session. They get it once the Host uploads the Project again.";
 
         internal static string OtherKind(string path, bool korean) => korean
             ? $"'{path}'은(는) 팀원에게 가지 않습니다. TeamForge가 Session 중에 보내지 않는 종류입니다. 팀원이 직접 넣거나 Host가 Project를 다시 올리면 전달됩니다."
