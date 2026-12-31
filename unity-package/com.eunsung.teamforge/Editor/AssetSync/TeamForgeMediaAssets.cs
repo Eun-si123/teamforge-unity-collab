@@ -39,6 +39,7 @@ namespace EunSung.TeamForge
         private const int BytesInMegabyte = 1048576;
         // Kept when scripts compile or the connection drops, to go on from there.
         private const string Folder = "Library/TeamForge/Media";
+        private const string Discarded = "Library/TeamForge/Discarded-";
 
         private sealed class SharedFile
         {
@@ -211,7 +212,21 @@ namespace EunSung.TeamForge
         internal static void Clear()
         {
             Forget();
-            try { if (Directory.Exists(Folder)) Directory.Delete(Folder, true); }
+            try
+            {
+                if (Directory.Exists(Folder)) Directory.Move(Folder, Discarded + Guid.NewGuid().ToString("N"));
+                // It can hold a copy of every script. Nobody waits until those are gone, and what an Editor that closed left goes too.
+                var parent = Path.GetFullPath(Path.GetDirectoryName(Folder));
+                var name = Path.GetFileName(Discarded) + "*";
+                if (Directory.Exists(parent) && Directory.GetDirectories(parent, name).Length != 0)
+                    Task.Run(() => { foreach (var left in Directory.GetDirectories(parent, name)) Discard(left); });
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { Discard(Folder); }
+        }
+
+        private static void Discard(string folder)
+        {
+            try { Directory.Delete(folder, true); }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
         }
 
