@@ -652,7 +652,8 @@ namespace EunSung.TeamForge.Tests
                     var shown = TeamForgeComponentProperties.Read(component, IdOf);
                     foreach (var value in edit.values)
                         if ((!shown.TryGetValue(value.path, out var now) || now.Text != value.value) &&
-                            !(now.Text == TeamForgeComponentProperties.Missing && IsDeleted(value.value)))
+                            // It is empty where the deletion came first.
+                            !(now.Text is TeamForgeComponentProperties.Missing or "" && IsDeleted(value.value)))
                             return $"{value.path} of '{target.name}' is {now.Text}, not {value.value}";
                 }
             }

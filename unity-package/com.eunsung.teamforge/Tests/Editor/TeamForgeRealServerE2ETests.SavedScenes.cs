@@ -621,6 +621,59 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // It was turned as the connection ended, and the Scene is closed before that could be sent.
+        [UnityTest]
+        public IEnumerator RealServer_ATurnJustBeforeADropIsSharedWhenItsSceneIsClosedRightAfter()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-turned-at-drop");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Jar"), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Jar")) != null && teammate.IsAnswered, "the second Scene to be shared");
+                var id = SharedRow(GameObject.Find("Jar")).ObjectId;
+                var turn = 0;
+                foreach (var isAnswered in new[] { true, false })
+                    foreach (var frames in new[] { 0, 2, 8, 30 })
+                    {
+                        var what = $"{(isAnswered ? "answered" : "unanswered")}, closed after {frames} frames";
+                        turn++;
+                        var jar = GameObject.Find("Jar").transform;
+                        live.LosesAnswers = !isAnswered;
+                        Undo.RecordObject(jar, "Move");
+                        jar.localPosition = new Vector3(0f, 0f, turn);
+                        Undo.FlushUndoRecordObjects();
+                        yield return Until(() => Mathf.Abs(teammate.Rows[id].localPosition.z - turn) < 0.01f, "the move, " + what);
+                        if (isAnswered) yield return Until(() => !TeamForgeTransformSyncService.HasMovesToSend, "the answer, " + what);
+                        Undo.RecordObject(jar, "Turn");
+                        jar.localRotation = Quaternion.Euler(0f, turn * 20f, 0f);
+                        Undo.FlushUndoRecordObjects();
+                        yield return null;
+                        yield return live.Drop();
+                        live.LosesAnswers = false;
+                        yield return live.Connect("ci-turned-at-drop");
+                        for (var frame = 0; frame < frames; frame++) yield return null;
+                        Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                        Assert.That(EditorSceneManager.CloseScene(cave, true), Is.True);
+                        for (var end = EditorApplication.timeSinceStartup + 0.3; EditorApplication.timeSinceStartup < end;) yield return null;
+                        cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                        yield return Until(() => teammate.Rows[id].localRotation is var now &&
+                            Quaternion.Angle(new Quaternion(now.x, now.y, now.z, now.w), Quaternion.Euler(0f, turn * 20f, 0f)) < 0.1f, "the turn, " + what);
+                        yield return Until(() => !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "everything to be sent, " + what);
+                        Assert.That(Quaternion.Angle(GameObject.Find("Jar").transform.localRotation, Quaternion.Euler(0f, turn * 20f, 0f)), Is.LessThan(0.1f), what);
+                    }
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
         // The other Scene stays open and connected all the time.
         [UnityTest]
         public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
