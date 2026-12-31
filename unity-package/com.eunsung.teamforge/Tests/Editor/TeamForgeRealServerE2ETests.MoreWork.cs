@@ -102,7 +102,7 @@ namespace EunSung.TeamForge.Tests
             var all = AllIn(place);
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
-            var kind = random.Next(13);
+            var kind = random.Next(16);
             if (target == null) kind = 8;
             done++;
             switch (kind)
@@ -191,6 +191,36 @@ namespace EunSung.TeamForge.Tests
                     else probe.anchor = other.transform;
                     if (random.Next(3) == 0) probe.title = "aims at " + number;
                     return $"aim '{probe.name}' at '{other.name}'";
+                case 13:
+                case 14:
+                case 15:
+                    // Something from the Project window, often made a moment ago, which teammates do not have yet either.
+                    var user = all.Select(item => item.GetComponent<TeamForgeComponentEditProbe>()).Where(one => one != null).OrderBy(_ => random.Next()).FirstOrDefault();
+                    if (user == null) user = Undo.AddComponent<TeamForgeComponentEditProbe>(target);
+                    if (random.Next(3) == 0 && AnyMadePrefab(round, random) is { } building)
+                    {
+                        Undo.RecordObject(user, "Give");
+                        user.target = building;
+                        return $"give '{user.name}' the Prefab '{building.name}'";
+                    }
+                    var paints = WorkFiles(round.folder).Where(file => file.EndsWith(".mat")).ToArray();
+                    var paint = paints.Length == 0 || random.Next(2) == 0 ? $"{round.folder}/Mine {number}.mat" : paints[random.Next(paints.Length)];
+                    if (!File.Exists(paint))
+                    {
+                        NewWorkFile(paint, number);
+                        // What Undo takes back is not a new file.
+                        done = 1;
+                    }
+                    var material = AssetDatabase.LoadAssetAtPath<Material>(paint);
+                    if (random.Next(2) == 0 && all.Select(item => item.GetComponent<MeshRenderer>()).FirstOrDefault(one => one != null) is { } drawn)
+                    {
+                        Undo.RecordObject(drawn, "Paint");
+                        drawn.sharedMaterial = material;
+                        return $"paint '{drawn.name}' with '{Path.GetFileName(paint)}'";
+                    }
+                    Undo.RecordObject(user, "Give");
+                    user.material = material;
+                    return $"give '{user.name}' the Material '{Path.GetFileName(paint)}'";
             }
             done--;
             return "nothing more";
