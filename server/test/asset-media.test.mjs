@@ -37,7 +37,7 @@ test("a media file is an image, sound, model or font with Unity's own import set
   }
   assert.equal(validateAssetMedia(media(1, bytes, { meta: packed(metaText(1).replaceAll("\n", "\r\n").replace("Texture", "licenseType: Free\r\nTexture")) })), null);
   for (const path of ["Assets/A.PNG", "Assets/소리/발걸음 1.wav", "Assets/a.jpeg", "Assets/a.tif", "Assets/a.exr", "Assets/a.aiff", "Assets/a.otf", "Assets/a.obj",
-    "Assets/a.txt", "Assets/Data/Items.JSON", "Assets/a.bytes", "Assets/a.shadergraph", "Assets/a.uxml", "Assets/a.compute", "Assets/tokens.json", "Assets/server-token/a.txt",
+    "Assets/a.txt", "Assets/Data/Items.JSON", "Assets/a.bytes", "Assets/a.shadergraph", "Assets/a.uxml", "Assets/a.svg", "Assets/a.compute", "Assets/tokens.json", "Assets/server-token/a.txt",
     "Assets/credentials/a.txt", "Assets/a.cs", "Assets/a.asmdef", "Assets/Intro.MP4", "Assets/a.webm", "Assets/a.dae", "Assets/UI.spriteatlasv2", "Assets/UI.spriteatlas"])
     assert.equal(isMediaPath(path), true, path);
   for (const path of ["Assets/a.blend", "Assets/a.png.meta", "Assets/a.dll", "Assets/csc.rsp", "Packages/a.png", "Assets/../a.png", "Assets/.git/a.png",
@@ -63,6 +63,7 @@ test("text and shaders have the importer that Unity itself has for them, and nev
     ["Assets/a.ShaderGraph", "ScriptedImporter", graph], ["Assets/Hero.aseprite", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")],
     ["Assets/Hero.psb", "ScriptedImporter", layered("b2a9591990af98743ba3ff7cf1000886")], ["Assets/StreamingAssets/a.json", "DefaultImporter"],
     ["Assets/Tree.glb", "ScriptedImporter", layered("715df9372183c47e389bb6e19fbc3b52")],
+    ["Assets/Star.svg", "ScriptedImporter", "  script: {fileID: 12408, guid: 0000000000000000e000000000000000, type: 0}\n  svgType: 3\n"],
     ["Assets/StreamingAssets/a.png", "DefaultImporter"], ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 0\n  wrapperCodePath: \n`],
     ...["", " ", " Assets/Editor/a.cs", " Scripts/\uC785\uB825 a.cs", " ./a.cs"].map(place =>
       ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 1\n  wrapperCodePath:${place}\n`])]) {
@@ -70,7 +71,7 @@ test("text and shaders have the importer that Unity itself has for them, and nev
     assert.equal(isMediaContent(path, bytes), !/\.(?:png|psb|aseprite|glb)$/.test(path), path);
   }
   for (const [path, importer, settings] of [["Assets/a.json", "ScriptedImporter", graph], ["Assets/a.json", "DefaultImporter"], ["Assets/StreamingAssets/a.json", "TextScriptImporter"],
-    ["Assets/a.psb", "TextureImporter"], ["Assets/a.glb", "ScriptedImporter", graph], ["Assets/a.psb", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")], ["Assets/a.ase", "ScriptedImporter", graph],
+    ["Assets/a.psb", "TextureImporter"], ["Assets/a.glb", "ScriptedImporter", graph], ["Assets/a.svg", "ScriptedImporter", graph], ["Assets/a.psb", "ScriptedImporter", layered("62a9f0aa5b59740cfbadc7e5f9823bb0")], ["Assets/a.ase", "ScriptedImporter", graph],
     ["Assets/a.shadergraph", "ScriptedImporter"], ["Assets/a.shadergraph", "ScriptedImporter", input], ["Assets/a.shadergraph", "ScriptedImporter", graph + input],
     ["Assets/a.shadergraph", "ScriptedImporter", graph.replace("625f", "725f")], ["Assets/a.inputactions", "ScriptedImporter", input],
     ["Assets/a.inputactions", "ScriptedImporter", `${input}  generateWrapperCode: 2\n`],
