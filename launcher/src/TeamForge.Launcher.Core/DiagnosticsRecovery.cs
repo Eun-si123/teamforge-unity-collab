@@ -295,6 +295,12 @@ public static partial class RecoveryUx
                 message = "Ask the Host to include the matching TeamForge package and publish a new revision.";
                 AddExistingAction(actions, state);
                 break;
+            case "git_lfs_source_unhydrated":
+                title = "Git LFS files have not been downloaded";
+                message = "Use your existing Git LFS client to download the missing files named in the diagnostics, then retry sharing. TeamForge did not replace your files.";
+                actions.Add(RecoveryActionKind.Retry);
+                AddExistingAction(actions, state);
+                break;
             case "metadata_too_large":
                 title = "Project sharing metadata is too large";
                 message = "This limit applies to sharing metadata, not the total project size. Share diagnostics with the Host to check this revision and the TeamForge versions in use.";

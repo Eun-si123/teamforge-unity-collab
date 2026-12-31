@@ -161,6 +161,7 @@ const CODE_TO_KIND = new Map([
   ["invalid_managed_root", ORCHESTRATOR_FAILURE_KINDS.projectNotInitialized],
   ["managed_root_not_writable", ORCHESTRATOR_FAILURE_KINDS.projectNotInitialized],
   ["source_changed", ORCHESTRATOR_FAILURE_KINDS.sourceChanged],
+  ["git_lfs_source_unhydrated", ORCHESTRATOR_FAILURE_KINDS.sourceChanged],
   ["unity_descriptor_changed", ORCHESTRATOR_FAILURE_KINDS.sourceChanged],
   ["baseline_unavailable", ORCHESTRATOR_FAILURE_KINDS.baselineUnavailable],
   ["direct_transfer_unavailable", ORCHESTRATOR_FAILURE_KINDS.baselineUnavailable],

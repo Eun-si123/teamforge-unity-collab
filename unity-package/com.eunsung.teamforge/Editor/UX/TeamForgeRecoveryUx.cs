@@ -133,6 +133,12 @@ namespace EunSung.TeamForge
                         "The Project contains a link to another folder",
                         "TeamForge shares only real files and folders. Technical Details names the link. Replace it with the files themselves, then start again.",
                         "Copy Diagnostics");
+                case "git_lfs_source_unhydrated":
+                    return new TeamForgeRecoveryPresentation(
+                        code,
+                        "Git LFS files have not been downloaded",
+                        "Technical Details names the missing file. Download the actual asset with your existing Git LFS client, then review and start collaboration again. TeamForge did not replace your files.",
+                        "Copy Diagnostics");
                 case "metadata_too_large":
                     return new TeamForgeRecoveryPresentation(
                         code,

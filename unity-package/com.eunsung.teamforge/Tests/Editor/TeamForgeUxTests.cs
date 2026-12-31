@@ -11,6 +11,28 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgeUxTests
     {
         [TestCase(true, false, true)]
+        [Test]
+        public void PublishReviewDistinguishesUnverifiedLfsFromOmittedFiles() => InKorean(() =>
+        {
+            var review = new TeamForgeHostFlow.Review { firstPublish = true, lfsUnverified = 2,
+                lfsUnverifiedPreview = new[] { "Assets/terrain.wav" } };
+            var text = TeamForgeHostFlow.PublishReviewText(review);
+            StringAssert.Contains("Git LFS", text);
+            StringAssert.Contains("Assets/terrain.wav", text);
+            StringAssert.Contains("확인하지 못했습니다", text);
+            Assert.That(text, Does.Not.Contain("보내지 않는"));
+            StringAssert.Contains("Git LFS", TeamForgeHostFlow.ContinueSessionText(review, knowsLastSession: true));
+            review.reuseExistingBaseline = true;
+            StringAssert.Contains("Git LFS", TeamForgeHostFlow.PublishReviewText(review));
+            review.lfsUnverified = 0;
+            StringAssert.DoesNotContain("Git LFS", TeamForgeHostFlow.PublishReviewText(review));
+            review.lfsMissing = 1;
+            review.lfsMissingPreview = new[] { "Assets/missing.wav" };
+            text = TeamForgeHostFlow.PublishReviewText(review);
+            StringAssert.Contains("Assets/missing.wav", text);
+            StringAssert.Contains("실제 파일이 없는", text);
+        });
+
         [TestCase(false, false, true)]
         [TestCase(false, true, true)]
         [TestCase(true, false, false)]
@@ -46,7 +68,7 @@ namespace EunSung.TeamForge.Tests
         public void WhatToDoAboutAFailureIsThereInKorean([Values("scene_baseline_mismatch", "project_identity_mismatch", "port_conflict", "durable_store_busy", "lifecycle_identity_mismatch",
             "project_registry_limit", "access_code_incorrect", "invalid_authentication_token", "coordinator_timeout", "durable_session_archive_failed", "case_collision",
             "teamforge_package_not_transferable", "external_local_package", "non_nfc_path", "non_portable_path", "windows_reserved_path", "invalid_path_control", "symlink_rejected",
-            "metadata_too_large", "teamforge_version_mismatch", "incompatible_project_descriptor", "host_direct_peer_unavailable", "host_runtime_exited", "host_commit_reply_timeout",
+            "git_lfs_source_unhydrated", "metadata_too_large", "teamforge_version_mismatch", "incompatible_project_descriptor", "host_direct_peer_unavailable", "host_runtime_exited", "host_commit_reply_timeout",
             "host_runtime_protocol_error", "host_stop_unconfirmed", "host_control_unauthorized", "host_control_unavailable", "host_retention_identity_mismatch", "baseline_unavailable",
             "required_revision_download_failed", "direct_transfer_unavailable")] string code) => InKorean(() =>
         {

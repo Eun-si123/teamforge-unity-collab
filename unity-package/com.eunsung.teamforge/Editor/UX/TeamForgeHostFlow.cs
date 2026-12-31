@@ -84,6 +84,10 @@ namespace EunSung.TeamForge
             public bool previewTruncated;
             // What Unity has imported here and Guests do not get, by its name.
             public int omitted;
+            public int lfsMissing;
+            public string[] lfsMissingPreview;
+            public int lfsUnverified;
+            public string[] lfsUnverifiedPreview;
             public string[] omittedPreview;
 
             // Local-only checkpoint freshness pin, populated only by the
@@ -411,7 +415,27 @@ namespace EunSung.TeamForge
                     : TeamForgeConnectionService.Settings.HostedSessionId?.Trim() ?? string.Empty;
                 var continuedSessionId = string.Empty;
                 bool approved;
-                if (lastSessionId.Length != 0)
+                if (plan.review.lfsMissing > 0 && !plan.review.reuseExistingBaseline)
+                {
+                    // A new Baseline containing unresolved LFS pointers is not
+                    // publishable. The prior approved Session is independent.
+                    if (lastSessionId.Length == 0)
+                    {
+                        var recovery = TeamForgeRecoveryUx.FromStableCode("git_lfs_source_unhydrated");
+                        var detail = recovery.Message + LfsMissingText(plan.review);
+                        SetState(TeamForgeHostFlowState.NeedsAction, detail, "git_lfs_source_unhydrated", detail);
+                        EditorUtility.DisplayDialog(recovery.Title, detail, T("OK", "확인"));
+                        return;
+                    }
+                    approved = EditorUtility.DisplayDialog(
+                        T("Continue the last approved Session?", "지난 승인된 세션을 이어서 할까요?"),
+                        T("A new Baseline cannot be shared until the actual files are downloaded. Continuing uses the last approved Baseline; it does not download or repair these files.\n\n",
+                          "실제 파일을 받기 전에는 새 버전을 공유할 수 없습니다. 이어서 하기는 지난 승인된 버전으로 열며, 이 파일을 받거나 복구하지는 않습니다.\n\n") +
+                        ContinueSessionText(plan.review, TeamForgeAssetEditService.Knows(exportedSettings.projectId, lastSessionId)),
+                        T("Continue Session", "이어서 하기"), T("Cancel", "취소"));
+                    if (approved) continuedSessionId = lastSessionId;
+                }
+                else if (lastSessionId.Length != 0)
                 {
                     var choice = EditorUtility.DisplayDialogComplex(T("Continue the last Session?", "지난 세션을 이어서 할까요?"),
                         ContinueSessionText(plan.review, TeamForgeAssetEditService.Knows(exportedSettings.projectId, lastSessionId)), T("Continue Session", "이어서 하기"), T("Cancel", "취소"), T("Start New Session", "새 세션 시작"));

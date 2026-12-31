@@ -18,6 +18,7 @@ import {
   assertProjectContentUnchanged, discoverProjectContent, listedEntryKind, normalizeRelativePath, sameSourceIdentity,
 } from "./path-policy.mjs";
 import { fail, throwIfDownloadCancelled } from "./errors.mjs";
+import { gitLfsPointerSize, inspectLfsSources } from "./git-lfs-source.mjs";
 
 // Keep newly published sources portable without invalidating historical
 // signed manifests. A known directory already has all its parents checked.
@@ -130,7 +131,7 @@ function checkPublicationManifestFloor(files, chunkSize) {
   }
 }
 
-async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, signal) {
+async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, signal, lfsCandidates) {
   signal?.throwIfAborted();
   const discovered = file.sourceIdentity;
   if (discovered.size < 0n || discovered.size > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -179,6 +180,12 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, sign
         filled += bytesRead;
       }
       signal?.throwIfAborted();
+      // One LFS pointer is smaller than the minimum manifest chunk. Reuse
+      // these exact pinned bytes, rather than opening files a second time.
+      if (lfsCandidates && offset === 0 && buffer.length === size) {
+        const expectedSize = gitLfsPointerSize(buffer);
+        if (expectedSize !== null) lfsCandidates.set(file.path, expectedSize);
+      }
       fileHasher.update(buffer);
       const hash = await storeManifestChunk(store, buffer);
       chunks.push(manifestChunk(hash, buffer.length, offset));
@@ -285,14 +292,14 @@ export async function scanMatchingManifestFiles({
 // unchanged, and the earliest file that wasn't is the one reported.
 const FILES_HASHED_TOGETHER = 16;
 
-async function hashFiles(discovered, chunkSize, store, projectRoot, canonicalRoot, signal) {
+async function hashFiles(discovered, chunkSize, store, projectRoot, canonicalRoot, signal, lfsCandidates) {
   const files = [];
   for (let at = 0; at < discovered.length;) {
     let end = at;
     while (end < discovered.length && end - at < FILES_HASHED_TOGETHER &&
         discovered[end].sourceIdentity.size <= BigInt(chunkSize)) end += 1;
     if (end - at < 2) {
-      files.push(await hashFile(discovered[at], chunkSize, store, projectRoot, canonicalRoot, signal));
+      files.push(await hashFile(discovered[at], chunkSize, store, projectRoot, canonicalRoot, signal, lfsCandidates));
       at += 1;
       continue;
     }
@@ -300,7 +307,7 @@ async function hashFiles(discovered, chunkSize, store, projectRoot, canonicalRoo
       const bytes = [];
       const hashed = await hashFile(file, chunkSize, {
         put: async (chunk) => { bytes.push(chunk); return sha256(chunk); },
-      }, projectRoot, canonicalRoot, signal);
+      }, projectRoot, canonicalRoot, signal, lfsCandidates);
       return { hashed, bytes };
     }));
     const failed = read.find(({ status }) => status === "rejected");
@@ -333,6 +340,7 @@ export async function buildManifest({
   checkPublicationBudget = false,
   signal,
   retainSourceCheck = false,
+  checkGitLfsSource = false,
 }) {
   if (!UUID_PATTERN.test(projectUuid ?? "")) {
     fail("invalid_project_uuid", "projectUuid must be a canonical UUID.");
@@ -349,7 +357,9 @@ export async function buildManifest({
   const canonicalRoot = discovery.canonicalRoot;
   assertPortableSourceTree(discovery.files);
   if (checkPublicationBudget) checkPublicationManifestFloor(discovery.files, chunkSize);
-  const files = await hashFiles(discovery.files, chunkSize, store, path.resolve(projectRoot), canonicalRoot, signal);
+  const lfsCandidates = checkGitLfsSource ? new Map() : null;
+  const files = await hashFiles(discovery.files, chunkSize, store, path.resolve(projectRoot), canonicalRoot, signal, lfsCandidates);
+  const lfs = lfsCandidates ? await inspectLfsSources(path.resolve(projectRoot), lfsCandidates, signal) : null;
   files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   await assertEmbeddedPackageCoverage(projectRoot, files, signal);
   await assertProjectContentUnchanged(projectRoot, discovery, signal);
@@ -400,6 +410,8 @@ export async function buildManifest({
     return { ...embedded, fileCount, totalBytes, totalChunks };
   });
   return { manifest: { ...base, manifestHash }, manifestHash, embeddedPackages, omitted: discovery.omitted,
+    ...(lfs?.missing.length ? { lfsMissing: lfs.missing } : {}),
+    ...(lfs?.unverified.length ? { lfsUnverifiedPaths: lfs.unverified } : {}),
     ...(retainSourceCheck ? { assertSourceUnchanged: signal => assertProjectContentUnchanged(projectRoot, discovery, signal) } : {}),
   };
 }
