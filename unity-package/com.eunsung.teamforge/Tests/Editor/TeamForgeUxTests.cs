@@ -10,7 +10,6 @@ namespace EunSung.TeamForge.Tests
 {
     public sealed class TeamForgeUxTests
     {
-        [TestCase(true, false, true)]
         [Test]
         public void PublishReviewDistinguishesUnverifiedLfsFromOmittedFiles() => InKorean(() =>
         {
@@ -33,6 +32,7 @@ namespace EunSung.TeamForge.Tests
             StringAssert.Contains("실제 파일이 없는", text);
         });
 
+        [TestCase(true, false, true)]
         [TestCase(false, false, true)]
         [TestCase(false, true, true)]
         [TestCase(true, false, false)]
