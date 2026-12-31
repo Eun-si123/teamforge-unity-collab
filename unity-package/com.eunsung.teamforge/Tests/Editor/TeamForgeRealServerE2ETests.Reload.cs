@@ -218,6 +218,8 @@ namespace EunSung.TeamForge.Tests
                         "the newer peer reference and unrelated value to arrive without retrying the old target");
                     Assert.That(SharedRow(GameObject.Find("Mine earlier")).ObjectId, Is.EqualTo(Kept("earlier")));
                     Assert.That(probe.title, Is.EqualTo("After"));
+                    Assert.That(ReloadReferenceTracker.LocalRetryReferences(probe).ContainsKey("target"), Is.False,
+                        "The superseded reference must not remain queued for another lookup.");
                     // Prove the peer sees a later allowed effect on the same ordered path, not mere silence.
                     Edit(probe, "title", property => property.stringValue = "Reference confirmed");
                     yield return UntilTeammate("reference-observed");
@@ -264,7 +266,8 @@ namespace EunSung.TeamForge.Tests
         {
             const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             var service = typeof(TeamForgeHierarchySyncService);
-            var tracker = (TeamForgeComponentEditTracker)ReloadComponentState.GetField("Tracker", Flags).GetValue(null);
+            var tracker = ReloadReferenceTracker;
+            var nextSend = ReloadComponentState.GetField("NextSend", Flags);
             var objects = (Dictionary<string, GameObject>)service.GetField("LocalObjectByKey", Flags).GetValue(null);
             string Key(TeamForgeHierarchyState row) => (string)service.GetMethod("Key", Flags).Invoke(null, new object[] { row.SceneId, row.ObjectId });
             var ownerRow = SharedRow(owner);
@@ -273,7 +276,6 @@ namespace EunSung.TeamForge.Tests
             Assert.That(probe.target, Is.Null);
             tracker.Observe(probe);
             Assert.That(objects.Remove(targetKey), Is.True);
-            var staged = false;
             try
             {
                 Assert.That(TeamForgeHierarchySyncService.TryFindSharedRow(deferred, out _), Is.False);
@@ -289,15 +291,24 @@ namespace EunSung.TeamForge.Tests
                 Keep("referenceOwnerKey", Key(ownerRow));
                 Keep("referenceEntity", local.Value.Text);
                 Keep("referenceDomain", ReferenceReloadDomain);
-                staged = true;
             }
             finally
             {
-                // On success the actual reload/reconnect rebuilds the lookup. On a
-                // setup failure restore the original mapping before ordinary teardown.
-                if (!staged) objects[targetKey] = deferred;
+                // Do not let the controlled lookup fault affect subsequent
+                // hierarchy scanning, capture of unrelated pending objects, or teardown.
+                objects[targetKey] = deferred;
             }
+            Assert.That(TeamForgeHierarchySyncService.TryFindSharedRow(deferred, out _), Is.True);
+            // The identity is available now, but the next send is held until
+            // actual script reload. The production capture must keep the retry.
+            tracker.RetryLocalValues();
+            Assert.That(tracker.IsChanged(probe), Is.True);
+            nextSend.SetValue(null, double.PositiveInfinity);
         }
+
+        private static TeamForgeComponentEditTracker ReloadReferenceTracker =>
+            (TeamForgeComponentEditTracker)ReloadComponentState.GetField("Tracker",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
 
         private static void CheckRetainedReferenceAfterReload()
         {
@@ -370,6 +381,22 @@ namespace EunSung.TeamForge.Tests
             Assert.That(Tall(), Is.EqualTo(13));
             Assert.That(GameObject.Find("Tall shelf").GetComponents(named).Length, Is.EqualTo(1));
             Assert.That(string.Join("\n", TeamForgeDifferences.Items.Select(item => item.english)), Is.Empty);
+            if (Kept("referenceDomain").Length != 0)
+            {
+                // A later real scene reopen/reconnect must not revive the old retry.
+                yield return Until(() => GameObject.Find("Crate of mine")?.GetComponent<TeamForgeComponentEditProbe>() is { } currentProbe &&
+                    currentProbe.target == GameObject.Find("Mine earlier") && currentProbe.speed == 7f,
+                    "the peer reference to survive the later real scene reopen");
+                var probe = GameObject.Find("Crate of mine").GetComponent<TeamForgeComponentEditProbe>();
+                Assert.That(ReloadReferenceTracker.LocalRetryReferences(probe).ContainsKey("target"), Is.False);
+                Edit(probe, "title", property => property.stringValue = "Reference after reconnect");
+                yield return UntilTeammate("reference-final");
+                // New real input, unlike mere resolution, is still a valid edit.
+                Edit(probe, "target", property => property.objectReferenceValue = probe.gameObject);
+                Edit(probe, "title", property => property.stringValue = "Reference assigned again");
+                yield return UntilTeammate("reference-new-assignment");
+                Assert.That(probe.target, Is.SameAs(probe.gameObject));
+            }
             TeamForgeConnectionService.Disconnect();
             yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Disconnected, "the connection to end");
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -440,6 +467,7 @@ const socket = new WebSocket(url);
 const mark = (stage, text = '') => { fs.writeFileSync(stage + '.tmp', text); fs.renameSync(stage + '.tmp', stage); };
 const fail = (reason) => { mark('failed', String(reason)); process.exit(1); };
 let revision = 0, sent = 0;
+const referenceSeen = new Set();
 const next = () => {
     if (sent === edits.length) return mark('done');
     const { data, ...edit } = edits[sent];
@@ -456,9 +484,20 @@ socket.addEventListener('message', ({ data }) => {
         const values = (row?.componentEdits ?? []).flatMap(edit => edit.values ?? []);
         const read = path => values.find(v => v.path === path)?.value;
         if (read('target') === referenceWatch.stale) fail('The deferred target was emitted instead of the authoritative reference.');
-        if (read('title') === 'Reference confirmed') {
+        const title = read('title');
+        if (!referenceSeen.has(title) && (title === 'Reference confirmed' || title === 'Reference after reconnect')) {
             if (read('target') !== referenceWatch.current || read('speed') !== '7') fail('The later edit lost the peer reference or speed.');
-            else mark('reference-observed');
+            else {
+                referenceSeen.add(title);
+                mark(title === 'Reference confirmed' ? 'reference-observed' : 'reference-final');
+            }
+        }
+        if (!referenceSeen.has(title) && title === 'Reference assigned again') {
+            if (read('target') !== 'object:' + referenceWatch.owner || read('speed') !== '7') fail('The later explicit assignment did not reach the peer.');
+            else {
+                referenceSeen.add(title);
+                mark('reference-new-assignment');
+            }
         }
     }
     if (message.type === 'hierarchy_snapshot') mark('ready');
