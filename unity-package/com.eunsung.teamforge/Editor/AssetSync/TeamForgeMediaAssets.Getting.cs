@@ -273,7 +273,7 @@ namespace EunSung.TeamForge
                 Shared[guid] = new SharedFile { Hash = wanted.Hash, Here = wanted.Hash, IsInStep = true };
                 Back.Remove(guid);
                 // Newer than the one that was deleted here, and nobody is to delete it.
-                if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid);
+                if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid, true);
                 TeamForgeNewAssets.SetOnlyHere(guid, false);
                 TeamForgeDifferences.Remove(guid);
                 if (wanted.Renamed is { } other) TeamForgeNewAssets.NoteOtherName(guid, other.Place, other.Path);

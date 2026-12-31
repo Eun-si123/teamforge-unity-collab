@@ -157,15 +157,17 @@ namespace EunSung.TeamForge
                     TeamForgeNewAssets.ShareAgain(guid);
         }
 
-        // Someone shared the file itself again.
-        internal static void Returned(string guid)
+        // Someone shared the file itself again. `isWritten` when a newer version than the one that was deleted here
+        // is put into this Project: teammates can have been told of that deletion while it was on its way.
+        internal static void Returned(string guid, bool isWritten = false)
         {
+            var isTold = (isWritten && Deleted.ContainsKey(guid)) || InFlight.Exists(sent => sent.asset == guid && sent.path.Length != 0);
             if (Gone.Remove(guid) && !TeamForgeNewAssets.IsHere(guid)) Returning.Add(guid);
             Quiet.Remove(guid);
             Forget(guid);
             // My deletion was of what it was before, and nobody is to delete this one.
             ToSend.Remove(guid);
-            if (InFlight.Exists(sent => sent.asset == guid && sent.path.Length != 0)) ToSend[guid] = string.Empty;
+            if (isTold) ToSend[guid] = string.Empty;
         }
 
         // Deleted here, and nobody shared it again since.

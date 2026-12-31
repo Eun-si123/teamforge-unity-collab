@@ -106,7 +106,7 @@ namespace EunSung.TeamForge
                         continue;
                     }
                     // Changed by a teammate since it was deleted here, and nobody is to delete that.
-                    if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid);
+                    if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid, true);
                     if (!isWhole) TeamForgeAssetEditService.Forget(guid);
                     // Moved since. A new name comes after that: Unity writes it into the file.
                     var place = TeamForgeAssetMoves.PathOf(guid, file.path);
