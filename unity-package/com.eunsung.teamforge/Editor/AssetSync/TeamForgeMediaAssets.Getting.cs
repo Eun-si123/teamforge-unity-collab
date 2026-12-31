@@ -396,7 +396,7 @@ namespace EunSung.TeamForge
             if (wanted.SafeStamp != own.Stamp && !(isFont && !TeamForgeFontAssets.IsBaked(here)) && IsChangedHere(wanted))
             {
                 // Only from the version that the teammate began with. Another one was different here before the Session.
-                var hasBase = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase &&
+                var hasBase = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase && File.Exists(BaseOf(file.asset)) &&
                     (shared.IsInStep || Array.IndexOf(file.replaces ?? Array.Empty<string>(), shared.Hash) >= 0);
                 var isText = TeamForgeTextMerge.Takes(here);
                 wanted.Merged = hasBase && isText && own.Sha256 != file.sha256
