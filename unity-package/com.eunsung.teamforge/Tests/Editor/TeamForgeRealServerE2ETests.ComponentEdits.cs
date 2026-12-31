@@ -671,31 +671,38 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // Unity publishes only that the object has another Component then.
+        // A teammate's Component comes in the very frame in which a tool changes another one of that object.
         [UnityTest]
-        public IEnumerator RealServer_AValueChangedInTheFrameThatAddsAComponentIsShared()
+        public IEnumerator RealServer_AValueChangedAsATeammatesComponentArrivesIsShared()
         {
-            using (var live = new SavedSceneSession(() =>
-            {
-                new GameObject("Gate", typeof(TeamForgeComponentEditProbe));
-                new GameObject("Stone");
-            }, delayMilliseconds: 60))
+            using (var live = new SavedSceneSession(() => new GameObject("Gate", typeof(TeamForgeComponentEditProbe)), delayMilliseconds: 60))
             {
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-same-frame");
-                yield return Until(() => SharedRow(GameObject.Find("Stone")) != null, "the saved Scene to be shared");
-                var (gate, stone) = (GameObject.Find("Gate"), GameObject.Find("Stone"));
+                yield return Until(() => SharedRow(GameObject.Find("Gate")) != null, "the saved Scene to be shared");
+                var gate = GameObject.Find("Gate");
                 var row = SharedRow(gate);
-                Undo.IncrementCurrentGroup();
                 var probe = gate.GetComponent<TeamForgeComponentEditProbe>();
-                Undo.RecordObject(probe, "Set up");
-                probe.title = "with a joint";
-                Undo.RecordObject(stone.transform, "Set up");
-                stone.transform.localPosition = new Vector3(3f, 4f, 5f);
-                Undo.AddComponent<SpringJoint>(gate);
-                Undo.AddComponent<SpringJoint>(stone);
-                yield return Until(() => HasShared(row.SceneId, row.ObjectId, "title", "with a joint"), "the value");
-                yield return Until(() => SharedRow(stone).Transform.LocalPosition == new Vector3(3f, 4f, 5f), "the move");
+                foreach (var type in new[] { typeof(SpringJoint), typeof(TeamForgeComponentEditOther), typeof(AudioSource), typeof(WindZone) })
+                {
+                    var count = 0;
+                    void Change()
+                    {
+                        if (gate.GetComponent(type) != null) return;
+                        Undo.RecordObject(probe, "Count");
+                        probe.title = $"{type.Name} {++count}";
+                    }
+                    // Before TeamForge's own turn in each frame.
+                    var others = EditorApplication.update;
+                    EditorApplication.update = (EditorApplication.CallbackFunction)Delegate.Combine((EditorApplication.CallbackFunction)Change, others);
+                    try
+                    {
+                        live.Teammate.AddComponent(row.ObjectId, type);
+                        yield return Until(() => gate.GetComponent(type) != null, "the teammate's " + type.Name);
+                    }
+                    finally { EditorApplication.update -= Change; }
+                    yield return Until(() => HasShared(row.SceneId, row.ObjectId, "title", $"{type.Name} {count}"), "the last value");
+                }
                 yield return live.UntilSameAsServer(gate.scene);
                 Assert.That(live.Teammate.Refusals, Is.Empty);
             }

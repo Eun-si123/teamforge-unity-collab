@@ -516,7 +516,11 @@ namespace EunSung.TeamForge
                 if (!_reading.IsCompleted) return;
                 var done = _reading;
                 _reading = null;
-                if (done.Status == TaskStatus.RanToCompletion) foreach (var file in done.Result) NoteRead(file.Guid, file.Path, file.Version, file.HasBase);
+                if (done.Status == TaskStatus.RanToCompletion)
+                    foreach (var file in done.Result)
+                        // Saved while it was read: this is what it was before.
+                        if (file.Version != null && Changed.Contains(file.Guid) && TeamForgeMediaFiles.StampOf(file.Path) != file.Version.Stamp) ToRead.Add(file.Guid);
+                        else NoteRead(file.Guid, file.Path, file.Version, file.HasBase);
             }
             if (now >= _nextRead)
             {
