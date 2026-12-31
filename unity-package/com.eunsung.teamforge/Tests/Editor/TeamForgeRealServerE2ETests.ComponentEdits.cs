@@ -671,6 +671,36 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Unity publishes only that the object has another Component then.
+        [UnityTest]
+        public IEnumerator RealServer_AValueChangedInTheFrameThatAddsAComponentIsShared()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Gate", typeof(TeamForgeComponentEditProbe));
+                new GameObject("Stone");
+            }, delayMilliseconds: 60))
+            {
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-same-frame");
+                yield return Until(() => SharedRow(GameObject.Find("Stone")) != null, "the saved Scene to be shared");
+                var (gate, stone) = (GameObject.Find("Gate"), GameObject.Find("Stone"));
+                var row = SharedRow(gate);
+                Undo.IncrementCurrentGroup();
+                var probe = gate.GetComponent<TeamForgeComponentEditProbe>();
+                Undo.RecordObject(probe, "Set up");
+                probe.title = "with a joint";
+                Undo.RecordObject(stone.transform, "Set up");
+                stone.transform.localPosition = new Vector3(3f, 4f, 5f);
+                Undo.AddComponent<SpringJoint>(gate);
+                Undo.AddComponent<SpringJoint>(stone);
+                yield return Until(() => HasShared(row.SceneId, row.ObjectId, "title", "with a joint"), "the value");
+                yield return Until(() => SharedRow(stone).Transform.LocalPosition == new Vector3(3f, 4f, 5f), "the move");
+                yield return live.UntilSameAsServer(gate.scene);
+                Assert.That(live.Teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
         {
