@@ -439,15 +439,18 @@ namespace EunSung.TeamForge.Tests
                     var before = target.name;
                     Undo.RecordObject(target, "Rename");
                     target.name = "Named " + step;
+                    KeepOnInstance(target);
                     return $"rename '{before}' to '{target.name}'";
                 case 11:
                     Undo.RecordObject(target, "Switch");
                     target.SetActive(!target.activeSelf);
+                    KeepOnInstance(target);
                     return $"switch '{target.name}' to {target.activeSelf}";
                 case 12:
                 case 13:
                     Undo.RecordObject(target.transform, "Move");
                     target.transform.localPosition = new Vector3(step, random.Next(9), 0f);
+                    KeepOnInstance(target.transform);
                     return $"move '{target.name}' to {target.transform.localPosition}";
                 case 14:
                     if (target.TryGetComponent<TeamForgeComponentEditProbe>(out var old)) Undo.DestroyObjectImmediate(old);
@@ -488,6 +491,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         Undo.RecordObject(item.transform, "Move together");
                         item.transform.localPosition += new Vector3(0f, 0f, step);
+                        KeepOnInstance(item.transform);
                     }
                     return "move four together";
                 case 24:

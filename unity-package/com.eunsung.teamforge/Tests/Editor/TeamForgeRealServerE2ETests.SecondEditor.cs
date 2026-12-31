@@ -332,6 +332,13 @@ namespace EunSung.TeamForge.Tests
             "UnityEngine.UI.ScrollRect, UnityEngine.UI", "UnityEngine.EventSystems.EventTrigger, UnityEngine.UI", "UnityEngine.ConfigurableJoint, UnityEngine.PhysicsModule",
         };
 
+        // The Inspector does this by itself. Without it Unity does not count the change as one of the
+        // instance and drops it when the Scene is saved.
+        private static void KeepOnInstance(UnityEngine.Object changed)
+        {
+            if (PrefabUtility.IsPartOfPrefabInstance(changed)) PrefabUtility.RecordPrefabInstancePropertyModifications(changed);
+        }
+
         // As in the Inspector: any Component, and any value that it shows.
         private static string WorkOnComponentsHere(Scene scene, System.Random random, int number, Round round, ref int done)
         {
@@ -368,6 +375,7 @@ namespace EunSung.TeamForge.Tests
                     Undo.RecordObject(target.transform, "Turn");
                     target.transform.localRotation = Quaternion.Euler(random.Next(360), random.Next(360), 0f);
                     target.transform.localScale = new Vector3(1f + random.Next(5), 1f, 0.5f);
+                    KeepOnInstance(target.transform);
                     return $"turn '{target.name}'";
             }
             var component = components[random.Next(components.Length)];

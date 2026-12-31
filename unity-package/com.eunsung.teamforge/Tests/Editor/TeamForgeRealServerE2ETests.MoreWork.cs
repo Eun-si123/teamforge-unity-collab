@@ -132,6 +132,7 @@ namespace EunSung.TeamForge.Tests
                     Undo.RecordObject(target, "Tag");
                     target.tag = BuiltInTags[random.Next(BuiltInTags.Length)];
                     target.layer = new[] { 0, 1, 2, 4, 5 }[random.Next(5)];
+                    KeepOnInstance(target);
                     return $"give '{target.name}' the Tag {target.tag} and Layer {target.layer}";
                 case 5:
                     // With all that is in it, as the Inspector asks.
@@ -140,6 +141,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         Undo.RecordObject(item.gameObject, "Static");
                         GameObjectUtility.SetStaticEditorFlags(item.gameObject, flags);
+                        KeepOnInstance(item.gameObject);
                     }
                     return $"make '{target.name}' and what is in it static {(int)flags}";
                 case 6 when SceneManager.GetActiveScene().path == round.scene && TeamForgeSceneEnvironment.Current(":2", out _) is { } environment:
@@ -190,6 +192,7 @@ namespace EunSung.TeamForge.Tests
                     if (random.Next(2) == 0) probe.target = other;
                     else probe.anchor = other.transform;
                     if (random.Next(3) == 0) probe.title = "aims at " + number;
+                    KeepOnInstance(probe);
                     return $"aim '{probe.name}' at '{other.name}'";
             }
             done--;
@@ -240,15 +243,18 @@ namespace EunSung.TeamForge.Tests
                     var (min, max) = (new Vector2(random.Next(3) / 2f, random.Next(3) / 2f), new Vector2(random.Next(3) / 2f, random.Next(3) / 2f));
                     (target.anchorMin, target.anchorMax) = (Vector2.Min(min, max), Vector2.Max(min, max));
                     (target.anchoredPosition, target.sizeDelta) = (new Vector2(Any(50), Any(50)), new Vector2(Any(100), Any(100)));
+                    KeepOnInstance(target);
                     return $"anchor '{target.name}' at {target.anchorMin} {target.anchorMax}";
                 case 5:
                     Undo.RecordObject(target, "Rect");
                     if (random.Next(2) == 0) target.pivot = new Vector2(random.Next(3) / 2f, random.Next(3) / 2f);
                     target.sizeDelta = new Vector2(random.Next(200), random.Next(200));
+                    KeepOnInstance(target);
                     return $"size '{target.name}' {target.sizeDelta}, pivot {target.pivot}";
                 case 6:
                     Undo.RecordObject(target, "Move");
                     target.anchoredPosition3D = new Vector3(Any(300), Any(300), 0f);
+                    KeepOnInstance(target);
                     return $"move '{target.name}' to {target.anchoredPosition}";
                 case 7:
                 case 8:
@@ -278,6 +284,7 @@ namespace EunSung.TeamForge.Tests
                 case 11 when parent.GetComponentInParent<Canvas>(true).rootCanvas is { } root:
                     Undo.RecordObject(root, "Canvas");
                     root.renderMode = root.renderMode == RenderMode.WorldSpace ? RenderMode.ScreenSpaceOverlay : RenderMode.WorldSpace;
+                    KeepOnInstance(root);
                     return $"set '{root.name}' to {root.renderMode}";
             }
             done--;
