@@ -204,6 +204,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         Undo.RecordObject(user, "Give");
                         user.target = building;
+                        KeepOnInstance(user);
                         return $"give '{user.name}' the Prefab '{building.name}'";
                     }
                     var paints = WorkFiles(round.folder).Where(file => file.EndsWith(".mat")).ToArray();
@@ -219,10 +220,12 @@ namespace EunSung.TeamForge.Tests
                     {
                         Undo.RecordObject(drawn, "Paint");
                         drawn.sharedMaterial = material;
+                        KeepOnInstance(drawn);
                         return $"paint '{drawn.name}' with '{Path.GetFileName(paint)}'";
                     }
                     Undo.RecordObject(user, "Give");
                     user.material = material;
+                    KeepOnInstance(user);
                     return $"give '{user.name}' the Material '{Path.GetFileName(paint)}'";
             }
             done--;
