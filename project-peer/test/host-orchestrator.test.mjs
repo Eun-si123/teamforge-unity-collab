@@ -3023,6 +3023,7 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
     const start=async options=>{
       const review=await host.planHost({launchSettingsPath:fixture.launchPath});
       assert.equal(review.state,"awaiting_publish_confirmation",JSON.stringify(review.failure));
+      if (review.review.firstPublish) assert.equal(review.previousBaselineDescriptorHash,"");
       return host.commitHost({planId:review.planId,reviewFingerprint:review.reviewFingerprint,confirmation:"PUBLISH",onlyThisSession:true,...options});
     };
     const join=async(sessionId,userId)=>{
@@ -3030,7 +3031,9 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
       editors.push(editor);
       return editor;
     };
-    assert.equal((await start()).state,"host_ready");
+    const initial = await start();
+    assert.equal(initial.state,"host_ready");
+    const initialHash = initial.baseline.descriptorHash;
     const teammate=await join(fixture.sessionId,"host-editor");
     const edit=await confirmUnsavedHostMove(teammate);
     assert.equal((await join("another-session","mistaken")).ack.code,"session_replaced");
@@ -3042,6 +3045,39 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
     // The next day the launch settings name a new Session.
     const launch=JSON.parse(await readFile(fixture.launchPath,"utf8"));
     await writeFile(fixture.launchPath,JSON.stringify({...launch,sessionId:"next-day"}));
+
+    // A rejected new publication must keep the previously approved Baseline
+    // distinguishable from the proposed one on the subsequent review.
+    const hostFile = path.join(fixture.projectRoot, "Assets", "Host.txt");
+    await writeFile(hostFile, "reviewed new file\n");
+    const rejectedPlan = await host.planHost({launchSettingsPath:fixture.launchPath, previousHostedSessionId:fixture.sessionId});
+    assert.equal(rejectedPlan.state,"awaiting_publish_confirmation",JSON.stringify(rejectedPlan.failure));
+    assert.equal(rejectedPlan.previousBaselineDescriptorHash,initialHash);
+    assert.equal(rejectedPlan.previousBaselineRevision,initial.baseline.revision);
+    assert.equal(rejectedPlan.verifiedPreviousSessionId,fixture.sessionId);
+    assert.equal(rejectedPlan.review.reuseExistingBaseline,false);
+    await writeFile(hostFile,"changed after review\n");
+    const rejected = await host.commitHost({planId:rejectedPlan.planId,
+      reviewFingerprint:rejectedPlan.reviewFingerprint,confirmation:"PUBLISH",onlyThisSession:true});
+    assert.equal(rejected.state,"needs_action",JSON.stringify(rejected));
+    assert.equal(rejected.failure.rawCode,"source_changed");
+    await writeFile(hostFile,"host baseline\n");
+    const preservedPlan = await host.planHost({launchSettingsPath:fixture.launchPath, previousHostedSessionId:fixture.sessionId});
+    assert.equal(preservedPlan.state,"awaiting_publish_confirmation",JSON.stringify(preservedPlan.failure));
+    assert.equal(preservedPlan.previousBaselineDescriptorHash,initialHash);
+    assert.equal(preservedPlan.verifiedPreviousSessionId,fixture.sessionId);
+    const restored = await host.commitHost({planId:preservedPlan.planId,
+      reviewFingerprint:preservedPlan.reviewFingerprint,confirmation:"PUBLISH",
+      onlyThisSession:true,continueSessionId:fixture.sessionId});
+    assert.equal(restored.state,"host_ready",JSON.stringify(restored.failure));
+    assert.equal(restored.baseline.descriptorHash,initialHash);
+    const restoredPeer=await join(fixture.sessionId,"after-refused-publish");
+    const preserved=await restoredPeer.snapshot("hierarchy_snapshot");
+    assert.equal(restoredPeer.ack.durableSessionId,teammate.ack.durableSessionId);
+    assert.equal(preserved.serverRevision,edit.serverRevision);
+    assert.deepEqual(preserved.objects[0]?.localPosition,{x:7,y:8,z:9});
+    await host.stop();
+
     const fresh=await start();
     assert.equal(fresh.state,"host_ready",JSON.stringify(fresh.failure));
     assert.equal((await join(fixture.sessionId,"teammate")).ack.code,"session_replaced");
@@ -3074,6 +3110,18 @@ test("an Editor Host refuses the Session it replaced, and continues the last one
     const published=await start();
     assert.equal(published.state,"host_ready",JSON.stringify(published.failure));
     assert.equal(published.baseline.revision,continued.baseline.revision+1);
+    assert.notEqual(published.baseline.descriptorHash, initialHash);
+    await host.stop();
+    const nextReview = await host.planHost({launchSettingsPath:fixture.launchPath, previousHostedSessionId:fixture.sessionId});
+    assert.equal(nextReview.state,"awaiting_publish_confirmation",JSON.stringify(nextReview.failure));
+    assert.equal(nextReview.previousBaselineDescriptorHash,published.baseline.descriptorHash);
+    assert.equal(nextReview.previousBaselineRevision,published.baseline.revision);
+    assert.equal(nextReview.verifiedPreviousSessionId,"","A legacy name from A must not become an approved recovery of B.");
+    const notContinued = await host.commitHost({planId:nextReview.planId, reviewFingerprint:nextReview.reviewFingerprint,
+      confirmation:"PUBLISH",onlyThisSession:true,continueSessionId:fixture.sessionId});
+    assert.equal(notContinued.state,"needs_action");
+    assert.equal(notContinued.failure.rawCode,"owner_metadata_mismatch");
+
   });
 
 test("owned generation handoff accepts alternate sessions for its project but not a mistaken project",
