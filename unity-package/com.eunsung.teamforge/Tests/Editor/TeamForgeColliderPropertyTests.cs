@@ -74,7 +74,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RemoteApplyDoesNotJoinOrRevertUnrelatedUnityUndo()
+        [Category("Trial")] public void RemoteApplyDoesNotJoinOrRevertUnrelatedUnityUndo()
         {
             Undo.IncrementCurrentGroup();
             Undo.RecordObject(box.transform, "Unrelated local Transform");

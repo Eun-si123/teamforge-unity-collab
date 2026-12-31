@@ -1334,7 +1334,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void RefusedOrUnchangedTeammateValueKeepsSavedSceneAndNativeUndo(bool refused)
+        [Category("Trial")] public void RefusedOrUnchangedTeammateValueKeepsSavedSceneAndNativeUndo(bool refused)
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -1381,7 +1381,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ACommittedTeammateValueKeepsUnrelatedNativeUndo()
+        [Category("Trial")] public void ACommittedTeammateValueKeepsUnrelatedNativeUndo()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())
@@ -1407,7 +1407,7 @@ namespace EunSung.TeamForge.Tests
 
         // Undo is one more edit, and a teammate's value is never undone by it.
         [Test]
-        public void UndoOfAnEditIsSharedAsTheEarlierValue()
+        [Category("Trial")] public void UndoOfAnEditIsSharedAsTheEarlierValue()
         {
             using (var scenario = new SceneLifecycleScenario())
             using (new ComponentEditScope())

@@ -673,7 +673,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate's Component comes in the very frame in which a tool changes another one of that object.
         [UnityTest]
-        public IEnumerator RealServer_AValueChangedAsATeammatesComponentArrivesIsShared()
+        [Category("Trial")] public IEnumerator RealServer_AValueChangedAsATeammatesComponentArrivesIsShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Gate", typeof(TeamForgeComponentEditProbe)), delayMilliseconds: 60))
             {
@@ -709,7 +709,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
+        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
         {
             using (var live = new SavedSceneSession(() =>
             {

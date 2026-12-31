@@ -193,6 +193,7 @@ namespace EunSung.TeamForge
             tooLarge = false;
             if (shared != null) shared = TeamForgeScriptFields.NowNamed(component.GetType(), shared);
             var wasChanged = _queued.TryGetValue(component, out var reason);
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG edit take " + component.gameObject.name + " " + component.GetType().Name + " whole " + whole + " known " + _baselines.ContainsKey(component));
             ForgetChange(component);
             _renamed.Remove(component, out var renamed);
             var current = Read(component, shared: shared);

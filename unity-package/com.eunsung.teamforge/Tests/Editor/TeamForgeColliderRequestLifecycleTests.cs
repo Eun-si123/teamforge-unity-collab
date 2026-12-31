@@ -249,7 +249,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("same-as-reply", 1)]
         [TestCase("replay-without-retry", 1)]
         [TestCase("redo", 2)] // Another operation already advanced the server.
-        public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action, int replayRevision)
+        [Category("Trial")] public void PendingCenterRoundTripRetiresOnlyItsOwnTransientUndo(string action, int replayRevision)
         {
             using (var scenario = new RequestScenario())
             {

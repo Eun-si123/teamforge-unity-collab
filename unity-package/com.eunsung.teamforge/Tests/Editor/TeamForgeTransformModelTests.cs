@@ -95,7 +95,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RemoteApplyMarksSceneDirtyWithoutAdvancingUndoGroup()
+        [Category("Trial")] public void RemoteApplyMarksSceneDirtyWithoutAdvancingUndoGroup()
         {
             EnsureTemporaryFolder();
             var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
@@ -178,7 +178,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void IdenticalAuthoritativeValueClearsStaleTargetUndoWithoutDirtyingScene()
+        [Category("Trial")] public void IdenticalAuthoritativeValueClearsStaleTargetUndoWithoutDirtyingScene()
         {
             EnsureTemporaryFolder();
             var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
@@ -231,7 +231,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void IdenticalValueFromOwnLastEditKeepsPersonalUndoWithoutDirtyingScene()
+        [Category("Trial")] public void IdenticalValueFromOwnLastEditKeepsPersonalUndoWithoutDirtyingScene()
         {
             EnsureTemporaryFolder();
             var scenePath = $"{TemporaryFolder}/{Guid.NewGuid():N}.unity";
@@ -590,7 +590,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RemoteApplyClearsOnlyTargetUndoAndCannotResurrectStaleTransform()
+        [Category("Trial")] public void RemoteApplyClearsOnlyTargetUndoAndCannotResurrectStaleTransform()
         {
             var previousActiveScene = SceneManager.GetActiveScene();
             var workingScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -652,7 +652,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RemoteApplyToPrefabInstanceRecordsOverrideAndSurvivesReload()
+        [Category("Trial")] public void RemoteApplyToPrefabInstanceRecordsOverrideAndSurvivesReload()
         {
             EnsureTemporaryFolder();
             var token = Guid.NewGuid().ToString("N");

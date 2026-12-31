@@ -18,7 +18,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("reparent_object", true)]
         [TestCase("reorder_sibling", false)]
         [TestCase("reorder_sibling", true)]
-        public void DelayedRejectionRestoresItsTargetAndPreservesLaterEditsAndUndo(string kind, bool protocolError)
+        [Category("Trial")] public void DelayedRejectionRestoresItsTargetAndPreservesLaterEditsAndUndo(string kind, bool protocolError)
         {
             using (var scenario = new RecoveryScene())
             {
@@ -307,7 +307,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(true, "none", false)]
         [TestCase(true, "native", false)]
         [TestCase(true, "remote", false)]
-        public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach, string delivery, bool completeUndo)
+        [Category("Trial")] public void ReceivedReparentPreservesUnrelatedNativeUndoAndRedo(bool detach, string delivery, bool completeUndo)
         {
             ExerciseIndependentUndo(detach, delivery, completeUndo, false);
         }

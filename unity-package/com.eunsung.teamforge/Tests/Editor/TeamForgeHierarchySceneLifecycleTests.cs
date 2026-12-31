@@ -532,14 +532,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void LiveReparentKeepsTheStationarySiblingsPersonalPositionUndo()
+        [Category("Trial")] public void LiveReparentKeepsTheStationarySiblingsPersonalPositionUndo()
         {
             using (var scenario = new SceneLifecycleScenario())
                 scenario.CheckShiftedSiblingPositionUndo(false);
         }
 
         [Test]
-        public void UnrelatedSceneRequestKeepsStationarySiblingPositionUndoDuringReparent()
+        [Category("Trial")] public void UnrelatedSceneRequestKeepsStationarySiblingPositionUndoDuringReparent()
         {
             using (var scenario = new SceneLifecycleScenario())
                 scenario.CheckShiftedSiblingPositionUndo(true);
@@ -5856,27 +5856,27 @@ namespace EunSung.TeamForge.Tests
         [TestCase("set_active_state")]
         [TestCase("set_object_settings")]
         [TestCase("rename_object")]
-        public void RemoteGameObjectEditsKeepPersonalTransformUndoAndRedo(string kind)
+        [Category("Trial")] public void RemoteGameObjectEditsKeepPersonalTransformUndoAndRedo(string kind)
             => CheckPersonalMoveUndo(kind, false, false);
 
         [TestCase(false, false)]
         [TestCase(true, false)]
         [TestCase(false, true)]
-        public void PeerRenameBeforeMoveConfirmationKeepsOnlyPersonalTransformUndo(bool child, bool correction)
+        [Category("Trial")] public void PeerRenameBeforeMoveConfirmationKeepsOnlyPersonalTransformUndo(bool child, bool correction)
             => CheckPersonalMoveUndo("rename_object", true, child, correction);
 
         [TestCase("set_active_state", false, false)]
         [TestCase("set_object_settings", true, false)]
         [TestCase("rename_object", false, false)]
         [TestCase("set_active_state", true, true)]
-        public void PeerRenamePreservesMoveUndoWhileAnotherObjectAwaitsItsReply(
+        [Category("Trial")] public void PeerRenamePreservesMoveUndoWhileAnotherObjectAwaitsItsReply(
             string pendingKind, bool child, bool correction)
             => CheckPersonalMoveUndo("rename_object", true, child, correction, pendingKind);
 
         [TestCase(false, null)]
         [TestCase(false, "set_object_settings")]
         [TestCase(true, null)]
-        public void PeerRenameKeepsOnlyIndependentSavedUiLayoutUndo(bool correction, string pendingKind)
+        [Category("Trial")] public void PeerRenameKeepsOnlyIndependentSavedUiLayoutUndo(bool correction, string pendingKind)
             => CheckPersonalMoveUndo("rename_object", true, true, correction, pendingKind, ui: true);
 
         private static void CheckPersonalMoveUndo(string kind, bool unconfirmed, bool child, bool correction = false,

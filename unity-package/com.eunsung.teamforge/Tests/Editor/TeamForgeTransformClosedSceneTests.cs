@@ -40,7 +40,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Tag")]
         [TestCase("Layer")]
         [TestCase("Static")]
-        public void ReopenedInspectorEditKeepsItsUndoAndDeferredPose(string field) =>
+        [Category("Trial")] public void ReopenedInspectorEditKeepsItsUndoAndDeferredPose(string field) =>
             CheckReopening(false, true, true, field);
 
         [TestCase("Active")]
@@ -63,11 +63,11 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, false)]
         [TestCase(true, false)]
         [TestCase(true, true)]
-        public void ReopenedRenameKeepsItsUndoBeforeAnySharedWrite(bool peerRenamed, bool staleAtClose) =>
+        [Category("Trial")] public void ReopenedRenameKeepsItsUndoBeforeAnySharedWrite(bool peerRenamed, bool staleAtClose) =>
             CheckReopenedInspectorSource("Name", staleAtClose, true, peerRenamed);
 
         [Test]
-        public void ReopenedRenameNeedsTheSameBytesEvenWhenTheVisibleNameMatches() =>
+        [Category("Trial")] public void ReopenedRenameNeedsTheSameBytesEvenWhenTheVisibleNameMatches() =>
             CheckReopenedInspectorSource("Name", false, changedAfterClose: true);
 
         [TestCase("Name", "local")]

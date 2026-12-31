@@ -639,7 +639,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("rotate")]
         [TestCase("scale")]
         [TestCase("discard-then-edit")]
-        public void SelectedReviewedTransformReceiptKeepsNewerNativeEditAndUndo(string action)
+        [Category("Trial")] public void SelectedReviewedTransformReceiptKeepsNewerNativeEditAndUndo(string action)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 Assert.Ignore("The disposable recovery fixture requires an idle Editor.");
