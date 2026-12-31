@@ -217,7 +217,7 @@ namespace EunSung.TeamForge.Tests
 
         // The files of a large Project are read little by little after joining, and nobody waits for that.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsSavedRightAfterJoiningReachesEveryone()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsSavedRightAfterJoiningReachesEveryone()
         {
             const int Count = 40;
             using (var live = new SavedSceneSession(() =>

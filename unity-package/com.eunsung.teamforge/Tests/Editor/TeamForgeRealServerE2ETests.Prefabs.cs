@@ -101,7 +101,7 @@ namespace EunSung.TeamForge.Tests
 
         // Before this Editor has looked at its own copy of it even once.
         [UnityTest]
-        public IEnumerator RealServer_APrefabMadeOfWhatATeammateJustMadeReachesEveryone([Values] bool isAway)
+        [Category("Trial")] public IEnumerator RealServer_APrefabMadeOfWhatATeammateJustMadeReachesEveryone([Values] bool isAway)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {

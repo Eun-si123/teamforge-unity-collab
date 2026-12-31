@@ -673,7 +673,7 @@ namespace EunSung.TeamForge.Tests
 
         // Unity publishes only that the object has another Component then.
         [UnityTest]
-        public IEnumerator RealServer_AValueChangedInTheFrameThatAddsAComponentIsShared()
+        [Category("Trial")] public IEnumerator RealServer_AValueChangedInTheFrameThatAddsAComponentIsShared()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -702,7 +702,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
+        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
         {
             using (var live = new SavedSceneSession(() =>
             {
