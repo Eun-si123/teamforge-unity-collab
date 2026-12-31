@@ -866,14 +866,11 @@ namespace EunSung.TeamForge
         private static void Write(TeamForgeAssetEditDto edit, Entry entry, Values before, List<TeamForgeComponentValueDto> values)
         {
             Dictionary<string, string> refused;
+            // Undoing an older edit of it would bring back what it replaced.
+            Undo.ClearUndo(entry.Asset);
             // Unity can change one as it reads the file, such as a render queue that the Shader does not allow.
             if (entry.OnDisk == null) NoteOnDisk(entry, EditorUtility.IsDirty(entry.Asset) ? TeamForgeAssetEdits.ReadSaved(entry.Asset) : before);
-            using (TeamForgeRemoteApplyScope.Enter())
-            {
-                // Undoing an older edit of it would bring back what it replaced.
-                Undo.ClearUndo(entry.Asset);
-                refused = TeamForgeAssetEdits.Write(entry.Asset, values);
-            }
+            using (TeamForgeRemoteApplyScope.Enter()) refused = TeamForgeAssetEdits.Write(entry.Asset, values);
             var after = TeamForgeAssetEdits.Read(entry.Asset);
             if (entry.Shared != null && after != null)
             {

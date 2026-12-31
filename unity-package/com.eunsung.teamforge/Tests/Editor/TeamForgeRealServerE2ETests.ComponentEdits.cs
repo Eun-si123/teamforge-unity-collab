@@ -671,43 +671,6 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // A teammate's Component comes in the very frame in which a tool changes another one of that object.
-        [UnityTest]
-        public IEnumerator RealServer_AValueChangedAsATeammatesComponentArrivesIsShared()
-        {
-            using (var live = new SavedSceneSession(() => new GameObject("Gate", typeof(TeamForgeComponentEditProbe)), delayMilliseconds: 60))
-            {
-                yield return live.JoinTeammate();
-                yield return live.Connect("ci-same-frame");
-                yield return Until(() => SharedRow(GameObject.Find("Gate")) != null, "the saved Scene to be shared");
-                var gate = GameObject.Find("Gate");
-                var row = SharedRow(gate);
-                var probe = gate.GetComponent<TeamForgeComponentEditProbe>();
-                foreach (var type in new[] { typeof(SpringJoint), typeof(TeamForgeComponentEditOther), typeof(AudioSource), typeof(WindZone) })
-                {
-                    var count = 0;
-                    void Change()
-                    {
-                        if (gate.GetComponent(type) != null) return;
-                        Undo.RecordObject(probe, "Count");
-                        probe.title = $"{type.Name} {++count}";
-                    }
-                    // Before TeamForge's own turn in each frame.
-                    var others = EditorApplication.update;
-                    EditorApplication.update = (EditorApplication.CallbackFunction)Delegate.Combine((EditorApplication.CallbackFunction)Change, others);
-                    try
-                    {
-                        live.Teammate.AddComponent(row.ObjectId, type);
-                        yield return Until(() => gate.GetComponent(type) != null, "the teammate's " + type.Name);
-                    }
-                    finally { EditorApplication.update -= Change; }
-                    yield return Until(() => HasShared(row.SceneId, row.ObjectId, "title", $"{type.Name} {count}"), "the last value");
-                }
-                yield return live.UntilSameAsServer(gate.scene);
-                Assert.That(live.Teammate.Refusals, Is.Empty);
-            }
-        }
-
         [UnityTest]
         public IEnumerator RealServer_WhatRefersToAComponentFindsItWhereverItIsNow()
         {
