@@ -702,7 +702,7 @@ namespace EunSung.TeamForge
                     if (RejoinsScene(root.SceneId) && PrefabLinkOf(existing) is { } link && IsAnotherPrefab(root, link)) continue;
                     if (!IsSourceHere(root.PrefabAssetGuid) && (string.IsNullOrEmpty(existingPath) || PrefabUtility.IsPrefabAssetMissing(existing)))
                     {
-                        error = MissesSource(root);
+                        error = MissesSource(root, root.PrefabAssetGuid);
                         return false;
                     }
                     if (string.IsNullOrEmpty(existingPath) ||
@@ -727,6 +727,11 @@ namespace EunSung.TeamForge
                         PrefabShapeMatches(existingAsset.transform, root.ObjectId, partsByParent, root.PrefabRemoved, string.Empty);
                         continue;
                     }
+                    if (MissingSourceIn(root.PrefabAssetGuid) is { } lacking)
+                    {
+                        error = MissesSource(root, lacking);
+                        return false;
+                    }
                     // One changed during this Session is about to be renewed.
                     if (existingAsset == null || !TeamForgeNewAssets.IsChangedInSession(existingPath))
                     {
@@ -744,13 +749,18 @@ namespace EunSung.TeamForge
                 if (asset == null || PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.NotAPrefab ||
                     PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.MissingAsset)
                 {
-                    error = MissesSource(root);
+                    error = MissesSource(root, root.PrefabAssetGuid);
                     return false;
                 }
                 if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent, root.PrefabRemoved, string.Empty) ||
                     (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
                      PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash))
                 {
+                    if (MissingSourceIn(root.PrefabAssetGuid) is { } lacking)
+                    {
+                        error = MissesSource(root, lacking);
+                        return false;
+                    }
                     // Someone changed the Prefab while a teammate placed it. What is
                     // built from it here is renewed for everyone, as the others are.
                     if ((!string.IsNullOrEmpty(root.PrefabSourceOrderHash) || HasNewParts(root, asset)) && TeamForgeNewAssets.IsChangedInSession(path))

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -116,15 +117,35 @@ namespace EunSung.TeamForge
         // The Prefab or model of a shared object, and the name of that object: it was deleted here, or
         // needs a package that only teammates have. Joining again is of no use before it is there.
         private static (string Guid, string Name) _missingSource;
+        private const int GuidLength = 32;
         private static double _nextSourceCheckAt;
 
-        private static string MissesSource(TeamForgeHierarchyState root)
+        private static string MissesSource(TeamForgeHierarchyState root, string guid)
         {
-            _missingSource = (root.PrefabAssetGuid, root.Name);
+            _missingSource = (guid, root.Name);
             return WhatIsMissing(false);
         }
 
         private static bool IsSourceHere(string guid) => AssetDatabase.GUIDToAssetPath(guid) is { Length: > 0 } path && AssetDatabase.LoadAssetAtPath<GameObject>(path) != null;
+
+        private static readonly Regex NestedSource = new Regex(@"m_SourcePrefab: \{fileID: -?[0-9]+, guid: ([0-9a-f]{32})", RegexOptions.CultureInvariant);
+
+        // That of the Prefab itself, or of what is nested in it. Null when everything is here. Without a part of it,
+        // what this Editor builds is less than what teammates have, and is not to take the place of that.
+        private static string MissingSourceIn(string guid) =>
+            PrefabLinks.Missing.TryGetValue(guid, out var known) ? known : PrefabLinks.Missing[guid] = FindMissingSource(guid);
+
+        private static string FindMissingSource(string guid)
+        {
+            if (!IsSourceHere(guid)) return guid;
+            foreach (var path in AssetDatabase.GetDependencies(AssetDatabase.GUIDToAssetPath(guid), true))
+            {
+                if (!path.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) continue;
+                foreach (Match nested in NestedSource.Matches(File.ReadAllText(path)))
+                    if (!IsSourceHere(nested.Groups[1].Value)) return nested.Groups[1].Value;
+            }
+            return null;
+        }
 
         private static string WhatIsMissing(bool isKorean)
         {
@@ -133,8 +154,8 @@ namespace EunSung.TeamForge
                 ? $"이 프로젝트가 '{path}'을(를) 열지 못합니다. 팀원이 그것으로 만든 '{_missingSource.Name}'이(가) Scene에 있습니다. 팀원에게만 있는 패키지가 필요할 수 있습니다. 이 창에 '나도 맞추기'가 있으면 누르세요."
                 : $"This Project cannot read '{path}', and a shared Scene has '{_missingSource.Name}' made from it. It may need a package that only your teammates have: press 'Do the same here' in the TeamForge window if it is there."
                 : isKorean
-                ? $"공유 Scene에 있는 '{_missingSource.Name}'의 Prefab이나 모델 파일이 이 프로젝트에 없습니다. 지웠다면 휴지통에서 되살리세요. 아니면 팀원이 그 파일을 다시 저장하거나 Host가 Project를 다시 올리면 받을 수 있습니다."
-                : $"The Prefab or model of '{_missingSource.Name}' in a shared Scene is not in this Project. If you deleted it, take it out of the trash again. Otherwise you get it when a teammate saves it again or the Host uploads the Project again.";
+                ? $"공유 Scene에 있는 '{_missingSource.Name}'에 쓰인 Prefab이나 모델 파일이 이 프로젝트에 없습니다. 지웠다면 휴지통에서 되살리세요. 아니면 팀원이 그 파일을 다시 저장하거나 Host가 Project를 다시 올리면 받을 수 있습니다."
+                : $"A Prefab or model that '{_missingSource.Name}' in a shared Scene is made from is not in this Project. If you deleted it, take it out of the trash again. Otherwise you get it when a teammate saves it again or the Host uploads the Project again.";
         }
 
         // Something did not fit together, so nothing more is shared of the Hierarchy.

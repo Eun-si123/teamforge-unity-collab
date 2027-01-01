@@ -704,14 +704,19 @@ namespace EunSung.TeamForge.Tests
         // Deleted here while a shared Scene has an instance of it, or while a teammate places one. A model that
         // needs a package only teammates have is the same. It goes on by itself once the file is there.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "was there")] string kind)
+        public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "was there", "inside")] string kind)
         {
-            GameObject asset = null;
+            GameObject asset = null, outer = null;
             using (var live = new SavedSceneSession(() =>
             {
                 asset = SaveTower();
                 new GameObject("Ground");
                 if (kind == "was there") PrefabUtility.InstantiatePrefab(asset).name = "Theirs";
+                if (kind != "inside") return;
+                var yard = new GameObject("Yard");
+                ((GameObject)PrefabUtility.InstantiatePrefab(asset)).transform.SetParent(yard.transform);
+                outer = PrefabUtility.SaveAsPrefabAsset(yard, $"{TemporaryFolder}/{Guid.NewGuid():N}.prefab");
+                UnityEngine.Object.DestroyImmediate(yard);
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -728,7 +733,7 @@ namespace EunSung.TeamForge.Tests
                 var (bytes, meta) = (File.ReadAllBytes(path), File.ReadAllText(path + ".meta"));
                 var rows = teammate.Rows.Count;
                 if (kind == "placed") yield return live.Drop();
-                if (kind != "was there") teammate.Place("Theirs", asset);
+                if (kind != "was there") teammate.Place("Theirs", outer != null ? outer : asset);
                 Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
                 if (kind == "was there")
                 {
@@ -740,7 +745,7 @@ namespace EunSung.TeamForge.Tests
                     yield return live.Drop();
                 }
                 else yield return Until(() => teammate.IsAnswered && teammate.Rows.Count > rows, "the teammate's instance");
-                if (kind != "placed live") TeamForgeConnectionService.Connect();
+                if (kind is "placed" or "was there") TeamForgeConnectionService.Connect();
                 yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that something is missing");
                 Assert.That(TeamForgeHierarchySyncService.WhyStopped(false), Does.Contain("'Theirs'").And.Contain("trash"));
                 Assert.That(TeamForgeHierarchySyncService.WhyStopped(true), Does.Contain("'Theirs'").And.Contain("휴지통"));
@@ -751,10 +756,12 @@ namespace EunSung.TeamForge.Tests
                 File.WriteAllBytes(path, bytes);
                 AssetDatabase.ImportAsset(path);
                 yield return Until(() => !TeamForgeHierarchySyncService.IsStopped && TeamForgeHierarchySyncService.SnapshotReady &&
-                    teammate.Rows[groundId].name == "Ground at last" && GameObject.Find("Theirs") is { } theirs && SharedRow(theirs)?.PrefabAssetGuid == guid, "the Editor to go on by itself");
+                    teammate.Rows[groundId].name == "Ground at last" && GameObject.Find("Theirs") is { } theirs && SharedRow(theirs)?.PrefabAssetGuid.Length == 32, "the Editor to go on by itself");
                 yield return live.UntilSameAsServer(ground.scene);
+                Assert.That(GameObject.Find("Theirs").GetComponentInChildren<Light>(), Is.Not.Null);
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(path);
+                if (outer != null) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(outer));
             }
         }
 
