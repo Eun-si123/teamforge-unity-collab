@@ -124,10 +124,16 @@ namespace EunSung.TeamForge
             if (!readable) { error = RepairRequired; return false; }
             if (!rows.TryGetValue(key, out var previous)) return true;
             rows.Remove(key);
-            if (Save(out error)) return true;
+            if (Save(out error))
+            {
+                TeamForgeAssetEditService.TakeBack(NoticeOf(previous.sceneId, previous.objectId));
+                return true;
+            }
             rows[key] = previous;
             return false;
         }
+        // That the object is not shared until the user decides.
+        internal static string NoticeOf(string sceneId, string objectId) => "draft of " + sceneId + " " + objectId;
         internal bool NeedsReview(string scopeKey, string sceneId, string objectId) =>
             rows.TryGetValue(TargetKey(scopeKey, sceneId, objectId), out var row) && row.needsReview;
         internal bool ConfirmShared(string scopeKey, string sceneId, string objectId, TeamForgeTransformState pose, out string error)

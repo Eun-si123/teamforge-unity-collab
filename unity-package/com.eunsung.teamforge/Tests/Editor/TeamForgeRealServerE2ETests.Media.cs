@@ -547,10 +547,13 @@ namespace EunSung.TeamForge.Tests
                     AssetDatabase.ImportAsset(path);
                     yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].IsChangedHere, "my change to be noticed");
                     Assert.That(File.ReadAllBytes(path), Is.EqualTo(Version(9)));
+                    bool IsSaidToWait() => TeamForgeDifferences.Items.Any(item => item.key == "script " + guid);
+                    yield return Until(IsSaidToWait, "the user to be told that it is not sent now");
                     TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
                     yield return Until(() => AssetDatabase.AssetPathToGUID(renamed) == guid && File.Exists(renamed), "the renamed script");
                     Assert.That(File.ReadAllBytes(renamed), Is.EqualTo(Version(3)));
                     Assert.That(File.Exists(path), Is.False);
+                    Assert.That(IsSaidToWait(), Is.False);
                     Assert.That(File.ReadAllBytes(renamed + " (mine).txt"), Is.EqualTo(Version(9)));
 
                     // Mine go out by themselves.

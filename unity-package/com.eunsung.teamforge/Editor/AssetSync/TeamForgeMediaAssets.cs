@@ -497,7 +497,7 @@ namespace EunSung.TeamForge
         internal static void StopGetting(string guid)
         {
             if (!ToGet.TryGetValue(guid, out var wanted) || TeamForgeNewAssets.IsHere(guid)) return;
-            ToGet.Remove(guid);
+            NoLongerGet(guid);
             Remove(wanted);
             TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
             Shared[guid] = new SharedFile { Hash = wanted.Hash, Here = wanted.Hash, IsInStep = true };

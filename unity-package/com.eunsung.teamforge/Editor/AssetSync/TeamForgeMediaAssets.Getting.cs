@@ -134,10 +134,17 @@ namespace EunSung.TeamForge
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
         }
 
+        // What the user changed meanwhile does not wait for it any more either.
+        private static void NoLongerGet(string guid)
+        {
+            ToGet.Remove(guid);
+            TeamForgeAssetEditService.TakeBack("script " + guid);
+        }
+
         private static void GiveUp(Wanted wanted, string reason)
         {
             if (!IsCurrent(wanted)) return;
-            ToGet.Remove(wanted.File.asset);
+            NoLongerGet(wanted.File.asset);
             Remove(wanted);
             TeamForgeDifferences.Warn(wanted.File.asset, $"A teammate's '{wanted.File.path}' could not be added: {reason}. You get it with the next Project Baseline.",
                 $"팀원의 '{wanted.File.path}'을(를) 넣지 못했습니다. Host가 Project를 다시 올리면 받을 수 있습니다.");
@@ -268,7 +275,7 @@ namespace EunSung.TeamForge
             {
                 var guid = wanted.File.asset;
                 Importing.Add(guid);
-                ToGet.Remove(guid);
+                NoLongerGet(guid);
                 TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
                 Changed.Remove(guid);
                 Fresh.Remove(guid);
