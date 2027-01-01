@@ -848,6 +848,17 @@ namespace EunSung.TeamForge
             return byParent;
         }
 
+        // The Prefabs and models that the open Scenes have instances of, each once, with the name of such a Scene.
+        internal static IEnumerable<KeyValuePair<string, string>> PlacedSources()
+        {
+            var sources = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var sceneId in AuthoritativeSceneIds)
+                if (TryFindLoadedScene(sceneId, out var scene))
+                    foreach (var row in Authoritative.SceneSnapshot(sceneId))
+                        if (!string.IsNullOrEmpty(row.PrefabAssetGuid)) sources[row.PrefabAssetGuid] = scene.name;
+            return sources;
+        }
+
         private static class PrefabParts
         {
             // The object of the asset that each part still to be built comes from.

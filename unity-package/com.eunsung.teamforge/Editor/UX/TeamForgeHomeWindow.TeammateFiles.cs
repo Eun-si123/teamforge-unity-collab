@@ -117,7 +117,7 @@ namespace EunSung.TeamForge
         {
             var offers = TeamForgeSharedDeletes.Offers;
             _deletes?.Show(offers, T($"Files that teammates deleted ({offers.Count})", $"팀원이 지운 파일 ({offers.Count}개)"),
-                offer => Line(TeamForgeSharedDeletes.Describe(offer)));
+                offer => Line(TeamForgeSharedDeletes.Describe(offer, UseKorean())));
         }
 
         private void AddDifferences(VisualElement parent)

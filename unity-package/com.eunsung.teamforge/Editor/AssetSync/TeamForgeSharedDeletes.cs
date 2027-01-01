@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
@@ -21,6 +22,8 @@ namespace EunSung.TeamForge
             // Where it is in this Project.
             internal string Path;
             internal string By;
+            // The name of an open Scene that uses it, if any.
+            internal string UsedIn = string.Empty;
         }
 
         private const int MaximumInMessage = 50;
@@ -49,6 +52,10 @@ namespace EunSung.TeamForge
         private static readonly HashSet<string> Used = new HashSet<string>(StringComparer.Ordinal);
         private static readonly Regex AnyGuid = new Regex("(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", RegexOptions.CultureInvariant);
         private static double _nextCheck;
+        private const double LookSeconds = 3.0;
+        private static double _nextLook;
+        // By path: an open Scene that has it, as of the last look.
+        private static readonly Dictionary<string, string> InUse = new Dictionary<string, string>(StringComparer.Ordinal);
 
         internal static IReadOnlyList<Offer> Offers { get; private set; } = Array.Empty<Offer>();
         internal static event Action Changed;
@@ -275,6 +282,8 @@ namespace EunSung.TeamForge
                 if (now >= at + OfferAfterSeconds && !KeptHere.Contains(file.asset) && TeamForgeNewAssets.IsHere(file.asset) && !IsOnItsWay(file.asset) && AssetDatabase.GUIDToAssetPath(file.asset) is var path && IsDeletedPath(path))
                     offers.Add(new Offer { Asset = file.asset, Path = path, By = file.by ?? string.Empty });
             offers.Sort((one, other) => string.CompareOrdinal(one.Path, other.Path));
+            if (offers.Count != 0) LookForUses(now);
+            foreach (var offer in offers) if (InUse.TryGetValue(offer.Path, out var scene)) offer.UsedIn = scene;
             if (IsSame(offers)) return;
             Offers = offers;
             Changed?.Invoke();
@@ -282,6 +291,23 @@ namespace EunSung.TeamForge
             foreach (var offer in offers) isAnyNew |= Told.Add(offer.Asset);
             if (!isAnyNew) return;
             TeamForgeTeammateNews.Tell(Summary(offers, TeamForgeEditorLanguage.UseKorean()));
+        }
+
+        // What the files of the open Scenes use, and the Prefabs and models placed in them since.
+        private static void LookForUses(double now)
+        {
+            if (now < _nextLook) return;
+            _nextLook = now + LookSeconds;
+            InUse.Clear();
+            for (var index = 0; index < SceneManager.sceneCount; index++)
+            {
+                var scene = SceneManager.GetSceneAt(index);
+                if (scene.isLoaded && !string.IsNullOrEmpty(scene.path))
+                    foreach (var used in AssetDatabase.GetDependencies(scene.path, true)) InUse[used] = scene.name;
+            }
+            foreach (var (guid, scene) in TeamForgeHierarchySyncService.PlacedSources())
+                if (AssetDatabase.GUIDToAssetPath(guid) is { Length: > 0 } path)
+                    foreach (var used in AssetDatabase.GetDependencies(path, true)) InUse[used] = scene;
         }
 
         // Changed here since. Once that is shared, everyone has the file again.
@@ -295,7 +321,8 @@ namespace EunSung.TeamForge
                 : $"{who} deleted {count} file{(count == 1 ? string.Empty : "s")}. Your Project still has {(count == 1 ? "it" : "them")}. Decide in Window > TeamForge > Collaboration.";
         }
 
-        internal static string Describe(Offer offer) => offer.By.Length == 0 ? offer.Path : $"{offer.Path} · {offer.By}";
+        internal static string Describe(Offer offer, bool isKorean) => (offer.By.Length == 0 ? offer.Path : $"{offer.Path} · {offer.By}") +
+            (offer.UsedIn.Length == 0 ? string.Empty : isKorean ? $" · 열린 Scene '{offer.UsedIn}'에서 쓰고 있어요" : $" · used in the open Scene '{offer.UsedIn}'");
 
         // The user goes on with these, and is not asked again.
         internal static void KeepHere(IEnumerable<Offer> offers)
@@ -338,7 +365,7 @@ namespace EunSung.TeamForge
         {
             if (offers.Count != Offers.Count) return false;
             for (var index = 0; index < offers.Count; index++)
-                if (offers[index].Asset != Offers[index].Asset || Describe(offers[index]) != Describe(Offers[index])) return false;
+                if (offers[index].Asset != Offers[index].Asset || Describe(offers[index], false) != Describe(Offers[index], false)) return false;
             return true;
         }
     }
