@@ -183,6 +183,7 @@ namespace EunSung.TeamForge
             ClosedInspectorFlags.Clear();
             ReopenedSceneIds.Clear();
             _receivedSnapshot = true;
+            _sourcesChanged = true;
             NoteOpenScenesJoined();
             _appliedHierarchyRevision = snapshot.serverRevision;
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);

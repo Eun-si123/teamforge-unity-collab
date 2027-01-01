@@ -874,7 +874,7 @@ namespace EunSung.TeamForge.Tests
                 (lost, kept) = (SaveTower(), SaveTower());
                 foreach (var name in new[] { "Ground", "Plain" }) new GameObject(name);
                 PrefabUtility.InstantiatePrefab(lost).name = "Broken";
-                PrefabUtility.InstantiatePrefab(kept).name = "Whole";
+                foreach (var name in new[] { "Whole", "Second" }) PrefabUtility.InstantiatePrefab(kept).name = name;
             }, delayMilliseconds: 60))
             {
                 var path = SceneManager.GetActiveScene().path;
@@ -891,7 +891,7 @@ namespace EunSung.TeamForge.Tests
                 bool Has(string name) => teammate.Rows.Values.Any(row => row.name == name);
 
                 Undo.DestroyObjectImmediate(GameObject.Find("Whole"));
-                yield return Until(() => !Has("Whole") && !Has("Lamp") && teammate.IsAnswered, "the whole one to be deleted for everyone");
+                yield return Until(() => !Has("Whole") && teammate.Rows.Values.Count(row => row.name == "Lamp") == 1 && teammate.IsAnswered, "the whole one to be deleted for everyone");
                 yield return live.Drop();
                 Undo.DestroyObjectImmediate(GameObject.Find("Plain"));
                 Undo.RecordObject(ground, "Rename");
@@ -902,6 +902,13 @@ namespace EunSung.TeamForge.Tests
                     "what both did meanwhile");
                 Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.False);
 
+                // One that breaks now is told from it, and given up on its own.
+                TakeAway(AssetDatabase.GetAssetPath(kept));
+                yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that something is missing");
+                Assert.That(TeamForgeHierarchySyncService.WhyStopped(false), Does.Contain("'Second'"));
+                Undo.DestroyObjectImmediate(scene.GetRootGameObjects().First(root => root != broken && PrefabUtility.IsPrefabAssetMissing(root)));
+                yield return Until(() => !TeamForgeHierarchySyncService.IsStopped && !Has("Second") && !Has("Lamp") && teammate.IsAnswered, "the second one to be deleted for everyone");
+
                 Undo.DestroyObjectImmediate(broken);
                 for (var end = EditorApplication.timeSinceStartup + 2.5; EditorApplication.timeSinceStartup < end;) yield return null;
                 yield return live.UntilSameAsServer(scene);
@@ -909,7 +916,6 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.False);
                 Assert.That(teammate.Refusals, Is.Empty);
                 LogAssert.ignoreFailingMessages = false;
-                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(kept));
             }
         }
 

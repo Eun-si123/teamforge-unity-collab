@@ -714,7 +714,7 @@ namespace EunSung.TeamForge
             if (RejoinsScene(root.SceneId) && PrefabLinkOf(existing) is { } link && IsAnotherPrefab(root, link)) return true;
             if (!IsSourceHere(root.PrefabAssetGuid) && (string.IsNullOrEmpty(existingPath) || PrefabUtility.IsPrefabAssetMissing(existing)))
             {
-                error = MissesSource(root, root.PrefabAssetGuid);
+                error = MissesSource(root, root.PrefabAssetGuid, existing);
                 return false;
             }
             if (string.IsNullOrEmpty(existingPath) ||
@@ -740,7 +740,7 @@ namespace EunSung.TeamForge
             }
             if (MissingSourceIn(root.PrefabAssetGuid) is { } lacking)
             {
-                error = MissesSource(root, lacking);
+                error = MissesSource(root, lacking, existing);
                 return false;
             }
             // One changed during this Session is about to be renewed.

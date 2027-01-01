@@ -16,18 +16,21 @@ namespace EunSung.TeamForge
         // The Prefab or model of a shared object, and the name of that object: it was deleted here, or
         // needs a package that only teammates have. Joining again is of no use before it is there.
         private static (string Guid, string Name) _missingSource;
-        // Unity left something in its place in an open Scene. Whoever deletes that too means to delete the object.
-        private static bool _hasRemains;
+        // What Unity left in its place in the open Scenes. Whoever deletes that too means to delete the object.
+        private static readonly List<GameObject> Remains = new List<GameObject>();
         private static string _givenUpSource;
+        // Many a Scene has some from long ago.
+        private static readonly HashSet<GameObject> KnownBroken = new HashSet<GameObject>();
         // A Prefab or model came, changed or went since the last look at the Scenes.
         private static bool _sourcesChanged;
         private const int GuidLength = 32;
         private static double _nextSourceCheckAt;
 
-        private static string MissesSource(TeamForgeHierarchyState root, string guid)
+        private static string MissesSource(TeamForgeHierarchyState root, string guid, params GameObject[] remains)
         {
             _missingSource = (guid, root.Name);
-            _hasRemains = HasRemains();
+            Remains.Clear();
+            Remains.AddRange(remains);
             return WhatIsMissing(false);
         }
 
@@ -58,12 +61,9 @@ namespace EunSung.TeamForge
         {
             error = null;
             if (!TryFindLoadedScene(sceneId, out var scene)) return false;
-            HashSet<ulong> remains = null;
-            foreach (var root in scene.GetRootGameObjects())
-                foreach (var node in root.GetComponentsInChildren<Transform>(true))
-                    if (PrefabUtility.IsPrefabAssetMissing(node.gameObject))
-                        (remains ??= new HashSet<ulong>()).Add(GlobalObjectId.GetGlobalObjectIdSlow(node.gameObject).targetPrefabId);
-            if (remains == null) return false;
+            var broken = BrokenIn(scene).FindAll(target => !KnownBroken.Contains(target));
+            if (broken.Count == 0) return false;
+            var numbers = broken.ConvertAll(target => GlobalObjectId.GetGlobalObjectIdSlow(target).targetPrefabId);
             Dictionary<string, TeamForgeHierarchyState> rows = null;
             foreach (var row in shared)
             {
@@ -76,13 +76,14 @@ namespace EunSung.TeamForge
                 var guid = !string.IsNullOrEmpty(top.PrefabAssetGuid) ? top.PrefabAssetGuid
                     : PrefabLinks.ByKey.TryGetValue(Key(sceneId, top.ObjectId), out var link) && link.Length >= GuidLength ? link.Substring(0, GuidLength) : string.Empty;
                 // The link is not known when the file went before this Session.
-                var isInFile = instance != 0 && remains.Contains(instance);
+                var isInFile = instance != 0 && numbers.Contains(instance);
                 if (guid.Length == 0 && !isInFile) continue;
                 if (guid.Length == 0) guid = SourceInFile(scene.path, instance);
                 // It can also be one that is nested in the Prefab.
                 var lacking = guid.Length == 0 ? guid : MissingSourceIn(guid);
-                if (lacking == null) continue;
-                error = MissesSource(top, lacking);
+                if (lacking == null || lacking == _givenUpSource) continue;
+                var ofThis = broken.FindAll(target => isInFile && numbers[broken.IndexOf(target)] == instance);
+                error = MissesSource(top, lacking, (ofThis.Count != 0 ? ofThis : broken).ToArray());
                 return true;
             }
             return false;
@@ -108,14 +109,23 @@ namespace EunSung.TeamForge
             MissingSourceIn(row.PrefabAssetGuid) == _givenUpSource &&
             LastShared.Rows.ContainsKey(Key(row.SceneId, row.ObjectId)) && !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _);
 
-        private static bool HasRemains()
+        private static List<GameObject> BrokenIn(Scene scene)
         {
+            var broken = new List<GameObject>();
+            foreach (var root in scene.GetRootGameObjects())
+                foreach (var node in root.GetComponentsInChildren<Transform>(true))
+                    if (PrefabUtility.IsPrefabAssetMissing(node.gameObject)) broken.Add(node.gameObject);
+            return broken;
+        }
+
+        // Nothing of the shared Scenes is missing. What is broken in them was so before.
+        private static void NoteNothingMissing()
+        {
+            _sourcesChanged = false;
+            _givenUpSource = null;
+            KnownBroken.Clear();
             for (var index = 0; index < SceneManager.sceneCount; index++)
-                if (SceneManager.GetSceneAt(index) is { isLoaded: true } scene)
-                    foreach (var root in scene.GetRootGameObjects())
-                        foreach (var node in root.GetComponentsInChildren<Transform>(true))
-                            if (PrefabUtility.IsPrefabAssetMissing(node.gameObject)) return true;
-            return false;
+                if (SceneManager.GetSceneAt(index) is { isLoaded: true } scene) KnownBroken.UnionWith(BrokenIn(scene));
         }
 
         private static string WhatIsMissing(bool isKorean)
@@ -137,7 +147,7 @@ namespace EunSung.TeamForge
             if (now < _nextSourceCheckAt || IsPlayScene || EditorApplication.isCompiling || EditorApplication.isUpdating) return;
             _nextSourceCheckAt = now + 1d;
             if (IsSourceHere(_missingSource.Guid)) TeamForgeConnectionService.Reconnect("What was missing is here now. The shared Scene is brought up to date.");
-            else if (_hasRemains && !HasRemains())
+            else if (Remains.Count != 0 && Remains.TrueForAll(target => target == null))
             {
                 _givenUpSource = _missingSource.Guid;
                 TeamForgeConnectionService.Reconnect("What was left of the missing Prefab is deleted. The shared Scene is brought up to date.");
