@@ -639,7 +639,9 @@ namespace EunSung.TeamForge.Tests
                 var id = SharedRow(GameObject.Find("Jar")).ObjectId;
                 var turn = 0;
                 foreach (var isAnswered in new[] { true, false })
-                    foreach (var frames in new[] { 0, 2, 8, 30 })
+                    // At -1 the next connection ends too, when it has told where everything is and not yet what there is.
+                    // At -2 the Scene stays open.
+                    foreach (var frames in new[] { 0, 2, 8, 30, -1, -2 })
                     {
                         var what = $"{(isAnswered ? "answered" : "unanswered")}, closed after {frames} frames";
                         turn++;
@@ -656,12 +658,19 @@ namespace EunSung.TeamForge.Tests
                         yield return null;
                         Assert.That(TeamForgeTransformSyncService.HasMovesToSend, Is.True, what);
                         yield return live.Drop();
+                        if (frames < 0) live.BreaksBefore = "hierarchy_snapshot";
                         yield return live.Connect("ci-turned-at-drop");
                         for (var frame = 0; frame < frames; frame++) yield return null;
-                        Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
-                        Assert.That(EditorSceneManager.CloseScene(cave, true), Is.True);
-                        for (var end = EditorApplication.timeSinceStartup + 0.3; EditorApplication.timeSinceStartup < end;) yield return null;
-                        cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                        if (frames < 0) yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the second drop, " + what);
+                        if (frames != -2)
+                        {
+                            Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                            Assert.That(EditorSceneManager.CloseScene(cave, true), Is.True);
+                            for (var end = EditorApplication.timeSinceStartup + 0.3; EditorApplication.timeSinceStartup < end;) yield return null;
+                            cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                        }
+                        live.BreaksBefore = null;
+                        if (frames < 0 && TeamForgeConnectionService.State != TeamForgeConnectionState.Connected) yield return live.Connect("ci-turned-at-drop");
                         yield return Until(() => teammate.Rows[id].localRotation is var now &&
                             Quaternion.Angle(new Quaternion(now.x, now.y, now.z, now.w), Quaternion.Euler(0f, turn * 20f, 0f)) < 0.1f, "the turn, " + what);
                         yield return Until(() => !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "everything to be sent, " + what);

@@ -24,7 +24,8 @@ namespace EunSung.TeamForge
             internal static readonly HashSet<GameObject> Moved = new HashSet<GameObject>();
             internal static double NextLookAt, NextStartAt;
             // When the connection ended: poses it had not answered, which the
-            // Session may have, and objects whose pose waited for a decision.
+            // Session may have, until the Hierarchy is brought together with
+            // it, and objects whose pose waited for a decision.
             internal static readonly Dictionary<string, List<TeamForgeTransformState>> Unanswered =
                 new Dictionary<string, List<TeamForgeTransformState>>(StringComparer.Ordinal);
             internal static readonly HashSet<string> Undecided = new HashSet<string>(StringComparer.Ordinal);
@@ -51,16 +52,46 @@ namespace EunSung.TeamForge
             KeptPoses.NotBefore = 0;
             foreach (var target in TrackedTargetSnapshot()) target.KeptPose = false;
             if (!_recoverySnapshotReady) return; // Nothing newer than at the last end.
-            KeptPoses.Unanswered.Clear();
             KeptPoses.Undecided.Clear();
             KeptPoses.Undecided.UnionWith(ProtectedConflictKeys);
             foreach (var pending in PendingOperationByRequestId.Values)
+                if (pending.Desired != null) NoteUnanswered(ObjectKey(pending.SceneId, pending.ObjectId), pending.Desired);
+        }
+
+        private static void NoteUnanswered(string key, TeamForgeTransformState pose)
+        {
+            if (!KeptPoses.Unanswered.TryGetValue(key, out var poses)) KeptPoses.Unanswered.Add(key, poses = new List<TeamForgeTransformState>());
+            poses.Add(pose);
+        }
+
+        // The Hierarchy is as the Session has it, so these are in it or never got there.
+        internal static void ForgetUnanswered() => KeptPoses.Unanswered.Clear();
+
+        [Serializable]
+        internal sealed class UnansweredPose
+        {
+            public string key;
+            public TeamForgeTransformState pose;
+        }
+
+        // For what is written down when scripts compile or a Scene is saved.
+        internal static List<UnansweredPose> UnansweredPoses
+        {
+            get
             {
-                if (pending.Desired == null) continue;
-                var key = ObjectKey(pending.SceneId, pending.ObjectId);
-                if (!KeptPoses.Unanswered.TryGetValue(key, out var poses)) KeptPoses.Unanswered.Add(key, poses = new List<TeamForgeTransformState>());
-                poses.Add(pending.Desired);
+                var unanswered = new List<UnansweredPose>();
+                foreach (var pair in KeptPoses.Unanswered)
+                    foreach (var pose in pair.Value) unanswered.Add(new UnansweredPose { key = pair.Key, pose = pose });
+                foreach (var pending in PendingOperationByRequestId.Values)
+                    if (pending.Desired != null) unanswered.Add(new UnansweredPose { key = ObjectKey(pending.SceneId, pending.ObjectId), pose = pending.Desired });
+                return unanswered;
             }
+        }
+
+        internal static void RestoreUnanswered(List<UnansweredPose> kept)
+        {
+            // An earlier version wrote none down.
+            if (kept != null) foreach (var one in kept) NoteUnanswered(one.key, one.pose);
         }
 
         // Compiling forgets these, and nobody should lose the choice by that.

@@ -261,6 +261,7 @@ namespace EunSung.TeamForge
                 var shared = new KeptLastShared();
                 shared.scenes.Add(kept);
                 shared.undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses.FindAll(key => key.Contains(sceneId));
+                shared.unansweredPoses = TeamForgeTransformSyncService.UnansweredPoses.FindAll(one => one.key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
                 foreach (var key in LastShared.OwnDeletions)
                     if (key.StartsWith(sceneId + "\n", StringComparison.Ordinal)) shared.deleting.Add(key);
                 foreach (var key in LastShared.OwnCreation)
@@ -421,6 +422,7 @@ namespace EunSung.TeamForge
                 var poses = TeamForgeTransformSyncService.UndecidedPoses;
                 poses.AddRange(shared.undecidedPoses);
                 TeamForgeTransformSyncService.UndecidedPoses = poses;
+                TeamForgeTransformSyncService.RestoreUnanswered(shared.unansweredPoses);
 
                 GoOnWithoutConnection(sceneId, scene);
             }
