@@ -776,15 +776,25 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => SharedRow(GameObject.Find("Mine")) != null && teammate.Rows.Values.Any(row => row.name == "Mine"), "the instance");
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 var rows = teammate.Rows.Count;
+                // Joining looks at the Prefabs earlier when something was deleted in the Session.
+                var gone = teammate.Create("Gone", string.Empty);
+                yield return Until(() => GameObject.Find("Gone") != null && teammate.IsAnswered, "the teammate's object");
+                teammate.Delete(gone);
+                yield return Until(() => GameObject.Find("Gone") == null && teammate.IsAnswered, "its deletion");
 
                 if (isAway) yield return live.Drop();
                 var restore = TakeAway(AssetDatabase.GetAssetPath(asset));
                 if (isAway) TeamForgeConnectionService.Connect();
-                yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that something is missing");
-                Assert.That(TeamForgeHierarchySyncService.WhyStopped(true), Does.Contain("'Mine'").And.Contain("휴지통"));
+                // In a Scene that was not saved since, Unity leaves the objects and their IDs as they were.
+                var goesOn = isPlacedNow && !isAway;
+                if (!goesOn)
+                {
+                    yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that something is missing");
+                    Assert.That(TeamForgeHierarchySyncService.WhyStopped(true), Does.Contain("'Mine'").And.Contain("휴지통"));
+                }
                 for (var end = EditorApplication.timeSinceStartup + 2.5; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(teammate.Rows.Count, Is.EqualTo(rows), "Nobody deleted it.");
-                Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.True);
+                Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.EqualTo(!goesOn));
                 Undo.RecordObject(ground, "Rename");
                 ground.name = "Ground at last";
 

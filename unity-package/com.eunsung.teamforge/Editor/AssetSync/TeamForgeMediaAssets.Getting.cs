@@ -344,15 +344,27 @@ namespace EunSung.TeamForge
                 if (TeamForgeMediaFiles.IsPicture(wanted.File.path) ? wanted.Own == null : TeamForgeMediaFiles.IsColors(wanted.File.path))
                     names.Add(Encoding.UTF8.GetBytes(Path.GetFileName(wanted.File.path)));
             if (names.Count == 0) return;
+            bool NamesOne(string path)
+            {
+                if (new FileInfo(path).Length > MaximumNamingBytes) return false;
+                var contents = File.ReadAllBytes(path);
+                return names.Exists(name => contents.AsSpan().IndexOf(name) >= 0);
+            }
             try
             {
-                foreach (var guid in new List<string>(InSession))
+                var (models, colors) = (new List<(string Guid, string Path)>(), new List<string>());
+                foreach (var guid in InSession)
                 {
                     var path = AssetDatabase.GUIDToAssetPath(guid);
-                    if (!TeamForgeMediaFiles.NamesOthers(path) || !TeamForgeNewAssets.IsHere(guid) || new FileInfo(path).Length > MaximumNamingBytes ||
-                        (AssetImporter.GetAtPath(path) is { } importer && EditorUtility.IsDirty(importer))) continue;
-                    var model = File.ReadAllBytes(path);
-                    if (!names.Exists(name => model.AsSpan().IndexOf(name) >= 0)) continue;
+                    if (!TeamForgeNewAssets.IsHere(guid)) continue;
+                    if (TeamForgeMediaFiles.NamesOthers(path)) models.Add((guid, path));
+                    else if (TeamForgeMediaFiles.IsColors(path)) colors.Add(path);
+                }
+                // An .obj only names its .mtl file, and that one names the pictures.
+                foreach (var path in colors) if (NamesOne(path)) names.Add(Encoding.UTF8.GetBytes(Path.GetFileName(path)));
+                foreach (var (guid, path) in models)
+                {
+                    if ((AssetImporter.GetAtPath(path) is { } importer && EditorUtility.IsDirty(importer)) || !NamesOne(path)) continue;
                     Importing.Add(guid);
                     AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
                 }

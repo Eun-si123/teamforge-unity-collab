@@ -157,7 +157,9 @@ namespace EunSung.TeamForge.Tests
                 {
                     var guid = Guid.NewGuid().ToString("N");
                     teammate.MakeMedia(guid, folder + "/" + file.Name, file.Bytes, $"fileFormatVersion: 2\nguid: {guid}\n{file.Importer}:\n" +
-                        (file.Importer == "TextureImporter" ? "  serializedVersion: 13\n  textureType: 0\n  textureShape: 1\n" : string.Empty) + "  userData: \n");
+                        (file.Importer == "TextureImporter" ? "  serializedVersion: 13\n  textureType: 0\n  textureShape: 1\n"
+                        : file.Importer == "ModelImporter" ? "  serializedVersion: 22200\n  materials:\n    materialImportMode: 2\n    materialName: 0\n    materialSearch: 1\n    materialLocation: 1\n"
+                        : string.Empty) + "  userData: \n");
                     yield return Until(() => AssetDatabase.GUIDToAssetPath(guid) == folder + "/" + file.Name && File.Exists(folder + "/" + file.Name) && !TeamForgeNewAssets.HasUnsent, file.Name);
                 }
                 Material Stone() => AssetDatabase.LoadAllAssetsAtPath($"{folder}/{name}.obj").OfType<Material>().FirstOrDefault(material => material.name == "Stone");

@@ -123,8 +123,7 @@ namespace EunSung.TeamForge
             // afterward because native delete callbacks can change live state.
             if (snapshot.tombstones.Length != 0 &&
                 states.Exists(state => !string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabChildScale || state.PrefabChildActive) &&
-                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _) &&
-                    (string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabAssetGuid != _givenUpSource)), out var prefabError))
+                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _) && !IsGivenUp(state)), out var prefabError))
             {
                 RejectSnapshot(prefabError);
                 return;

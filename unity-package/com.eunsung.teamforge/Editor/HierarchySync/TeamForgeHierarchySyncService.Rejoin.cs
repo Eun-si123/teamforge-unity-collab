@@ -128,7 +128,7 @@ namespace EunSung.TeamForge
         private static string MissesSource(TeamForgeHierarchyState root, string guid)
         {
             _missingSource = (guid, root.Name);
-            _hasRemains = false;
+            _hasRemains = HasRemains();
             return WhatIsMissing(false);
         }
 
@@ -175,7 +175,6 @@ namespace EunSung.TeamForge
                 var isInFile = GlobalObjectId.TryParse(row.ObjectId, out var id) && id.targetPrefabId != 0 && remains.Contains(id.targetPrefabId);
                 if (guid.Length != 0 ? IsSourceHere(guid) : !isInFile) continue;
                 error = MissesSource(row, guid.Length != 0 ? guid : SourceInFile(scene.path, id.targetPrefabId));
-                _hasRemains = true;
                 return true;
             }
             return false;
@@ -192,6 +191,10 @@ namespace EunSung.TeamForge
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return string.Empty; }
         }
+
+        // The user deleted what was left of it, so it is about to be deleted for everyone.
+        private static bool IsGivenUp(TeamForgeHierarchyState row) => !string.IsNullOrEmpty(row.PrefabAssetGuid) && row.PrefabAssetGuid == _givenUpSource &&
+            LastShared.Rows.ContainsKey(Key(row.SceneId, row.ObjectId)) && !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _);
 
         private static bool HasRemains()
         {
