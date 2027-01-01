@@ -45,6 +45,7 @@ namespace EunSung.TeamForge
             // One setting to a line, as Unity writes them: none is hidden in another or written another way.
             internal static readonly Regex Setting = new Regex(@"\A  (?:[A-Za-z_][A-Za-z0-9_]*:(?: |\z)|- |  )", RegexOptions.CultureInvariant);
             internal static readonly Regex Written = new Regex(@"\A  wrapperCodePath:(?: (?:(?!.*\.\.)[^\s/\\:""'][^\\:""'\p{C}]*\.cs)?)?\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            internal static readonly Regex PackageScript = new Regex(@"fileID: 11500000, guid: ([0-9a-f]{32})", RegexOptions.CultureInvariant);
             internal static readonly Regex Sha256 = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
             internal static readonly Regex Guid = new Regex(@"\A(?!0{32}\z)[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
         }
@@ -106,6 +107,10 @@ namespace EunSung.TeamForge
             string.IsNullOrEmpty(path) ? null : Patterns.Texture.IsMatch(path) ? "TextureImporter" : Patterns.Audio.IsMatch(path) ? "AudioImporter"
                 : Patterns.Model.IsMatch(path) ? "ModelImporter" : IsData(path) ? "NativeFormatImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter"
                 : Patterns.Text.IsMatch(path) ? "TextScriptImporter" : Importers.TryGetValue(ExtensionOf(path), out var importer) ? importer[0] : null;
+
+        // The script, by GUID, with which a package reads this kind. Null when Unity itself does.
+        internal static string PackageImporterOf(string path) => !IsCopied(path) && Importers.TryGetValue(ExtensionOf(path), out var importer) && importer.Length > 1 &&
+            Patterns.PackageScript.Match(importer[1]) is { Success: true } script ? script.Groups[1].Value : null;
 
         // Also of a path that is none.
         private static string ExtensionOf(string path) => path.Substring(Math.Max(0, path.LastIndexOf('.')));

@@ -83,6 +83,7 @@ namespace EunSung.TeamForge
             // This one with what was written in the one here.
             internal byte[] Merged;
             internal int Tries;
+            internal bool IsToldOfPackage;
             // The place it should have, where another file is, and the one it got.
             internal (string Place, string Path)? Renamed;
             internal bool IsCode => TeamForgeMediaFiles.IsCode(File.path, Meta);
@@ -201,15 +202,21 @@ namespace EunSung.TeamForge
         {
             if (ToGet.Count == 0 || text == null) return false;
             foreach (var wanted in ToGet.Values)
-                if (TeamForgeMediaFiles.IsModel(wanted.File.path) && text.Contains(wanted.File.asset)) return true;
+                if (TeamForgeMediaFiles.IsModel(wanted.File.path) && text.Contains(wanted.File.asset) && !LacksPackage(wanted)) return true;
             return false;
         }
 
         internal static bool IsModelWaited(HashSet<string> guids)
         {
-            foreach (var guid in guids) if (ToGet.TryGetValue(guid, out var wanted) && TeamForgeMediaFiles.IsModel(wanted.File.path)) return true;
+            foreach (var guid in guids) if (ToGet.TryGetValue(guid, out var wanted) && TeamForgeMediaFiles.IsModel(wanted.File.path) && !LacksPackage(wanted)) return true;
             return false;
         }
+
+        // Unity would import it as a file of no kind, and its settings would be lost for everyone once the package is here.
+        private static bool LacksPackage(Wanted wanted) => TeamForgeMediaFiles.PackageImporterOf(wanted.File.path) is { } script && AssetDatabase.GUIDToAssetPath(script).Length == 0;
+
+        // The path of a teammate's file that waits for its package. Null when it does not.
+        internal static string PathWithoutPackage(string guid) => ToGet.TryGetValue(guid, out var wanted) && LacksPackage(wanted) ? PlaceOf(wanted) : null;
 
         internal static void Clear()
         {

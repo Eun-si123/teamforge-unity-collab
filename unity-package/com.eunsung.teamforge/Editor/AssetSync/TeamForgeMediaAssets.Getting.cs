@@ -231,7 +231,10 @@ namespace EunSung.TeamForge
             if (now < _nextImportWhileMoreComes)
                 foreach (var wanted in ToGet.Values) if (!wanted.HasContents && !IsUpToUser(wanted)) return;
             var ready = new List<Wanted>();
-            foreach (var wanted in ToGet.Values) if (wanted.HasContents && !HasUnsavedChanges(wanted)) ready.Add(wanted);
+            foreach (var wanted in ToGet.Values)
+                if (!wanted.HasContents) continue;
+                else if (LacksPackage(wanted)) TellOfPackage(wanted);
+                else if (!HasUnsavedChanges(wanted)) ready.Add(wanted);
             // Scripts use each other, so all that were taken come together and compile once.
             foreach (var wanted in ToGet.Values)
             {
@@ -320,6 +323,16 @@ namespace EunSung.TeamForge
             if (isModelReplaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             TeamForgeSceneEnvironment.ShowBakedAgain(paths);
             if (paths.Count != 0) TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
+        }
+
+        private static void TellOfPackage(Wanted wanted)
+        {
+            if (wanted.IsToldOfPackage) return;
+            wanted.IsToldOfPackage = true;
+            var path = PlaceOf(wanted);
+            TeamForgeDifferences.Warn(wanted.File.asset,
+                $"A teammate's '{path}' is not in your Project yet, because the Unity package that reads such files is not. It comes by itself once you have the package: press 'Do the same here' if this window shows it, or install it in the Package Manager.",
+                $"팀원의 '{path}'은(는) 아직 들어오지 않았습니다. 이런 파일을 읽는 Unity 패키지가 내 프로젝트에 없습니다. 이 창에 '나도 맞추기'가 있으면 누르고, 없으면 Package Manager에서 설치하세요. 그러면 저절로 들어옵니다.");
         }
 
         // A model can be here before its pictures, or the .mtl file with its colors. Unity imported it without them then.

@@ -149,8 +149,9 @@ namespace EunSung.TeamForge
 
         private static string WhatIsMissing(bool isKorean)
         {
-            var path = AssetDatabase.GUIDToAssetPath(_missingSource.Guid);
-            return !string.IsNullOrEmpty(path) && File.Exists(path) ? isKorean
+            var (path, waiting) = (AssetDatabase.GUIDToAssetPath(_missingSource.Guid), TeamForgeMediaAssets.PathWithoutPackage(_missingSource.Guid));
+            if (waiting != null) path = waiting;
+            return waiting != null || (!string.IsNullOrEmpty(path) && File.Exists(path)) ? isKorean
                 ? $"이 프로젝트가 '{path}'을(를) 열지 못합니다. 팀원이 그것으로 만든 '{_missingSource.Name}'이(가) Scene에 있습니다. 팀원에게만 있는 패키지가 필요할 수 있습니다. 이 창에 '나도 맞추기'가 있으면 누르세요."
                 : $"This Project cannot read '{path}', and a shared Scene has '{_missingSource.Name}' made from it. It may need a package that only your teammates have: press 'Do the same here' in the TeamForge window if it is there."
                 : isKorean
