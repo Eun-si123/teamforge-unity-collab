@@ -304,7 +304,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void SelectionAboveTheLimitIsRefusedAsAWholeButTwoObjectsAreNot()
+        [Category("Trial")] public void SelectionAboveTheLimitIsRefusedAsAWholeButTwoObjectsAreNot()
         {
             var previousSelection = Selection.objects;
             var objects = new GameObject[TeamForgeTransformSyncService.MaximumTrackedSelection + 1];

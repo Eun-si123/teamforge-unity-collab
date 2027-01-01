@@ -344,7 +344,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ReconnectRevokesPriorLogicalIdentityAndWaitsForHierarchySnapshot()
+        [Category("Trial")] public void ReconnectRevokesPriorLogicalIdentityAndWaitsForHierarchySnapshot()
         {
             ReconnectRearmScenario scenario = null;
             try
