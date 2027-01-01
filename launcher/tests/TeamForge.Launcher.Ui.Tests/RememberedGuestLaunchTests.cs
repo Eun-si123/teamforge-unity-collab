@@ -36,7 +36,13 @@ internal static partial class UnityLaunchTests
         var original = File.ReadAllBytes(marker);
         var prior = File.ReadAllBytes(Path.Combine(earlier, "ProjectSettings", "TeamForgeProject.json"));
         var didChoose = false;
-        f.FindEditor = (_, _) => { didChoose = true; File.WriteAllBytes(marker, prior); return Task.FromResult<VerifiedUnityEditor?>(f.Editor); };
+        f.FindEditor = (version, _) =>
+        {
+            Require(version == Version, "Unexpected Unity version requested for remembered open.");
+            didChoose = true;
+            File.WriteAllBytes(marker, prior);
+            return Task.FromResult<VerifiedUnityEditor?>(f.Editor);
+        };
         f.PrepareExisting = (project, _) => f.Prepare(project);
         Process? StartRememberedChild(ProcessStartInfo start)
         {
@@ -62,7 +68,11 @@ internal static partial class UnityLaunchTests
             Require(f.Starts == before && didChoose, "A marker changed while choosing Unity was not refused.");
         }
         finally { File.WriteAllBytes(marker, original); }
-        f.FindEditor = (_, _) => Task.FromResult<VerifiedUnityEditor?>(f.Editor);
+        f.FindEditor = (version, _) =>
+        {
+            Require(version == Version, "Unexpected Unity version requested for remembered open.");
+            return Task.FromResult<VerifiedUnityEditor?>(f.Editor);
+        };
         f.Install(StartRememberedChild);
         Click();
         Require(f.Starts == before + 1 && message.Text.Contains(LauncherLanguage.T("No session invitation", "세션 참가 초대")),

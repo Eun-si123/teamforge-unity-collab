@@ -17,7 +17,7 @@ async function bridgeFrames(lines, orchestrator = undefined) {
   return text.trim().split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
 }
 
-test("Guest bridge serializes local inspection against a following receive", async () => {
+test("Guest bridge serializes local inspection against a following receive before EOF cancellation", async () => {
   const read = { id: "local", type: "inspect_local_active", managedRoot: import.meta.dirname,
     stateRoot: import.meta.dirname, activePath: import.meta.dirname };
   const frames = await bridgeFrames([read, { id: "receive", type: "start", managedRoot: import.meta.dirname,
@@ -25,6 +25,9 @@ test("Guest bridge serializes local inspection against a following receive", asy
   assert.equal(frames.find(f => f.id === "receive")?.error?.code, "guest_operation_busy");
   assert.equal(frames.find(f => f.id === "health")?.result?.ready, true);
   assert.equal(frames.filter(f => f.id === "local" && f.event === "error").length, 1);
+  // EOF deliberately cancels the pending inspection. The signed valid-route
+  // success test in guest-local-open.test.mjs keeps the bridge connected.
+  assert.equal(frames.find(f => f.id === "local")?.error?.code, "download_cancelled");
 });
 
 test("Guest bridge health is read-only and reports bundled-only runtime strategy", async () => {

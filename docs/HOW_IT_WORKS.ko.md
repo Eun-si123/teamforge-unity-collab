@@ -133,6 +133,10 @@ Immutable Active Revision 생성
 
 TeamForge는 다운로드 중인 임의의 디렉터리를 곧바로 현재 프로젝트로 취급하지 않는다. 새 revision을 받는 중이거나 activation이 실패해도 이전에 검증된 Active revision을 보존할 수 있다.
 
+### 이미 받은 프로젝트 다시 열기
+
+현재 소스에서는 프로젝트를 정상적으로 받은 뒤 Launcher가 세션 초대나 접근 코드가 아닌 로컬 프로젝트 폴더만 기억한다. **마지막으로 Unity에 연 Project → 이 로컬 프로젝트를 Unity에서 열기**를 선택하면 현재 승인된 사본을 다시 다운로드하지 않고 작업할 수 있다. Launcher는 저장된 승인, 서명된 현재 리비전, 프로젝트 식별 정보, 정확한 Unity 버전을 재검증하며 로컬 편집 내용을 덮어쓰거나 세션 인증 정보를 전달하지 않는다. 이 동작 자체는 실시간 세션에 참가하거나 Unity의 오프라인 상태를 보장하지 않는다. 기존 Unity 설정과 설치된 패키지의 재연결 기능은 그대로 유지된다. 오래되거나 이동된 경로를 다른 프로젝트로 자동 대체하지 않는다. 지원되는 동작은 [Launcher 안내](../launcher/README.md#reopen-the-last-received-guest-project)를 참고한다.
+
 ### Resume도 검증을 우회하지 않는다
 
 전송이 중간에 끊기면 transfer contract가 허용하는 범위에서 이미 검증된 content를 재사용할 수 있다. 하지만 “디스크에 파일이 있으니까 믿는다”는 뜻은 아니다. Hash와 activation contract가 계속 기준이다.

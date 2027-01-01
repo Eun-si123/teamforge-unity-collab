@@ -5,6 +5,8 @@ import { readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { inspectLocalActive } from "../src/guest-recovery-action.mjs";
+import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
+import { PassThrough } from "node:stream";
 import { cleanup, temporaryRoot } from "./helpers.mjs";
 
 test("remembered local open uses only the current approved copy after Host shutdown", async t => {
@@ -30,6 +32,36 @@ test("remembered local open uses only the current approved copy after Host shutd
   await writeFile(scene, "my unsent changes\n");
   const valid = await check();
   assert.equal(valid.descriptorHash, approved.descriptorHash);
+  // Exercise the actual bridge route using the same signed fixture. A
+  // misrouted recovery action must not satisfy this exact success result.
+  const input = new PassThrough(), output = new PassThrough();
+  let text = "";
+  const frames = [];
+  output.on("data", chunk => {
+    text += chunk.toString("utf8");
+    for (let newline; (newline = text.indexOf("\n")) >= 0;) {
+      const item = JSON.parse(text.slice(0, newline));
+      text = text.slice(newline + 1);
+      frames.push(item);
+      // EOF is a cancellation request for pending bridge work; keep the
+      // connection alive until this read actually returns.
+      if (item.id === "local" && ["complete", "error"].includes(item.event)) input.end();
+    }
+  });
+  const deadline = setTimeout(() => input.end(), 5000);
+  try {
+    const run = runGuestBridge({ input, output });
+    input.write([
+      { id: "local", type: "inspect_local_active", ...frame },
+      { id: "receive", type: "start", managedRoot, stateRoot, invite: "{}" },
+      { id: "health", type: "health" },
+    ].map(item => JSON.stringify(item) + "\n").join(""));
+    await run;
+  } finally { clearTimeout(deadline); input.end(); }
+  assert.deepEqual(frames.find(item => item.id === "local"), { id: "local", event: "complete", result: valid });
+  assert.equal(frames.find(item => item.id === "receive")?.error?.code, "guest_operation_busy");
+  assert.equal(frames.find(item => item.id === "health")?.result?.ready, true);
+
   assert.deepEqual(Object.keys(valid).sort(), ["activeManifestHash", "activePath", "activeRevision", "activeUnityVersion", "descriptorHash", "projectUuid"]);
   for (const [file, changed] of [[descriptor, await readFile(path.join(earlier.activePath, "ProjectSettings", "TeamForgeProject.json"))],
                                 [version, "m_EditorVersion: 6000.3.99f1\n"]]) {

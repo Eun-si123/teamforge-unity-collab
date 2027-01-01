@@ -133,6 +133,10 @@ Open the verified project in Unity
 
 TeamForge intentionally avoids treating an arbitrary partially downloaded directory as the current project. The previous verified Active revision can remain available while a newer revision is being received or if activation fails.
 
+### Reopen an already received project
+
+In the current source, after a successful receive, the Launcher remembers the local project folder, not a session invitation or access code. Choose **Last project sent to Unity → Open this local project in Unity** to work on the current approved copy without downloading it again. The Launcher rechecks the stored approval, signed current revision, project identity and exact Unity version; it does not overwrite local edits or supply session credentials. This local launch does not itself join a live session or promise that Unity will be offline: existing Unity settings and the installed package may still reconnect. An outdated or moved remembered path is not automatically substituted with another project. See the [Launcher guide](../launcher/README.md#reopen-the-last-received-guest-project) for the supported actions.
+
 ### Resume is verification-aware
 
 When transfer is interrupted, TeamForge can reuse already verified content where the transfer contract allows it. Reuse does not mean “trust whatever file happens to be on disk”; hashes and the activation contract remain authoritative.
