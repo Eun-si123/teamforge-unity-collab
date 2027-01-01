@@ -396,7 +396,7 @@ namespace EunSung.TeamForge.Tests
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
             done++;
-            if (seed > 1000 && random.Next(12) == 0)
+            if (seed > 1000 && random.Next(12) == 0 && tower != null)
             {
                 // Its file is no part of Undo.
                 done--;
