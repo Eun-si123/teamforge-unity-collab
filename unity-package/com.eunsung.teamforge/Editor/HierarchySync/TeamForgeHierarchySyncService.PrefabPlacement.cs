@@ -717,6 +717,8 @@ namespace EunSung.TeamForge
                 error = MissesSource(root, root.PrefabAssetGuid, existing);
                 return false;
             }
+            // Given another Prefab here, whose file is gone now. Until that is back, teammates keep the instance as it was.
+            if (existingPath is { Length: 0 }) return true;
             if (string.IsNullOrEmpty(existingPath) ||
                 !string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
             {

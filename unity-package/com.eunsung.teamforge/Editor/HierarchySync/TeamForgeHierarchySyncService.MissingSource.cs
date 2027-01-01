@@ -81,8 +81,10 @@ namespace EunSung.TeamForge
                 if (guid.Length == 0) guid = SourceInFile(scene.path, instance);
                 // It can also be one that is nested in the Prefab.
                 var lacking = guid.Length == 0 ? guid : MissingSourceIn(guid);
-                if (lacking == null || lacking == _givenUpSource) continue;
                 var ofThis = broken.FindAll(target => isInFile && numbers[broken.IndexOf(target)] == instance);
+                // Or it was given another Prefab here since.
+                if (lacking == null && ofThis.Count != 0 && LostName.Match(ofThis[0].name) is { Success: true } lost) lacking = lost.Groups[1].Value;
+                if (lacking == null || lacking == _givenUpSource) continue;
                 error = MissesSource(top, lacking, (ofThis.Count != 0 ? ofThis : broken).ToArray());
                 return true;
             }
@@ -119,7 +121,9 @@ namespace EunSung.TeamForge
         }
 
         // For a Prefab that was in another one, Unity puts a plain object into the one that is still here, and only its name says so.
-        private static bool IsLeftOfNested(GameObject target) => PrefabUtility.IsPartOfPrefabInstance(target) && target.name.Contains("(Missing Prefab with guid: ");
+        private static bool IsLeftOfNested(GameObject target) => PrefabUtility.IsPartOfPrefabInstance(target) && LostName.IsMatch(target.name);
+
+        private static readonly Regex LostName = new Regex(@"\(Missing Prefab with guid: ([0-9a-f]{32})\)", RegexOptions.CultureInvariant);
 
         // Nothing of the shared Scenes is missing. What is broken in them was so before.
         private static void NoteNothingMissing()

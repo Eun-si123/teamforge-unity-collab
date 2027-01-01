@@ -823,6 +823,49 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Found by two Editors at work: sharing of objects stopped for good. Teammates keep the instance as it was.
+        [UnityTest]
+        public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneStaysForTeammates([Values] bool isSaved)
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                new GameObject("Ground");
+                PrefabUtility.InstantiatePrefab(asset).name = "Mine";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-variant-gone");
+                yield return Until(() => SharedRow(GameObject.Find("Mine")) != null && TeamForgeAssetEditService.IsReady, "the Session");
+                var ground = GameObject.Find("Ground");
+                var groundId = SharedRow(ground).ObjectId;
+                var rows = teammate.Rows.Count;
+                yield return live.Drop();
+                var path = $"{TemporaryFolder}/{Guid.NewGuid():N}.prefab";
+                PrefabUtility.SaveAsPrefabAssetAndConnect(GameObject.Find("Mine"), path, InteractionMode.UserAction);
+                if (isSaved) Assert.That(EditorSceneManager.SaveScene(ground.scene), Is.True);
+                var variant = AssetDatabase.AssetPathToGUID(path);
+                var restore = TakeAway(path);
+                Undo.RecordObject(ground, "Rename");
+                ground.name = "Ground at last";
+                TeamForgeConnectionService.Connect();
+                for (var end = EditorApplication.timeSinceStartup + 4.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.Rows.Count, Is.EqualTo(rows), "Nobody deleted it.");
+                Assert.That(TeamForgeHierarchySyncService.IsStopped ? TeamForgeHierarchySyncService.WhyStopped(false) : "trash", Does.Contain("trash"));
+
+                restore();
+                yield return Until(() => !TeamForgeHierarchySyncService.IsStopped && TeamForgeHierarchySyncService.SnapshotReady && teammate.Rows[groundId].name == "Ground at last" &&
+                    teammate.Rows.Count == rows && teammate.Rows.Values.Any(row => row.name == "Mine" && row.prefabAssetGuid == variant), "the instance of the Variant");
+                yield return live.UntilSameAsServer(ground.scene);
+                Assert.That(GameObject.Find("Mine").GetComponentInChildren<Light>(), Is.Not.Null);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
         // The instances are found broken only when the Scene is opened again.
         [UnityTest]
         public IEnumerator RealServer_WhoDeletesAPrefabOfAClosedSceneDoesNotDeleteItsInstances()
