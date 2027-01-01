@@ -26,6 +26,7 @@ namespace EunSung.TeamForge
             internal string Version;
             // The version here, or null.
             internal string Here;
+            internal bool HereIsIndirect;
             internal string By;
         }
 
@@ -296,8 +297,11 @@ namespace EunSung.TeamForge
             if (ToSend.Contains(package.name) || InFlight.Contains(package.name)) return null;
             var isHere = _installed.TryGetValue(package.name, out var here);
             if (isHere && !here.IsShareable) return null;
-            if (package.version.Length == 0 ? !isHere || !here.IsDirect : isHere && (here.IsBuiltIn || here.Version == package.version)) return null;
-            var offer = new Offer { Name = package.name, Version = package.version, Here = isHere ? here.Version : null, By = package.by ?? string.Empty };
+            // A dependency of another package can disappear when that package is removed.
+            // Match the teammate's explicit manifest dependency, not only the resolved package.
+            if (package.version.Length == 0 ? !isHere || !here.IsDirect : isHere && here.IsDirect && (here.IsBuiltIn || here.Version == package.version)) return null;
+            var offer = new Offer { Name = package.name, Version = package.version, Here = isHere ? here.Version : null,
+                HereIsIndirect = isHere && !here.IsDirect, By = package.by ?? string.Empty };
             return KeptHere.Contains(KeyOf(offer)) ? null : offer;
         }
 
@@ -315,6 +319,7 @@ namespace EunSung.TeamForge
         {
             var what = offer.Version.Length == 0 ? (isKorean ? "제거함" : "removed")
                 : offer.Here == null ? offer.Version : isKorean ? $"{offer.Version}, 지금은 {offer.Here}" : $"{offer.Version}, now {offer.Here}";
+            if (offer.HereIsIndirect) what += isKorean ? " (다른 패키지의 의존성으로 설치됨)" : " (installed as another package's dependency)";
             return offer.By.Length == 0 ? $"{offer.Name} · {what}" : $"{offer.Name} · {what} · {offer.By}";
         }
 
