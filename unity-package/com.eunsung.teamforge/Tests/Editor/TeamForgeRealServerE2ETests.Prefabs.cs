@@ -7,6 +7,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 namespace EunSung.TeamForge.Tests
@@ -853,6 +854,55 @@ namespace EunSung.TeamForge.Tests
                 EditorSceneManager.CloseScene(cave, true);
                 AssetDatabase.DeleteAsset(cavePath);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
+        // Many a Project has one in an old Scene. It is no reason to stop, also not when other instances are deleted.
+        [UnityTest]
+        public IEnumerator RealServer_AnInstanceThatWasBrokenBeforeTheSessionDisturbsNothing()
+        {
+            GameObject lost = null, kept = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                (lost, kept) = (SaveTower(), SaveTower());
+                foreach (var name in new[] { "Ground", "Plain" }) new GameObject(name);
+                PrefabUtility.InstantiatePrefab(lost).name = "Broken";
+                PrefabUtility.InstantiatePrefab(kept).name = "Whole";
+            }, delayMilliseconds: 60))
+            {
+                var path = SceneManager.GetActiveScene().path;
+                TakeAway(AssetDatabase.GetAssetPath(lost));
+                var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                var broken = scene.GetRootGameObjects().First(PrefabUtility.IsPrefabAssetMissing);
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-broken");
+                yield return Until(() => SharedRow(GameObject.Find("Ground")) != null && TeamForgeAssetEditService.IsReady, "the Session");
+                var ground = GameObject.Find("Ground");
+                var groundId = SharedRow(ground).ObjectId;
+                teammate.SceneId = SharedRow(ground).SceneId;
+                bool Has(string name) => teammate.Rows.Values.Any(row => row.name == name);
+
+                Undo.DestroyObjectImmediate(GameObject.Find("Whole"));
+                yield return Until(() => !Has("Whole") && !Has("Lamp") && teammate.IsAnswered, "the whole one to be deleted for everyone");
+                yield return live.Drop();
+                Undo.DestroyObjectImmediate(GameObject.Find("Plain"));
+                Undo.RecordObject(ground, "Rename");
+                ground.name = "Ground at last";
+                teammate.Create("Theirs", string.Empty);
+                TeamForgeConnectionService.Connect();
+                yield return Until(() => teammate.Rows[groundId].name == "Ground at last" && !Has("Plain") && GameObject.Find("Theirs") != null && teammate.IsAnswered,
+                    "what both did meanwhile");
+                Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.False);
+
+                Undo.DestroyObjectImmediate(broken);
+                for (var end = EditorApplication.timeSinceStartup + 2.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(teammate.Rows.Values.Select(row => row.name), Is.EquivalentTo(new[] { "Ground at last", "Theirs" }));
+                Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.False);
+                Assert.That(teammate.Refusals, Is.Empty);
+                LogAssert.ignoreFailingMessages = false;
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(kept));
             }
         }
 
