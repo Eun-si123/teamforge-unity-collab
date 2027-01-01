@@ -61,6 +61,10 @@ La **Collaboration Invite firmada normal** no contiene el código de acceso al s
 
 Un directorio descargado parcialmente no se convierte arbitrariamente en proyecto actual. Active anterior verificado puede conservarse mientras se recibe una revisión nueva o falla la activación.
 
+### Volver a abrir un proyecto ya recibido
+
+En el código fuente actual, tras recibir un proyecto correctamente, el Launcher recuerda la carpeta local del proyecto, no una invitación de sesión ni un código de acceso. Elige **Last project sent to Unity → Open this local project in Unity** para trabajar con la copia aprobada actual sin descargarla de nuevo. El Launcher vuelve a verificar la aprobación guardada, la revisión actual firmada, la identidad del proyecto y la versión exacta de Unity; no sobrescribe cambios locales ni proporciona credenciales de sesión. Esta apertura local no se une por sí sola a una sesión en directo ni garantiza que Unity esté sin conexión: los ajustes existentes de Unity y el paquete instalado aún pueden reconectarse. Una ruta recordada obsoleta o movida no se sustituye automáticamente por otro proyecto. Consulta la [guía del Launcher](../launcher/README.md#reopen-the-last-received-guest-project) para conocer las acciones admitidas.
+
 ### Reanudación consciente de verificación
 
 Tras una interrupción puede reutilizar contenido ya verificado donde el contrato lo permite. No equivale a confiar en cualquier archivo del disco: siguen mandando hashes y contrato de activación.

@@ -61,6 +61,10 @@ Ada pemeriksaan fail-closed tambahan. **Host Ready lebih dari sekadar port terbu
 
 Direktori yang baru terunduh sebagian tidak dianggap proyek aktif. Revisi Active sebelumnya yang terverifikasi dapat tetap tersedia selama penerimaan baru atau aktivasi gagal.
 
+### Membuka kembali proyek yang sudah diterima
+
+Pada kode sumber saat ini, setelah penerimaan berhasil, Launcher mengingat folder proyek lokal, bukan undangan sesi atau kode akses. Pilih **Last project sent to Unity → Open this local project in Unity** untuk bekerja pada salinan yang saat ini disetujui tanpa mengunduhnya lagi. Launcher memeriksa kembali persetujuan tersimpan, revisi terkini yang ditandatangani, identitas proyek, dan versi Unity yang tepat; Launcher tidak menimpa perubahan lokal atau memberikan kredensial sesi. Peluncuran lokal ini tidak dengan sendirinya bergabung dengan sesi langsung atau menjamin Unity berjalan luring: pengaturan Unity yang ada dan paket terpasang masih dapat terhubung kembali. Jalur yang diingat tetapi usang atau telah dipindah tidak otomatis diganti dengan proyek lain. Lihat [panduan Launcher](../launcher/README.md#reopen-the-last-received-guest-project) untuk tindakan yang didukung.
+
 ### Resume berdasarkan verifikasi
 
 Konten terverifikasi dapat dipakai ulang sesuai kontrak transfer. Ini bukan mempercayai sembarang file di disk: hash dan kontrak aktivasi tetap menentukan.

@@ -61,6 +61,10 @@ Normal **imzalı Collaboration Invite**, sunucu erişim kodunu içermez; kodun a
 
 Kısmen indirilmiş keyfî dizin güncel proje sayılmaz. Yeni revizyon alınırken veya etkinleştirme başarısızken önceki doğrulanmış Active kullanılabilir kalabilir.
 
+### Daha önce alınmış bir projeyi yeniden açma
+
+Mevcut kaynak kodda, başarılı alımdan sonra Launcher oturum daveti veya erişim kodunu değil, yerel proje klasörünü hatırlar. Güncel onaylı kopya üzerinde yeniden indirmeden çalışmak için **Last project sent to Unity → Open this local project in Unity** seçeneğini kullanın. Launcher kayıtlı onayı, imzalı güncel revizyonu, proje kimliğini ve tam Unity sürümünü yeniden doğrular; yerel düzenlemelerin üzerine yazmaz ve oturum kimlik bilgileri sağlamaz. Bu yerel başlatma tek başına canlı oturuma katılmaz veya Unity'nin çevrimdışı kalacağını garanti etmez: mevcut Unity ayarları ve yüklü paket yeniden bağlanabilir. Eski ya da taşınmış hatırlanan yol otomatik olarak başka bir projeyle değiştirilmez. Desteklenen işlemler için [Launcher kılavuzuna](../launcher/README.md#reopen-the-last-received-guest-project) bakın.
+
 ### Doğrulama temelli devam
 
 Aktarım sözleşmesi izin verdiği yerde doğrulanmış içerik yeniden kullanılabilir. Diskte rastgele bulunan dosyaya güvenmek değildir; hash'ler ve etkinleştirme sözleşmesi bağlayıcı kalır.

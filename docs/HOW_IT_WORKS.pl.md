@@ -61,6 +61,10 @@ Zwykła **podpisana Collaboration Invite** nie zawiera kodu dostępu do serwera;
 
 Dowolny częściowo pobrany katalog nie staje się bieżącym projektem. Poprzednie zweryfikowane Active może pozostać dostępne podczas odbioru nowej rewizji albo nieudanej aktywacji.
 
+### Ponowne otwarcie otrzymanego projektu
+
+W obecnym kodzie źródłowym po pomyślnym odbiorze Launcher zapamiętuje lokalny folder projektu, a nie zaproszenie do sesji ani kod dostępu. Wybierz **Last project sent to Unity → Open this local project in Unity**, aby pracować z aktualnie zatwierdzoną kopią bez ponownego pobierania. Launcher ponownie sprawdza zapisaną akceptację, podpisaną bieżącą rewizję, tożsamość projektu i dokładną wersję Unity; nie nadpisuje lokalnych zmian ani nie przekazuje danych uwierzytelniających sesji. To lokalne uruchomienie samo nie dołącza do sesji na żywo ani nie gwarantuje pracy Unity offline: istniejące ustawienia Unity i zainstalowany pakiet mogą ponownie nawiązać połączenie. Nieaktualna lub przeniesiona zapamiętana ścieżka nie jest automatycznie zastępowana innym projektem. Obsługiwane działania opisuje [przewodnik Launchera](../launcher/README.md#reopen-the-last-received-guest-project).
+
 ### Wznowienie uwzględnia weryfikację
 
 Zweryfikowaną zawartość można wykorzystać ponownie tam, gdzie pozwala kontrakt. Nie oznacza to zaufania dowolnemu plikowi na dysku: hashe i kontrakt aktywacji nadal rozstrzygają.

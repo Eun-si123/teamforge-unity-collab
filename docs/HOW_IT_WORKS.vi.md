@@ -61,6 +61,10 @@ Còn có kiểm tra fail-closed bổ sung. **Host Ready không chỉ là mở c�
 
 Thư mục tải dở tùy ý không được coi là dự án hiện tại. Active trước đã xác minh có thể tiếp tục sẵn có trong lúc nhận bản mới hoặc khi kích hoạt thất bại.
 
+### Mở lại dự án đã nhận
+
+Trong mã nguồn hiện tại, sau khi nhận thành công, Launcher ghi nhớ thư mục dự án cục bộ chứ không phải lời mời phiên hay mã truy cập. Chọn **Last project sent to Unity → Open this local project in Unity** để làm việc với bản sao đã được phê duyệt hiện tại mà không tải lại. Launcher kiểm tra lại phê duyệt đã lưu, bản sửa đổi hiện tại được ký, danh tính dự án và phiên bản Unity chính xác; nó không ghi đè chỉnh sửa cục bộ hay cung cấp thông tin xác thực phiên. Việc khởi chạy cục bộ này không tự tham gia phiên đang hoạt động hay bảo đảm Unity ở chế độ ngoại tuyến: thiết lập Unity hiện có và gói đã cài đặt vẫn có thể kết nối lại. Đường dẫn đã nhớ bị cũ hoặc di chuyển không tự động được thay thế bằng dự án khác. Xem [hướng dẫn Launcher](../launcher/README.md#reopen-the-last-received-guest-project) để biết thao tác được hỗ trợ.
+
 ### Tiếp tục có xét xác minh
 
 Có thể tái dùng nội dung đã xác minh khi hợp đồng truyền cho phép. Không có nghĩa tin mọi tệp sẵn trên đĩa: hash và hợp đồng kích hoạt vẫn quyết định.

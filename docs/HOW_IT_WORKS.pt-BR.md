@@ -61,6 +61,10 @@ A **Collaboration Invite assinada padrão** não inclui o código de acesso do s
 
 Um diretório parcialmente baixado não vira arbitrariamente o projeto atual. A revisão Active anterior verificada pode continuar disponível durante novo recebimento ou falha de ativação.
 
+### Reabrir um projeto já recebido
+
+No código-fonte atual, depois de um recebimento bem-sucedido, o Launcher lembra a pasta local do projeto, não o convite da sessão nem o código de acesso. Escolha **Last project sent to Unity → Open this local project in Unity** para trabalhar na cópia atualmente aprovada sem baixá-la novamente. O Launcher verifica novamente a aprovação salva, a revisão atual assinada, a identidade do projeto e a versão exata do Unity; não sobrescreve edições locais nem fornece credenciais da sessão. Essa abertura local não entra por si só em uma sessão ao vivo nem garante que o Unity fique offline: as configurações existentes do Unity e o pacote instalado ainda podem se reconectar. Um caminho lembrado desatualizado ou movido não é substituído automaticamente por outro projeto. Consulte o [guia do Launcher](../launcher/README.md#reopen-the-last-received-guest-project) para as ações disponíveis.
+
 ### Retomada orientada pela verificação
 
 Após interrupção, conteúdo já verificado pode ser reaproveitado onde o contrato permitir. Não significa confiar em qualquer arquivo no disco: hashes e contrato de ativação continuam mandando.

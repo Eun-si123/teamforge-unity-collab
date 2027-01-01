@@ -61,6 +61,10 @@ Die **normale signierte Collaboration Invite** enthält keinen Server-Zugangscod
 
 Ein beliebiges halb heruntergeladenes Verzeichnis gilt nicht als aktuelles Projekt. Die vorige verifizierte Active-Revision kann beim Empfang einer neuen Revision oder gescheiterter Aktivierung bestehen bleiben.
 
+### Ein bereits empfangenes Projekt erneut öffnen
+
+Im aktuellen Quellcode merkt sich der Launcher nach einem erfolgreichen Empfang nur den lokalen Projektordner, nicht die Sitzungseinladung oder den Zugangscode. Wähle **Last project sent to Unity → Open this local project in Unity**, um mit der aktuell genehmigten Kopie ohne erneuten Download zu arbeiten. Der Launcher prüft die gespeicherte Genehmigung, die signierte aktuelle Revision, die Projektidentität und die exakte Unity-Version erneut; er überschreibt keine lokalen Änderungen und übergibt keine Sitzungsanmeldedaten. Dieser lokale Start tritt nicht selbst einer Live-Sitzung bei und garantiert auch keinen Offlinebetrieb von Unity: vorhandene Unity-Einstellungen und das installierte Paket können weiterhin eine Verbindung herstellen. Ein veralteter oder verschobener Pfad wird nicht automatisch durch ein anderes Projekt ersetzt. Die unterstützten Aktionen stehen im [Launcher-Handbuch](../launcher/README.md#reopen-the-last-received-guest-project).
+
 ### Verifizierungsbewusste Wiederaufnahme
 
 Nach Abbruch dürfen bereits verifizierte Inhalte dort wiederverwendet werden, wo der Transfervertrag es erlaubt. Das heißt nicht, beliebigen vorhandenen Dateien zu vertrauen: Hashes und Aktivierungsvertrag bleiben maßgeblich.
