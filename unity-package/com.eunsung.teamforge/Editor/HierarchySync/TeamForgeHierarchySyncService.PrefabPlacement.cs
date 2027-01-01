@@ -46,15 +46,15 @@ namespace EunSung.TeamForge
                 // instance, which its own asset does not describe.
                 var parent = instance.transform.parent;
                 if (!TeamForgeConnectionService.PrefabOverridesAvailable &&
-                    parent != null && PrefabUtility.IsPartOfPrefabInstance(parent.gameObject)) continue;
+                    parent != null && PrefabUtility.IsPartOfPrefabInstance(parent.gameObject)) { UnityEngine.Debug.Log($"DIAG noplace 1 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                 var assetPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance);
                 TeamForgeSharedDeletes.NoteUseOf(assetPath);
                 if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal) ||
-                    TeamForgeNewAssets.IsPrefabOnlyHere(assetPath)) continue;
+                    TeamForgeNewAssets.IsPrefabOnlyHere(assetPath)) { UnityEngine.Debug.Log($"DIAG noplace 2 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);
-                if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) continue;
+                if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) { UnityEngine.Debug.Log($"DIAG noplace 3 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                 var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
-                if (asset == null) continue;
+                if (asset == null) { UnityEngine.Debug.Log($"DIAG noplace 4 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                 List<Transform> childScales = null;
                 GameObject activeChild = null;
                 List<string> removed = null;
@@ -63,24 +63,24 @@ namespace EunSung.TeamForge
                 // A few single changes also reach an older Editor.
                 if (changed && !HasOnlySupportedPlacementOverrides(instance, asset, added, out childScales, out activeChild))
                 {
-                    if (!TeamForgeConnectionService.PrefabOverridesAvailable || !TryDescribeOverrides(instance, asset, out removed)) continue;
+                    if (!TeamForgeConnectionService.PrefabOverridesAvailable || !TryDescribeOverrides(instance, asset, out removed)) { UnityEngine.Debug.Log($"DIAG noplace 5 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                     childScales = null;
                     activeChild = null;
                 }
 
                 var parts = new List<TeamForgePrefabPartDto>();
                 if (!TryCollectPrefabParts(sceneId, instance.transform, added.ObjectId, previousById, currentById, parts))
-                    continue;
+                    { UnityEngine.Debug.Log($"DIAG noplace 6 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                 string order = null;
                 if ((parts.Count > 0 || removed?.Count > 0) && TeamForgeConnectionService.PrefabSourceOrderAvailable)
                 {
                     order = PrefabSourceOrderHash(asset);
-                    if (order == null) continue;
+                    if (order == null) { UnityEngine.Debug.Log($"DIAG noplace 7 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                 }
                 string[] scaleIds = null;
                 if (childScales != null && childScales.Count > 0)
                 {
-                    if (order == null || !TryGetPrefabChildScaleIds(childScales, currentById, parts, out scaleIds)) continue;
+                    if (order == null || !TryGetPrefabChildScaleIds(childScales, currentById, parts, out scaleIds)) { UnityEngine.Debug.Log($"DIAG noplace 8 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                 }
                 string[] activeIds = null;
                 if (activeChild != null)
@@ -88,7 +88,7 @@ namespace EunSung.TeamForge
                     if (order == null || !TeamForgeHierarchyIdentityRegistry.TryGetSessionLogicalId(activeChild, out var id) ||
                         !currentById.TryGetValue(id, out var row) ||
                         row.ActiveState != TeamForgeHierarchyState.ActiveStateOf(activeChild) ||
-                        !parts.Exists(part => part.objectId == id && part.activeState == row.ActiveState)) continue;
+                        !parts.Exists(part => part.objectId == id && part.activeState == row.ActiveState)) { UnityEngine.Debug.Log($"DIAG noplace 9 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                     activeIds = new[] { id };
                 }
                 (placements ??= new Dictionary<string, PrefabPlacement>(StringComparer.Ordinal))[added.ObjectId] =
