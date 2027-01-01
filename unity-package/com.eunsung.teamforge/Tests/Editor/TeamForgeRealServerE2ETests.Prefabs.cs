@@ -706,7 +706,7 @@ namespace EunSung.TeamForge.Tests
         // Deleted here while a teammate places an instance of it. A model that needs a package only
         // teammates have is the same. It goes on by itself once the file is there.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "inside")] string kind)
+        [Category("Trial")] public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "inside")] string kind)
         {
             GameObject asset = null, outer = null;
             using (var live = new SavedSceneSession(() =>
@@ -754,7 +754,7 @@ namespace EunSung.TeamForge.Tests
 
         // Unity leaves one broken object for each. Teammates lost their instances with that, and everything in them.
         [UnityTest]
-        public IEnumerator RealServer_WhoDeletesAPrefabInUseDoesNotDeleteItsInstances([Values] bool isNested, [Values] bool isPlacedNow, [Values] bool isAway, [Values] bool isMeant)
+        [Category("Trial")] public IEnumerator RealServer_WhoDeletesAPrefabInUseDoesNotDeleteItsInstances([Values] bool isNested, [Values] bool isPlacedNow, [Values] bool isAway, [Values] bool isMeant)
         {
             GameObject asset = null, placedAsset = null;
             using (var live = new SavedSceneSession(() =>
@@ -827,7 +827,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: sharing of objects stopped for good.
         [UnityTest]
-        public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneIsSharedOnceThatIsBack([Values] bool isSaved)
+        [Category("Trial")] public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneIsSharedOnceThatIsBack([Values] bool isSaved)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -869,7 +869,7 @@ namespace EunSung.TeamForge.Tests
 
         // The instances are found broken only when the Scene is opened again.
         [UnityTest]
-        public IEnumerator RealServer_WhoDeletesAPrefabOfAClosedSceneDoesNotDeleteItsInstances()
+        [Category("Trial")] public IEnumerator RealServer_WhoDeletesAPrefabOfAClosedSceneDoesNotDeleteItsInstances()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
@@ -913,7 +913,7 @@ namespace EunSung.TeamForge.Tests
 
         // Many a Project has one in an old Scene. It is no reason to stop, also not when other instances are deleted.
         [UnityTest]
-        public IEnumerator RealServer_AnInstanceThatWasBrokenBeforeTheSessionDisturbsNothing()
+        [Category("Trial")] public IEnumerator RealServer_AnInstanceThatWasBrokenBeforeTheSessionDisturbsNothing()
         {
             GameObject lost = null, kept = null;
             using (var live = new SavedSceneSession(() =>
@@ -968,7 +968,7 @@ namespace EunSung.TeamForge.Tests
 
         // Everyone has the broken object in the file of the Scene, and the file of the Prefab reaches them all: each shared one of their own.
         [UnityTest]
-        public IEnumerator RealServer_ABrokenInstanceWhosePrefabIsBackIsThereOnceForEveryone([Values("here", "teammate", "both")] string first)
+        [Category("Trial")] public IEnumerator RealServer_ABrokenInstanceWhosePrefabIsBackIsThereOnceForEveryone([Values("here", "teammate", "both")] string first)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
