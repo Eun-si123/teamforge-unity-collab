@@ -499,6 +499,8 @@ namespace EunSung.TeamForge
         public string sceneName;
         public string selectedObjectId;
         public string selectedObjectName;
+        // The GUID of the file they have open (#1143). Empty from a TeamForge without it.
+        public string selectedAsset;
         public bool hasSceneView;
         public TeamForgeVector3Dto cameraPosition;
         public TeamForgeQuaternionDto cameraRotation;
@@ -517,6 +519,8 @@ namespace EunSung.TeamForge
         public string sceneName;
         public string selectedObjectId;
         public string selectedObjectName;
+        // The GUID of the file they have open (#1143). Empty from a TeamForge without it.
+        public string selectedAsset;
         public bool hasSceneView;
         public TeamForgeVector3Dto cameraPosition;
         public TeamForgeQuaternionDto cameraRotation;

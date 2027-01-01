@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
+import { MAXIMUM_FILE_BYTES, isAssetPath, isReplacedList, noteWithdrawn, replacedHashes, textOf, versionsBefore } from "./asset-files.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
 // Images, sounds, videos, models, fonts, Sprite Atlases, text and shaders someone puts into the Project
@@ -88,6 +88,8 @@ const KINDS = [
   { path: /\.uxml$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(13804, "0000000000000000e000000000000000", 0)] },
   { path: /\.uss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12385, "0000000000000000e000000000000000", 0)] },
   { path: /\.tss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12388, "0000000000000000e000000000000000", 0)] },
+  // Unity reads this one itself since 6.3.
+  { path: /\.svg$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12408, "0000000000000000e000000000000000", 0)] },
   // Drawn in layers, for the 2D packages, which make a Prefab of the Sprites in one.
   { path: /\.ase(?:prite)?$/i, importer: SCRIPTED, isKind: head => startsWith("\xe0\xa5")(head.subarray(4)), settings: [madeBy(11500000, "62a9f0aa5b59740cfbadc7e5f9823bb0", 3)] },
   { path: /\.psb$/i, importer: SCRIPTED, isKind: startsWith("8BPS\0\x02"), settings: [madeBy(11500000, "b2a9591990af98743ba3ff7cf1000886", 3)] },
@@ -191,11 +193,14 @@ export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, ma
     if (!prior) return "kept";
     // Of what it was before a teammate changed it. Nobody deleted this one.
     if (message.changedFrom && message.changedFrom !== assetMediaHash(prior)) return "asset_media_outdated";
-    if (commit) put(session, message.asset, prior, null);
+    if (commit) {
+      put(session, message.asset, prior, null);
+      noteWithdrawn(session, message.asset, prior, assetMediaHash(prior));
+    }
     return "removed";
   }
   const by = isCode(message) ? session.members.get(message.userId)?.presence.displayName : undefined;
-  let file = copyOf({ ...message, by, replaces: message.changedFrom ? [message.changedFrom] : undefined });
+  let file = copyOf({ ...message, by, replaces: versionsBefore(session, message.asset, message.changedFrom) });
   if (prior) {
     const was = assetMediaHash(prior);
     if (assetMediaHash(message) === was) return session.mediaStore.has(prior.sha256, prior.size) ? "kept" : "wanted";

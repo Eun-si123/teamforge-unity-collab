@@ -30,8 +30,8 @@ namespace EunSung.TeamForge
             // Rows whose object already has a new identity here.
             internal static readonly HashSet<string> Retired = new HashSet<string>(StringComparer.Ordinal);
             // By asset path: what of a Prefab the rows of an instance repeat.
-            internal static readonly Dictionary<string, (string Shape, string Order)> Shapes =
-                new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+            internal static readonly Dictionary<string, (string Shape, string Order, bool HasParts)> Shapes =
+                new Dictionary<string, (string, string, bool)>(StringComparer.Ordinal);
             // Instances with overrides that are none any more. As overrides of
             // teammates, they would hide what changes in the Prefab later.
             internal static readonly HashSet<GameObject> Settled = new HashSet<GameObject>();
@@ -253,8 +253,18 @@ namespace EunSung.TeamForge
 
         private static bool NeedsRenewal(string key, TeamForgeHierarchyState row, string link) => link != null &&
             (IsAnotherPrefab(row, link) || (PrefabLinks.ByKey.TryGetValue(key, out var before) && before != link) ||
-             (link.Length != 0 && TeamForgeConnectionService.AssetFilesAvailable && !string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
-              ShapeOf(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid)).Order != row.PrefabSourceOrderHash));
+             (link.Length != 0 && TeamForgeConnectionService.AssetFilesAvailable && IsOfAnotherVersion(row, AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid))));
+
+        // The parts of the Prefab are others now than those teammates have. One without parts has no order to tell.
+        private static bool IsOfAnotherVersion(TeamForgeHierarchyState row, string path) =>
+            !string.IsNullOrEmpty(row.PrefabAssetGuid) && !string.IsNullOrEmpty(path) &&
+            (!string.IsNullOrEmpty(row.PrefabSourceOrderHash) ? ShapeOf(path).Order != row.PrefabSourceOrderHash
+                : TeamForgeConnectionService.PrefabSourceOrderAvailable && ShapeOf(path).HasParts &&
+                  !Authoritative.PeekChildren(row.SceneId, row.ObjectId).Exists(child => child.PrefabPart));
+
+        // Of an object that was in the Scene before the Session, the row does not say it.
+        private static bool IsPlainForAll(TeamForgeHierarchyState row) =>
+            TeamForgeHierarchyIdentityRegistry.IsLogicalId(row.ObjectId) && !row.PrefabPart && string.IsNullOrEmpty(row.PrefabAssetGuid);
 
         // Teammates who have that Scene open could not tell which part is which.
         internal static bool IsPlacedInClosedScene(string changed)
@@ -264,16 +274,16 @@ namespace EunSung.TeamForge
                 if (TryFindLoadedScene(sceneId, out _)) continue;
                 foreach (var row in Authoritative.SceneSnapshot(sceneId))
                 {
-                    if (string.IsNullOrEmpty(row.PrefabSourceOrderHash)) continue;
+                    if (string.IsNullOrEmpty(row.PrefabAssetGuid)) continue;
                     var path = AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid);
-                    if (!string.IsNullOrEmpty(path) && ShapeOf(path).Order != row.PrefabSourceOrderHash &&
+                    if (IsOfAnotherVersion(row, path) &&
                         Array.IndexOf(AssetDatabase.GetDependencies(path, true), changed) >= 0) return true;
                 }
             }
             return false;
         }
 
-        private static (string Shape, string Order) ShapeOf(string path)
+        private static (string Shape, string Order, bool HasParts) ShapeOf(string path)
         {
             if (PrefabLinks.Shapes.TryGetValue(path, out var known)) return known;
             var asset = AssetDatabase.LoadAssetAtPath<GameObject>(path);
@@ -296,7 +306,8 @@ namespace EunSung.TeamForge
                 text.Append(')');
             }
             if (asset != null) Visit(asset.transform);
-            return PrefabLinks.Shapes[path] = (TeamForgeNewAssets.HashOf(text.ToString()), PrefabSourceOrderHash(asset) ?? string.Empty);
+            return PrefabLinks.Shapes[path] = (TeamForgeNewAssets.HashOf(text.ToString()), PrefabSourceOrderHash(asset) ?? string.Empty,
+                asset != null && asset.transform.childCount != 0);
         }
 
         // Something in an instance that teammates have without it, although its
@@ -368,7 +379,8 @@ namespace EunSung.TeamForge
             {
                 var target = pair.Value;
                 if (target == null || target.scene != scene || !Authoritative.TryPeekByKey(pair.Key, out var shared) || !(PrefabLinkOf(target) is { } link)) continue;
-                if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = link;
+                // One a teammate made is what its row says, also when it was made into a Prefab here before the first look at it.
+                if (!PrefabLinks.ByKey.ContainsKey(pair.Key)) PrefabLinks.ByKey[pair.Key] = IsPlainForAll(shared) ? string.Empty : link;
                 if (NeedsRenewal(pair.Key, shared, link) || IsLeftOfInstance(shared, target) ||
                     (PrefabLinks.Settled.Contains(target) && PrefabUtility.IsPartOfPrefabInstance(target)))
                 {

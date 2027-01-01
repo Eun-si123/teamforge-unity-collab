@@ -661,9 +661,11 @@ test("presence members receive session snapshot, join, update, and leave", async
     assert.equal(joinedB.type, "user_joined");
     assert.equal(joinedB.presence.userId, "editor-b");
 
-    editorA.send(JSON.stringify(presenceUpdate()));
+    const openAsset = "ab".repeat(16);
+    editorA.send(JSON.stringify(presenceUpdate({ selectedAsset: openAsset })));
     const updateForA = await inboxA.next();
     const updateForB = await inboxB.next();
+    assert.equal(updateForB.presence.selectedAsset, openAsset, "the file that a teammate has open");
     assert.equal(updateForA.type, "presence_updated");
     assert.equal(updateForB.type, "presence_updated");
     assert.equal(updateForB.presence.selectedObjectName, "Shared Cube");

@@ -23,7 +23,8 @@ namespace EunSung.TeamForge.Tests
     // and above 4000 whatever Components have to set. Above 100000 there are two Scenes, which
     // they close and open again, with objects that go from one to the other. Above 1000000 the second
     // Unity also loads its scripts again, as after each change of one, and enters Play Mode.
-    // Above 2000000 it is closed and started again too.
+    // Above 2000000 it is closed and started again too. Above 100000000 someone joins when both are
+    // done, with the Project as it was published.
     public sealed partial class TeamForgeRealServerE2ETests
     {
         private const string SecondArgument = "-teamforgeSecondEditor";
@@ -37,8 +38,10 @@ namespace EunSung.TeamForge.Tests
         {
             public string scene, cave = string.Empty, prefab, folder, project, session;
             public int seed;
+            // With no work of its own.
+            public bool isLate;
             internal int Work => seed % 2000;
-            internal bool HasFiles => seed / 2000 % 2 != 0;
+            internal bool HasFiles => seed / 2000 % 2 != 0 || HasMore;
             internal bool HasComponents => seed % 100000 >= 4000;
             internal bool HasTwoScenes => seed % 1000000 >= 100000;
             // And one of them is renamed and put into other folders.
@@ -46,7 +49,12 @@ namespace EunSung.TeamForge.Tests
             internal bool Reloads => seed % 10000000 >= 1000000;
             internal bool Restarts => seed % 10000000 >= 2000000;
             // Something does not fit together now and then, and each joins again by itself.
-            internal bool HasStops => seed >= 10000000;
+            internal bool HasStops => seed / 10000000 % 2 != 0;
+            // Prefabs of their own, Tags, fog and folders.
+            internal bool HasMore => seed % 1000000000 >= 20000000;
+            internal bool HasLate => seed % 1000000000 >= 100000000;
+            // A Canvas, and what people do with what is in it.
+            internal bool HasUi => seed >= 1000000000;
             // Where it is now.
             internal string Cave => AssetDatabase.GUIDToAssetPath(cave);
         }
@@ -101,14 +109,14 @@ namespace EunSung.TeamForge.Tests
                 var cave = new Round { seed = seed }.HasTwoScenes ? BuildCaveOfTwo(scene, live.Folder + "/Cave.unity") : string.Empty;
                 var round = new Round { scene = scene.path, cave = cave, prefab = tower == null ? string.Empty : AssetDatabase.GetAssetPath(tower), folder = folder, project = live.ProjectId, session = live.SessionId, seed = seed };
                 // Unity says so when a Component cannot be added or gets a value it does not take.
-                LogAssert.ignoreFailingMessages = round.HasComponents;
+                LogAssert.ignoreFailingMessages = round.HasComponents || round.HasMore || round.HasUi;
                 // One that a failed test left in the middle of its round never gets to this one.
                 if (_second?.IsWaiting == false) CloseSecondEditor();
                 _second ??= new SecondEditor();
                 _second.Begin(round);
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-first");
-                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Lamp 0")) != null && live.Teammate.Rows.Count == (tower == null ? 9 : 15) + (round.HasTwoScenes ? 6 : 0), "the saved Scene to be shared");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && TeamForgeNewAssets.HasReadAll && SharedRow(GameObject.Find("Lamp 0")) != null && live.Teammate.Rows.Count == (tower == null ? 9 : 15) + (round.HasTwoScenes ? 6 : 0), "the saved Scene to be shared");
                 _second.Say("begin");
                 yield return _second.Reach("ready", 600);
                 _second.Say("go");
@@ -117,23 +125,16 @@ namespace EunSung.TeamForge.Tests
                 _second.Say("settle");
                 yield return UseTheirPlaces(scene);
                 if (round.HasTwoScenes) yield return UseTheirPlaces(CaveOf(round));
-                yield return _second.Reach("picture", 120);
-                Debug.Log($"~ {seed}: both are done.");
-
-                var (mine, theirs) = (string.Empty, string.Empty);
-                var since = EditorApplication.timeSinceStartup;
-                for (var end = since + 60; EditorApplication.timeSinceStartup < end && EditorApplication.timeSinceStartup < since + 2;)
+                yield return UntilBothAreTheSame(round, scene, live, "both are done");
+                if (round.HasLate)
                 {
-                    for (var next = EditorApplication.timeSinceStartup + 0.25; EditorApplication.timeSinceStartup < next;) yield return null;
-                    (mine, theirs) = (PictureOf(scene, round), _second.Read("picture"));
-                    if (mine != theirs) since = EditorApplication.timeSinceStartup;
+                    _second.BeginLate(round);
+                    _second.Say("begin");
+                    yield return _second.Reach("ready", 600);
+                    _second.Say("go");
+                    _second.Say("settle");
+                    yield return UntilBothAreTheSame(round, scene, live, "someone joined late");
                 }
-                if (mine != theirs) Debug.Log($"DIFFERENT\n{mine}\nTHEIRS\n{theirs}\nSECOND\nSERVER\n{string.Join("\n", live.Teammate.Rows.Values.Select(row => JsonUtility.ToJson(row)))}");
-                Assert.That(DifferenceOf(mine, theirs), Is.Null, $"{seed}: the first lines that are not the same");
-                yield return live.UntilSameAsServer(scene);
-                if (round.HasTwoScenes) yield return live.UntilSameAsServer(CaveOf(round));
-                _second.Say("end");
-                yield return _second.Reach("left", 60);
                 if (tower != null) AssetDatabase.DeleteAsset(round.prefab);
                 if (folder.Length != 0) AssetDatabase.DeleteAsset(folder);
                 if (!round.HasTwoScenes) yield break;
@@ -141,6 +142,26 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.DeleteAsset(round.Cave);
                 AssetDatabase.DeleteAsset(live.Folder + "/Levels");
             }
+        }
+
+        private static IEnumerator UntilBothAreTheSame(Round round, Scene scene, SavedSceneSession live, string what)
+        {
+            yield return _second.Reach("picture", 120);
+            Debug.Log($"~ {round.seed}: {what}.");
+            var (mine, theirs) = (string.Empty, string.Empty);
+            var since = EditorApplication.timeSinceStartup;
+            for (var end = since + 60; EditorApplication.timeSinceStartup < end && EditorApplication.timeSinceStartup < since + 2;)
+            {
+                for (var next = EditorApplication.timeSinceStartup + 0.25; EditorApplication.timeSinceStartup < next;) yield return null;
+                (mine, theirs) = (PictureOf(scene, round), _second.Read("picture"));
+                if (mine != theirs) since = EditorApplication.timeSinceStartup;
+            }
+            if (mine != theirs) Debug.Log($"DIFFERENT\n{mine}\nTHEIRS\n{theirs}\nSECOND\nSERVER\n{string.Join("\n", live.Teammate.Rows.Values.Select(row => JsonUtility.ToJson(row)))}");
+            Assert.That(DifferenceOf(mine, theirs), Is.Null, $"{round.seed}: {what}, and these are the first lines that are not the same");
+            yield return live.UntilSameAsServer(scene);
+            if (round.HasTwoScenes) yield return live.UntilSameAsServer(CaveOf(round));
+            _second.Say("end");
+            yield return _second.Reach("left", 60);
         }
 
         private static void BuildSceneOfTwo()
@@ -279,9 +300,11 @@ namespace EunSung.TeamForge.Tests
                 var isCave = round.HasTwoScenes && random.Next(2) == 0 && CaveOf(round).isLoaded;
                 var place = isCave ? CaveOf(round) : scene;
                 var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
+                    : round.HasUi && random.Next(5) < 3 ? WorkOnUiHere(place, random, number, ref done)
+                    : round.HasMore && random.Next(5) < 2 ? WorkOnMoreHere(place, random, number, round, tower, ref done)
                     : round.HasTwoScenes && random.Next(5) == 0 ? WorkOnScenesHere(scene, random, round, ref done)
                     : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(place, random, number, round, ref done)
-                    : WorkHere(place, random, number, round.Work, tower, ref done);
+                    : WorkHere(place, random, number, round.Work, tower != null && round.HasMore && random.Next(2) == 0 ? AnyMadePrefab(round, random) ?? tower : tower, ref done);
                 if (isCave) what += " in the other Scene";
                 // Unity works out where a moved UI object is anchored when that is read, or later in
                 // the frame. Until then it sees no change to it.
@@ -293,12 +316,18 @@ namespace EunSung.TeamForge.Tests
                 // Unity tells of a changed file at the end of the frame.
                 if (isFile) yield return null;
                 Debug.Log($"~ {round.seed}.{step}: {(_isSecondEditor ? "they" : "I")} {what}");
+                if (round.HasMore) LookForBroken(round, "after own step");
                 // Nobody sees and changes a Scene in the moment that it opens.
                 if (what == OpenedScene && away == 0) yield return Until(() => TeamForgeHierarchySyncService.ReopenedScenesAwaitingReconcile == 0, "the Scene as it is now");
-                for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.06; EditorApplication.timeSinceStartup < end;) yield return null;
+                for (var end = EditorApplication.timeSinceStartup + random.Next(5) * 0.06; EditorApplication.timeSinceStartup < end;)
+                {
+                    yield return null;
+                    if (round.HasMore) LookForBroken(round, "after a frame");
+                }
             }
             Selection.activeObject = null;
             if (round.HasTwoScenes && !CaveOf(round).isLoaded) EditorSceneManager.OpenScene(round.Cave, OpenSceneMode.Additive);
+            if (round.HasMore) SceneManager.SetActiveScene(scene);
             if (away > 0) yield return connect();
             if (round.HasStops) yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "to be back after a stop");
         }
@@ -319,6 +348,13 @@ namespace EunSung.TeamForge.Tests
             "UnityEngine.AI.NavMeshAgent, UnityEngine.AIModule", "UnityEngine.Video.VideoPlayer, UnityEngine.VideoModule", "UnityEngine.UI.Text, UnityEngine.UI",
             "UnityEngine.UI.ScrollRect, UnityEngine.UI", "UnityEngine.EventSystems.EventTrigger, UnityEngine.UI", "UnityEngine.ConfigurableJoint, UnityEngine.PhysicsModule",
         };
+
+        // The Inspector does this by itself. Without it Unity does not count the change as one of the
+        // instance and drops it when the Scene is saved.
+        private static void KeepOnInstance(UnityEngine.Object changed)
+        {
+            if (PrefabUtility.IsPartOfPrefabInstance(changed)) PrefabUtility.RecordPrefabInstancePropertyModifications(changed);
+        }
 
         // As in the Inspector: any Component, and any value that it shows.
         private static string WorkOnComponentsHere(Scene scene, System.Random random, int number, Round round, ref int done)
@@ -356,6 +392,7 @@ namespace EunSung.TeamForge.Tests
                     Undo.RecordObject(target.transform, "Turn");
                     target.transform.localRotation = Quaternion.Euler(random.Next(360), random.Next(360), 0f);
                     target.transform.localScale = new Vector3(1f + random.Next(5), 1f, 0.5f);
+                    KeepOnInstance(target.transform);
                     return $"turn '{target.name}'";
             }
             var component = components[random.Next(components.Length)];
@@ -505,7 +542,9 @@ namespace EunSung.TeamForge.Tests
         private static IEnumerator RoundsOfSecondEditor(string folder, Reloaded reloaded)
         {
             WriteWhole(Path.Combine(folder, "started"), string.Empty);
-            for (var number = reloaded?.number ?? 1; ; number++)
+            var first = 1;
+            while (File.Exists(Path.Combine(folder, $"{first}-left"))) first++;
+            for (var number = reloaded?.number ?? first; ; number++)
             {
                 bool Heard(string word) => File.Exists(Path.Combine(folder, $"{number}-{word}"));
                 void Say(string word, string text = "") => WriteWhole(Path.Combine(folder, $"{number}-{word}"), text);
@@ -547,7 +586,7 @@ namespace EunSung.TeamForge.Tests
                 {
                     // After TeamForge's own, which is there since the scripts were loaded.
                     AssemblyReloadEvents.beforeAssemblyReload += link.Dispose;
-                    IEnumerator Connect() => SavedSceneSession.ConnectTo(link.Address, round.project, round.session, "ci-second");
+                    IEnumerator Connect() => SavedSceneSession.ConnectTo(link.Address, round.project, round.session, round.isLate ? "ci-late" : "ci-second");
                     IEnumerator Drop()
                     {
                         link.Break();
@@ -559,11 +598,12 @@ namespace EunSung.TeamForge.Tests
                     {
                         yield return Hear("begin");
                         yield return Connect();
-                        yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Lamp 0")) != null, "the Session");
+                        yield return Until(() => TeamForgeAssetEditService.IsReady && TeamForgeNewAssets.HasReadAll &&
+                            (round.isLate ? TeamForgeHierarchySyncService.SnapshotReady : SharedRow(GameObject.Find("Lamp 0")) != null), "the Session");
                         Say("ready");
                         yield return Hear("go");
                     }
-                    yield return WorkOfOne(round, scene, Drop, Connect, reloaded);
+                    if (!round.isLate) yield return WorkOfOne(round, scene, Drop, Connect, reloaded);
                     reloaded = null;
                     Say("worked");
                     yield return Hear("settle");
@@ -608,6 +648,7 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.SaveAssets();
                 TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
             }
+            if (round.HasUi) LayOutAgain(round.HasTwoScenes ? AllIn(scene).Concat(AllIn(CaveOf(round))) : AllIn(scene));
             var text = new StringBuilder();
             // It heals, but something did not fit together, and never should.
             if (TeamForgeHierarchySyncService.PausedLately != 0 && !round.HasStops) text.AppendLine($"The Hierarchy stopped {TeamForgeHierarchySyncService.PausedLately} times, last with process {System.Diagnostics.Process.GetCurrentProcess().Id}.");
@@ -640,6 +681,7 @@ namespace EunSung.TeamForge.Tests
                     // One that was set aside for whoever changed the same file.
                     if (!TeamForgeNewAssets.IsCopy(guid)) text.Append($"{path} {guid} {(path.EndsWith(".txt") ? File.ReadAllText(path) : ValuesOf(AssetDatabase.LoadMainAssetAtPath(path)))}\n");
                 }
+            if (round.HasMore) AddMore(text, round, Add);
             return text.ToString();
         }
 
@@ -729,9 +771,34 @@ namespace EunSung.TeamForge.Tests
 
             internal bool IsWaiting => File.Exists(Path.Combine(_folder, $"{_round}-left"));
 
+            private string Published => _folder + "/published";
+
+            // Another computer, which has nothing but the Project that the Host published.
+            internal void BeginLate(Round round)
+            {
+                Stop();
+                foreach (var path in new[] { $"{_project}/{TemporaryFolder}", _project + "/UserSettings" }.Concat(Directory.GetDirectories(_project + "/Library", "TeamForge*")))
+                    if (Directory.Exists(path)) Directory.Delete(path, true);
+                foreach (var path in Directory.GetFiles(_project + "/Library", "TeamForge*")) File.Delete(path);
+                Run("cp", $"-a \"{Published}/Assets\" \"{_project}/{TemporaryFolder}\"");
+                Run("cp", $"-a \"{Published}/ProjectSettings/.\" \"{_project}/ProjectSettings/\"");
+                Start();
+                _round++;
+                round = JsonUtility.FromJson<Round>(JsonUtility.ToJson(round));
+                round.isLate = true;
+                Say("round", JsonUtility.ToJson(round));
+            }
+
             internal void Begin(Round round)
             {
                 AssetDatabase.SaveAssets();
+                if (round.HasLate)
+                {
+                    if (Directory.Exists(Published)) Directory.Delete(Published, true);
+                    Directory.CreateDirectory(Published);
+                    Run("cp", $"-a \"{TemporaryFolder}\" \"{Published}/Assets\"");
+                    Run("cp", $"-a ProjectSettings \"{Published}/ProjectSettings\"");
+                }
                 if (_process == null) Open();
                 else
                 {
@@ -810,6 +877,11 @@ namespace EunSung.TeamForge.Tests
             public void Dispose()
             {
                 EditorApplication.update -= StartAgain;
+                Stop();
+            }
+
+            private void Stop()
+            {
                 if (_process != null && !_process.HasExited)
                 {
                     _process.Kill();

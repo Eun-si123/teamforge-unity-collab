@@ -715,15 +715,35 @@ namespace EunSung.TeamForge
             }
             catch (Exception exception)
             {
+                // The message alone does not say where to look when someone sends their Console.
+                TeamForgeDiagnostics.Error($"{exception.GetType().Name} {exception.StackTrace}");
+                // The snapshot of a new connection has what this one missed.
+                var goesOn = State == TeamForgeConnectionState.Connected && envelope.type != "hello_ack" && CanRecoverAgain();
                 HandleConnectionLoss(
                     epoch,
                     transport,
-                    $"Server message could not be decoded safely: {exception.Message}",
-                    false);
+                    (goesOn ? "Something went wrong with what a teammate did. This Editor connects again to get it: " : UnusableMessage) + exception.Message,
+                    goesOn,
+                    goesOn);
                 return;
             }
 
             RaiseChanged();
+        }
+
+        internal const string UnusableMessage = "Server message could not be decoded safely: ";
+        private const int MaximumRecoveries = 3;
+        private const double ForgetRecoverySeconds = 600d;
+        private static readonly Queue<double> Recoveries = new Queue<double>();
+
+        // Not over and over: what only comes up again is something the user has to know.
+        private static bool CanRecoverAgain()
+        {
+            var now = EditorApplication.timeSinceStartup;
+            while (Recoveries.Count != 0 && now - Recoveries.Peek() > ForgetRecoverySeconds) Recoveries.Dequeue();
+            if (Recoveries.Count >= MaximumRecoveries) return false;
+            Recoveries.Enqueue(now);
+            return true;
         }
 
         // A Hierarchy or Transform snapshot larger than one message arrives as

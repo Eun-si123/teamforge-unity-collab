@@ -15,7 +15,7 @@ namespace EunSung.TeamForge
         internal const string OperationKind = "set_component_edits";
         internal const int MaximumComponents = 64;
         internal const int MaximumPathLength = 256;
-        internal const int MaximumValueLength = 16384;
+        internal const int MaximumValueLength = 131072;
         internal const int MaximumRowBytes = 262144;
 
         internal const string Boolean = "boolean";

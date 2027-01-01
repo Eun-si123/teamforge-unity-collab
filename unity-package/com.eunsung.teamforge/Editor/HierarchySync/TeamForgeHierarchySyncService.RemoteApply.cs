@@ -342,34 +342,25 @@ namespace EunSung.TeamForge
             before.Transform.LocalRotation.Equals(shared.Transform.LocalRotation) &&
             before.Transform.LocalScale.Equals(shared.Transform.LocalScale);
 
-        private static bool EnsureAndApplyObjectCore(
-            TeamForgeHierarchyState state,
-            out GameObject target,
-            out string error,
-            bool applyTransform,
-            bool reopenedScene,
-            string liveObjectEdit = null,
-            TeamForgeHierarchyState isolatedBefore = null,
-            bool freshInspectorEdit = false,
-            bool keepsUnsent = false,
-            bool primePrefabChildScale = false)
+        // The object of a row, here already or made for it, and where it belongs. What is
+        // made has the values it was created with; its pose and flags are the caller's.
+        private static bool TryFindOrMakeObject(TeamForgeHierarchyState state, out GameObject target, out Scene scene,
+            out Transform parentTransform, out bool exists, out string error)
         {
-            target = null;
-            error = string.Empty;
-            if (!TryFindLoadedScene(state.SceneId, out var scene))
+            (target, parentTransform, exists, error) = (null, null, false, string.Empty);
+            if (!TryFindLoadedScene(state.SceneId, out scene))
             {
                 error = $"Authoritative Scene {ShortId(state.SceneId)} is not loaded.";
                 return false;
             }
 
-            var exists = TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target);
+            exists = TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target);
             if (exists && (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != state.SceneId))
             {
                 error = "Authoritative object is loaded in a different Scene; cross-Scene movement is unavailable.";
                 return false;
             }
 
-            Transform parentTransform = null;
             if (!string.IsNullOrEmpty(state.ParentObjectId))
             {
                 if (!TeamForgeObjectIdentity.TryResolveGameObject(state.ParentObjectId, out var parent) || parent == null)
@@ -427,7 +418,24 @@ namespace EunSung.TeamForge
                     EditorSceneManager.MarkSceneDirty(scene);
                 }
             }
+            return true;
+        }
 
+        private static bool EnsureAndApplyObjectCore(
+            TeamForgeHierarchyState state,
+            out GameObject target,
+            out string error,
+            bool applyTransform,
+            bool reopenedScene,
+            string liveObjectEdit = null,
+            TeamForgeHierarchyState isolatedBefore = null,
+            bool freshInspectorEdit = false,
+            bool keepsUnsent = false,
+            bool primePrefabChildScale = false)
+        {
+            target = null;
+            error = string.Empty;
+            if (!TryFindOrMakeObject(state, out target, out var scene, out var parentTransform, out var exists, out error)) return false;
             if (parentTransform != null && (!exists || target.transform.parent != parentTransform)) KeepFromUndo(parentTransform);
 
             // The scene-open Transform callback already held this local pose
