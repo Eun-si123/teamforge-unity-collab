@@ -99,6 +99,29 @@ namespace EunSung.TeamForge
             return offer.By.Length == 0 ? $"{offer.Path} · {what}" : $"{offer.Path} · {offer.By} · {what}";
         }
 
+        // What a teammate's version makes of the one here: their lines, and between them those that
+        // go. `Number` is the line in theirs, or 0 for one that goes. Null `own` when there is none here.
+        internal static List<(char Mark, int Number, string Text)> ChangesOf(List<string> own, List<string> theirs)
+        {
+            var lines = new List<(char, int, string)>();
+            var next = 0;
+            void AddTheirs(int end, char mark)
+            {
+                for (; next < end; next++) lines.Add((mark, next + 1, theirs[next]));
+            }
+            // Too different to say line by line.
+            var match = own == null ? null : TeamForgeTextMerge.Match(own, theirs);
+            for (var index = 0; match != null && index < own.Count; index++)
+                if (match[index] < 0) lines.Add(('-', 0, own[index]));
+                else
+                {
+                    AddTheirs(match[index], '+');
+                    AddTheirs(match[index] + 1, ' ');
+                }
+            AddTheirs(theirs.Count, own == null ? ' ' : '+');
+            return lines;
+        }
+
         // Hangul fillers, which can even be a name in code.
         private static readonly char[] BlankLetters = { '\u115F', '\u1160', '\u3164', '\uFFA0' };
 

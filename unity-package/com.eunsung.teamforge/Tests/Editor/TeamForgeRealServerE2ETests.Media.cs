@@ -430,6 +430,18 @@ namespace EunSung.TeamForge.Tests
             Assert.That(lines, Is.EqualTo(new[] { "int a;", "    int b; //\\u202E x\\u200B", "Evil();", "<b>가</b> 😀\\u3164\\uE0041" }));
         }
 
+        [Test]
+        public void ALookShowsWhatATeammatesVersionChanges()
+        {
+            string Shown(string own, string theirs) => string.Join("|", TeamForgeSharedScripts
+                .ChangesOf(own?.Split(' ').ToList(), theirs.Split(' ').ToList()).Select(line => $"{line.Mark}{line.Number}{line.Text}"));
+            Assert.That(Shown("a b c d", "a x c d e"), Is.EqualTo(" 1a|-0b|+2x| 3c| 4d|+5e"));
+            Assert.That(Shown("a { b } c", "a { } c"), Is.EqualTo(" 1a| 2{|-0b| 3}| 4c"));
+            Assert.That(Shown("a b", "b a"), Has.Length.EqualTo("-0a| 1b|+2a".Length), "A line that moved is one that goes and one that comes.");
+            Assert.That(Shown("a b", "a b"), Is.EqualTo(" 1a| 2b"));
+            Assert.That(Shown(null, "a b"), Is.EqualTo(" 1a| 2b"), "Nothing to compare with.");
+        }
+
         // Unity does not compile what is in StreamingAssets, so nothing is loaded again in the middle of this.
         [UnityTest]
         public IEnumerator RealServer_NothingOfATeammatesScriptIsHereBeforeItIsTaken()

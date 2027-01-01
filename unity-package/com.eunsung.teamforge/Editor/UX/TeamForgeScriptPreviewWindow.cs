@@ -12,10 +12,13 @@ namespace EunSung.TeamForge
     {
         private TeamForgeSharedScripts.Offer _offer;
         private Label _status;
+        private Button _next;
         private ListView _list;
-        private List<string> _lines = new List<string>();
-        // Of the user's own version, when there is one.
-        private HashSet<string> _own;
+        private List<(char Mark, int Number, string Text)> _lines = new List<(char, int, string)>();
+        // The user has a version of it already.
+        private bool _isChange;
+        // The line that the button went to last.
+        private int _shown = -1;
         private double _askedAt;
 
         internal static void Open(TeamForgeSharedScripts.Offer offer)
@@ -41,7 +44,9 @@ namespace EunSung.TeamForge
                 bindItem = (element, index) => ((Label)element).text = TextOf(index),
             };
             _list.style.flexGrow = 1;
+            _next = new Button(ShowNextChange) { style = { alignSelf = Align.FlexStart, marginLeft = 6, marginBottom = 6 } };
             rootVisualElement.Add(_status);
+            rootVisualElement.Add(_next);
             rootVisualElement.Add(_list);
             ShowLines();
         }
@@ -50,8 +55,9 @@ namespace EunSung.TeamForge
         {
             _offer = offer;
             _askedAt = EditorApplication.timeSinceStartup;
-            _lines = new List<string>();
-            _own = null;
+            _lines = new List<(char, int, string)>();
+            _isChange = false;
+            _shown = -1;
             titleContent = new GUIContent(Path.GetFileName(offer.Path));
             TeamForgeMediaAssets.Look(offer.Version);
             ShowLines();
@@ -70,11 +76,26 @@ namespace EunSung.TeamForge
                 ShowLines();
                 return;
             }
-            _lines = TeamForgeSharedScripts.LinesOf(bytes);
             var here = AssetDatabase.GUIDToAssetPath(_offer.Asset);
-            try { if (File.Exists(here)) _own = new HashSet<string>(TeamForgeSharedScripts.LinesOf(File.ReadAllBytes(here)), StringComparer.Ordinal); }
+            List<string> own = null;
+            try { if (File.Exists(here)) own = TeamForgeSharedScripts.LinesOf(File.ReadAllBytes(here)); }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+            _isChange = own != null;
+            _lines = TeamForgeSharedScripts.ChangesOf(own, TeamForgeSharedScripts.LinesOf(bytes));
             ShowLines();
+        }
+
+        // From the last one it goes on at the top.
+        private void ShowNextChange()
+        {
+            for (var step = 1; step <= _lines.Count; step++)
+            {
+                var index = (_shown + step) % _lines.Count;
+                if (_lines[index].Mark == ' ' || (index > 0 && _lines[index - 1].Mark != ' ')) continue;
+                _shown = index;
+                _list.ScrollToItem(index);
+                return;
+            }
         }
 
         private bool IsOffered()
@@ -83,7 +104,11 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        private string TextOf(int index) => (_own != null && !_own.Contains(_lines[index]) ? "+ " : "  ") + (index + 1) + "  " + _lines[index];
+        private string TextOf(int index)
+        {
+            var (mark, number, text) = _lines[index];
+            return $"{mark} {(number == 0 ? string.Empty : number.ToString())}  {text}";
+        }
 
         private void ShowLines()
         {
@@ -96,9 +121,11 @@ namespace EunSung.TeamForge
             else
             {
                 text = TeamForgeSharedScripts.Describe(_offer, isKorean) + "\n" + (isKorean ? "아직 프로젝트에 추가되지 않았어요." : "It is not in your Project.");
-                if (_own != null) text += isKorean ? " +는 지금 내 파일에 없는 줄이에요." : " A + marks lines that your file does not have.";
+                if (_isChange) text += isKorean ? " 지금 내 파일과 비교해 +는 새로 생기는 줄, -는 없어지는 줄이에요." : " Next to your file, a + marks lines that are new and a - lines that go.";
             }
             _status.text = text;
+            _next.text = isKorean ? "다음 바뀐 곳" : "Next change";
+            _next.style.display = _isChange && _lines.Count != 0 ? DisplayStyle.Flex : DisplayStyle.None;
             _list.itemsSource = _lines;
             _list.Rebuild();
         }

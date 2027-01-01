@@ -132,12 +132,12 @@ namespace EunSung.TeamForge
 
         // For each line of `one`, which line of `other` it is, or -1. The fewest differences, as
         // Myers finds them. Null when there are too many.
-        private static int[] Match(string[] one, string[] other)
+        internal static int[] Match(IReadOnlyList<string> one, IReadOnlyList<string> other)
         {
-            var match = new int[one.Length];
+            var match = new int[one.Count];
             for (var index = 0; index < match.Length; index++) match[index] = -1;
             var start = 0;
-            var (oneEnd, otherEnd) = (one.Length, other.Length);
+            var (oneEnd, otherEnd) = (one.Count, other.Count);
             for (; start < oneEnd && start < otherEnd && one[start] == other[start]; start++) match[start] = start;
             while (oneEnd > start && otherEnd > start && one[oneEnd - 1] == other[otherEnd - 1]) match[--oneEnd] = --otherEnd;
             var (width, height) = (oneEnd - start, otherEnd - start);
