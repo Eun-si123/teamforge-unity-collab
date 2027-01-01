@@ -189,6 +189,7 @@ namespace EunSung.TeamForge
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, string.Empty, null);
             if (firstSnapshot) FinishRejoin();
+            TeamForgeTransformSyncService.ForgetUnanswered();
             ConfirmPrimitiveDeletes();
             (ComponentEdits.Kept, ComponentEdits.AtConnection) = (null, null);
             ObserveSelectedComponents();
