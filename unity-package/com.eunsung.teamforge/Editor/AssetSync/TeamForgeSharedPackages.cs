@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using UnityEditor;
@@ -141,6 +142,12 @@ namespace EunSung.TeamForge
             KeptHere.UnionWith(kept.keptHere);
             Told.UnionWith(kept.told);
         }
+
+        // The name of the package that is in the Project itself, when someone wrote this file of it since. It was
+        // published with the Project, and nothing of it is sent after that.
+        internal static string PackageOf(string path, DateTime since) =>
+            path.StartsWith("Packages/", StringComparison.Ordinal) && PackageInfo.FindForAssetPath(path) is { source: PackageSource.Embedded } package &&
+            package.name != ThisPackage && File.GetLastWriteTimeUtc(package.resolvedPath + path.Substring(package.assetPath.Length)) > since ? package.name : null;
 
         // What this Project has when the Session starts is not news.
         internal static void Start()

@@ -97,6 +97,14 @@ test("a changed Prefab replaces the file it was made from, and no other (#1143)"
   assert.deepEqual([[...restored.assetFiles], restored.assetFileBytes], [[...session.assetFiles], session.assetFileBytes]);
   assert.equal(commitAssetFile(session, prefab("", { path: "", data: "", changedFrom: hash("N48") })), "asset_file_outdated", "a teammate changed it before it was deleted");
   assert.equal(commitAssetFile(session, prefab("", { path: "", data: "", changedFrom: hash("N49") })), "removed");
+  // A teammate who still has it brings it back. Who joins later has the first one, and did not change it.
+  assert.equal(commitAssetFile(session, prefab("O", { changedFrom: hash("N49") })), "added");
+  const { replaces: back } = session.assetFiles.get(guid(1));
+  assert.deepEqual([back.length, back[0], back.at(-1)], [32, hash("A"), hash("N49")]);
+  assert.equal(commitAssetFile(session, file(2)), "added");
+  assert.equal(commitAssetFile(session, file(2, { path: "", data: "" })), "removed");
+  assert.equal(commitAssetFile(session, file(2)), "added");
+  assert.equal(session.assetFiles.get(guid(2)).replaces, undefined, "values that change one by one replace nothing");
 });
 
 async function assetSession(t, supportsHierarchySync = false, additionalCapabilities = {}) {

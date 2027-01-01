@@ -154,7 +154,7 @@ namespace EunSung.TeamForge
         private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path)) &&
             (_hasScripts || !TeamForgeMediaFiles.IsCode(path));
 
-        internal static bool IsData(string path) => DataTypes.Contains(TypeNameOf(path));
+        internal static bool IsData(string path) => DataTypes.Contains(TypeNameOf(path)) || TeamForgeFontAssets.IsBaked(path);
 
         // Unity has no C# class for occlusion culling, and then says Object.
         internal static string TypeNameOf(string path) => !(AssetDatabase.GetMainAssetTypeAtPath(path) is { } type) ? string.Empty
@@ -365,6 +365,15 @@ namespace EunSung.TeamForge
             ToRead.Add(guid);
         }
 
+        // A Terrain, for example, that Unity is about to save before its turn came.
+        internal static void ReadBeforeSave(string guid, string path)
+        {
+            if (!_isOn || Shared.ContainsKey(guid) || Changed.Contains(guid) || ToGet.ContainsKey(guid) || Unknown.Contains(guid) || Fresh.Contains(guid) ||
+                !Stamps.ContainsKey(guid) || !TeamForgeMediaFiles.IsData(path) || new FileInfo(path).Length > TeamForgeConnectionService.MaxAssetMediaFileBytes) return;
+            if (TeamForgeMediaFiles.Read(path) is { } version)
+                NoteRead(guid, path, version, TypeNameOf(path) == TeamForgeTerrainMerge.TypeName && TryKeepBase(BaseOf(guid), path));
+        }
+
         // False for a file that is none of these.
         internal static bool Note(string guid, string path, bool isNew)
         {
@@ -507,7 +516,11 @@ namespace EunSung.TeamForge
                 if (!_reading.IsCompleted) return;
                 var done = _reading;
                 _reading = null;
-                if (done.Status == TaskStatus.RanToCompletion) foreach (var file in done.Result) NoteRead(file.Guid, file.Path, file.Version, file.HasBase);
+                if (done.Status == TaskStatus.RanToCompletion)
+                    foreach (var file in done.Result)
+                        // Saved while it was read: this is what it was before.
+                        if (file.Version != null && Changed.Contains(file.Guid) && TeamForgeMediaFiles.StampOf(file.Path) != file.Version.Stamp) ToRead.Add(file.Guid);
+                        else NoteRead(file.Guid, file.Path, file.Version, file.HasBase);
             }
             if (now >= _nextRead)
             {

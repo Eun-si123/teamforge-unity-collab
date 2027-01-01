@@ -105,7 +105,23 @@ namespace EunSung.TeamForge
             phaseLabel.style.marginBottom = 8;
             scrollView.Add(phaseLabel);
 
-            scrollView.Add(CreateTitle("Connection", 14));
+            AddConnection(scrollView, settings);
+            AddStatus(scrollView);
+            AddObjectActions(scrollView);
+            scrollView.Add(CreateTitle("Team Members", 14));
+            _displayedMembers = null;
+            _presenceContainer = new VisualElement();
+            _presenceContainer.style.marginBottom = 8;
+            scrollView.Add(_presenceContainer);
+            AddProject(scrollView);
+            AddDiagnostics(scrollView);
+
+            RefreshView();
+        }
+
+        private void AddConnection(VisualElement view, TeamForgeConnectionSettings settings)
+        {
+            view.Add(CreateTitle("Connection", 14));
             // Explain the lock instead of leaving every field greyed out after a Host
             // failure that may not have released its owned Seed/Coordinator yet.
             _ownershipLockNotice = new Label(
@@ -115,20 +131,33 @@ namespace EunSung.TeamForge
             _ownershipLockNotice.style.color = new Color(1f, 0.7f, 0.35f);
             _ownershipLockNotice.style.marginBottom = 4;
             _ownershipLockNotice.style.display = DisplayStyle.None;
-            scrollView.Add(_ownershipLockNotice);
-            AddTextField(scrollView, "Host Address (Guests connect here)", () => settings.ServerAddress, value => settings.ServerAddress = value, cancelAutomaticResume: true);
-            AddTextField(scrollView, "User Name", () => settings.UserName, value => settings.UserName = value);
-            AddTextField(scrollView, "User Color (#RRGGBB)", () => settings.UserColorHtml, value => settings.UserColorHtml = value);
-            AddTextField(scrollView, "Project ID", () => settings.ProjectId, value => settings.ProjectId = value, cancelAutomaticResume: true);
-            AddTextField(scrollView, "Session ID", () => settings.SessionId, value => settings.SessionId = value, cancelAutomaticResume: true);
+            view.Add(_ownershipLockNotice);
+            AddTextField(view, "Host Address (Guests connect here)", () => settings.ServerAddress, value => settings.ServerAddress = value, cancelAutomaticResume: true);
+            AddTextField(view, "User Name", () => settings.UserName, value => settings.UserName = value);
+            AddTextField(view, "User Color (#RRGGBB)", () => settings.UserColorHtml, value => settings.UserColorHtml = value);
+            AddTextField(view, "Project ID", () => settings.ProjectId, value => settings.ProjectId = value, cancelAutomaticResume: true);
+            AddTextField(view, "Session ID", () => settings.SessionId, value => settings.SessionId = value, cancelAutomaticResume: true);
 
             var advanced = new Foldout { text = "Advanced", value = false };
             advanced.style.marginTop = 4;
             advanced.style.marginBottom = 8;
-            scrollView.Add(advanced);
+            view.Add(advanced);
             AddTextField(advanced, "Coordinator Listen Address", () => settings.CoordinatorListenHost, value => settings.CoordinatorListenHost = value, cancelAutomaticResume: true);
             AddTextField(advanced, "Realtime Path", () => settings.RealtimePath, value => settings.RealtimePath = value, cancelAutomaticResume: true);
+            AddConnectionSettings(advanced, settings);
 
+            var buttonRow = AddButtonRow(view, 10);
+
+            _connectButton = new Button(TeamForgeConnectionService.Connect) { text = "Connect" };
+            _disconnectButton = new Button(TeamForgeConnectionService.Disconnect) { text = "Disconnect" };
+            _pingButton = new Button(() => TeamForgeConnectionService.Ping()) { text = "Ping Now" };
+            AddRowButton(buttonRow, _connectButton);
+            AddRowButton(buttonRow, _disconnectButton);
+            AddRowButton(buttonRow, _pingButton);
+        }
+
+        private void AddConnectionSettings(VisualElement advanced, TeamForgeConnectionSettings settings)
+        {
             var token = new TextField("Bearer Token")
             {
                 value = settings.AuthenticationToken,
@@ -180,41 +209,33 @@ namespace EunSung.TeamForge
                 settings.LogLevel = (TeamForgeLogLevel)value;
                 TeamForgeDiagnostics.Configure(settings.LogLevel);
             });
+        }
 
-            var buttonRow = new VisualElement();
-            buttonRow.style.flexDirection = FlexDirection.Row;
-            buttonRow.style.marginBottom = 10;
-            scrollView.Add(buttonRow);
-
-            _connectButton = new Button(TeamForgeConnectionService.Connect) { text = "Connect" };
-            _disconnectButton = new Button(TeamForgeConnectionService.Disconnect) { text = "Disconnect" };
-            _pingButton = new Button(() => TeamForgeConnectionService.Ping()) { text = "Ping Now" };
-            AddRowButton(buttonRow, _connectButton);
-            AddRowButton(buttonRow, _disconnectButton);
-            AddRowButton(buttonRow, _pingButton);
-
-            scrollView.Add(CreateTitle("Status", 14));
-            _statusValue = AddReadOnlyRow(scrollView, "State");
-            _endpointValue = AddReadOnlyRow(scrollView, "Endpoint");
-            _rttValue = AddReadOnlyRow(scrollView, "Round Trip");
-            _revisionValue = AddReadOnlyRow(scrollView, "Protocol / Revision");
-            _messagesValue = AddReadOnlyRow(scrollView, "Messages");
-            _reconnectValue = AddReadOnlyRow(scrollView, "Reconnect");
-            _presenceStatusValue = AddReadOnlyRow(scrollView, "Presence");
-            _transformStatusValue = AddReadOnlyRow(scrollView, "Transform Sync");
-            _hierarchyStatusValue = AddReadOnlyRow(scrollView, "Hierarchy Sync");
-            _lockStatusValue = AddReadOnlyRow(scrollView, "Selected Lock");
+        private void AddStatus(VisualElement view)
+        {
+            view.Add(CreateTitle("Status", 14));
+            _statusValue = AddReadOnlyRow(view, "State");
+            _endpointValue = AddReadOnlyRow(view, "Endpoint");
+            _rttValue = AddReadOnlyRow(view, "Round Trip");
+            _revisionValue = AddReadOnlyRow(view, "Protocol / Revision");
+            _messagesValue = AddReadOnlyRow(view, "Messages");
+            _reconnectValue = AddReadOnlyRow(view, "Reconnect");
+            _presenceStatusValue = AddReadOnlyRow(view, "Presence");
+            _transformStatusValue = AddReadOnlyRow(view, "Transform Sync");
+            _hierarchyStatusValue = AddReadOnlyRow(view, "Hierarchy Sync");
+            _lockStatusValue = AddReadOnlyRow(view, "Selected Lock");
 
             _errorValue = new Label();
             _errorValue.style.whiteSpace = WhiteSpace.Normal;
             _errorValue.style.marginTop = 6;
             _errorValue.style.marginBottom = 8;
-            scrollView.Add(_errorValue);
+            view.Add(_errorValue);
+        }
 
-            var lockButtons = new VisualElement();
-            lockButtons.style.flexDirection = FlexDirection.Row;
-            lockButtons.style.marginBottom = 8;
-            scrollView.Add(lockButtons);
+        // For the lock of the selected object and what its Transform is to be.
+        private void AddObjectActions(VisualElement view)
+        {
+            var lockButtons = AddButtonRow(view, 8);
             _requestLockButton = new Button(() => TeamForgeTransformSyncService.RequestSelectedLock())
             {
                 text = "Acquire Selected Lock",
@@ -228,26 +249,20 @@ namespace EunSung.TeamForge
 
             // Shown for an object whose unsaved local Transform differed from
             // the shared one when this Editor joined.
-            var conflictButtons = new VisualElement();
-            conflictButtons.style.flexDirection = FlexDirection.Row;
-            conflictButtons.style.marginBottom = 8;
-            scrollView.Add(conflictButtons);
+            var conflictButtons = AddButtonRow(view, 8);
             _useSharedTransformButton = new Button(UseSharedTransform) { text = "Use shared Transform" };
             _keepLocalTransformButton = new Button(KeepLocalTransform) { text = "Keep my Transform" };
             AddRowButton(conflictButtons, _useSharedTransformButton);
             AddRowButton(conflictButtons, _keepLocalTransformButton);
+        }
 
-            scrollView.Add(CreateTitle("Team Members", 14));
-            _displayedMembers = null;
-            _presenceContainer = new VisualElement();
-            _presenceContainer.style.marginBottom = 8;
-            scrollView.Add(_presenceContainer);
-
-            scrollView.Add(CreateTitle("Project Bootstrap", 14));
-            _projectCapabilityValue = AddReadOnlyRow(scrollView, "Capability");
-            _projectBootstrapValue = AddReadOnlyRow(scrollView, "Bootstrap State");
-            _projectDownloadValue = AddReadOnlyRow(scrollView, "Download Approval");
-            _projectTrustValue = AddReadOnlyRow(scrollView, "Publisher Trust");
+        private void AddProject(VisualElement view)
+        {
+            view.Add(CreateTitle("Project Bootstrap", 14));
+            _projectCapabilityValue = AddReadOnlyRow(view, "Capability");
+            _projectBootstrapValue = AddReadOnlyRow(view, "Bootstrap State");
+            _projectDownloadValue = AddReadOnlyRow(view, "Download Approval");
+            _projectTrustValue = AddReadOnlyRow(view, "Publisher Trust");
 
             var projectSafety = new Label(
                 "Project files never travel through the collaboration WebSocket. The standalone " +
@@ -258,12 +273,9 @@ namespace EunSung.TeamForge
             projectSafety.style.marginTop = 5;
             projectSafety.style.marginBottom = 6;
             projectSafety.style.color = new Color(1f, 0.7f, 0.35f);
-            scrollView.Add(projectSafety);
+            view.Add(projectSafety);
 
-            var projectActions = new VisualElement();
-            projectActions.style.flexDirection = FlexDirection.Row;
-            projectActions.style.marginBottom = 4;
-            scrollView.Add(projectActions);
+            var projectActions = AddButtonRow(view, 4);
             _importInvitationButton = new Button(ImportProjectInvitation) { text = "Import Invite" };
             _exportPeerSettingsButton = new Button(ExportProjectPeerSettings)
             {
@@ -272,10 +284,7 @@ namespace EunSung.TeamForge
             AddRowButton(projectActions, _importInvitationButton);
             AddRowButton(projectActions, _exportPeerSettingsButton);
 
-            var seedActions = new VisualElement();
-            seedActions.style.flexDirection = FlexDirection.Row;
-            seedActions.style.marginBottom = 4;
-            scrollView.Add(seedActions);
+            var seedActions = AddButtonRow(view, 4);
             _selectSeedSourceButton = new Button(SelectCurrentProjectAsSeedSource)
             {
                 text = "Use Current Project as Seed Source",
@@ -287,10 +296,7 @@ namespace EunSung.TeamForge
             AddRowButton(seedActions, _selectSeedSourceButton);
             AddRowButton(seedActions, _clearSeedSourceButton);
 
-            var trustActions = new VisualElement();
-            trustActions.style.flexDirection = FlexDirection.Row;
-            trustActions.style.marginBottom = 6;
-            scrollView.Add(trustActions);
+            var trustActions = AddButtonRow(view, 6);
             _copyPublisherFingerprintButton = new Button(CopyPublisherFingerprint)
             {
                 text = "Copy Publisher Fingerprint",
@@ -311,14 +317,17 @@ namespace EunSung.TeamForge
                 value = false,
             };
             projectDiagnostics.style.marginBottom = 8;
-            scrollView.Add(projectDiagnostics);
+            view.Add(projectDiagnostics);
             _projectLocalIdentityValue = AddReadOnlyRow(projectDiagnostics, "Local Descriptor");
             _projectRemoteBaselineValue = AddReadOnlyRow(projectDiagnostics, "Remote Baseline");
             _projectManifestValue = AddReadOnlyRow(projectDiagnostics, "Manifest Hash");
             _projectPeerValue = AddReadOnlyRow(projectDiagnostics, "Preferred Seed");
             _projectProtocolValue = AddReadOnlyRow(projectDiagnostics, "Project Protocols");
+        }
 
-            scrollView.Add(CreateTitle("Diagnostics", 14));
+        private void AddDiagnostics(VisualElement view)
+        {
+            view.Add(CreateTitle("Diagnostics", 14));
             _logField = new TextField
             {
                 multiline = true,
@@ -326,15 +335,20 @@ namespace EunSung.TeamForge
             };
             _logField.style.height = 150;
             _logField.style.marginBottom = 6;
-            scrollView.Add(_logField);
+            view.Add(_logField);
 
-            var diagnosticsButtons = new VisualElement();
-            diagnosticsButtons.style.flexDirection = FlexDirection.Row;
-            scrollView.Add(diagnosticsButtons);
+            var diagnosticsButtons = AddButtonRow(view, 0);
             AddRowButton(diagnosticsButtons, new Button(TeamForgeDiagnostics.Clear) { text = "Clear Log" });
             AddRowButton(diagnosticsButtons, new Button(ExportDiagnostics) { text = "Export Log" });
+        }
 
-            RefreshView();
+        private static VisualElement AddButtonRow(VisualElement parent, float marginBottom)
+        {
+            var row = new VisualElement();
+            row.style.flexDirection = FlexDirection.Row;
+            row.style.marginBottom = marginBottom;
+            parent.Add(row);
+            return row;
         }
 
         private void Update()

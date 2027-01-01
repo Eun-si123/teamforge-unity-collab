@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -59,6 +61,22 @@ test("Unity imports everything itself when it is another version, has the older 
   await rm(path.join(unfinished.before, "Library", "ArtifactDB"));
   assert.equal(await moveImportCache(unfinished.before, unfinished.now), false);
   assert.equal(await moveImportCache(unfinished.now, unfinished.before), false, "it was never opened");
+});
+
+test("on Windows an open Unity is told from the lock file that a crash left", { skip: process.platform !== "win32" }, async t => {
+  const project = await folders(t);
+  await write(project.before, ["Temp/UnityLockfile"]);
+  // Held the way Unity holds it: nobody else can open it.
+  const file = path.join(project.before, "Temp", "UnityLockfile");
+  const unity = spawn("powershell.exe", ["-NoProfile", "-Command",
+    `$held = [IO.File]::Open('${file.replaceAll("'", "''")}', 'Open', 'ReadWrite', 'None'); 'held'; [Console]::In.ReadLine(); $held.Close()`], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => unity.kill());
+  assert.match(String((await once(unity.stdout, "data"))[0]), /held/u);
+  assert.equal(await moveImportCache(project.before, project.now), false);
+  assert.deepEqual(await filesIn(path.join(project.before, "Library")), [...imported, ...own].sort());
+  unity.stdin.end("\n");
+  await once(unity, "exit");
+  assert.equal(await moveImportCache(project.before, project.now), true);
 });
 
 test("a folder that Unity opened already keeps its own, and a link is not followed", async t => {

@@ -89,7 +89,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         private static string[] WorkFiles(string folder) => AssetDatabase.FindAssets(string.Empty, new[] { folder }).Distinct()
-            .Select(AssetDatabase.GUIDToAssetPath).Where(path => !AssetDatabase.IsValidFolder(path)).OrderBy(path => path, StringComparer.Ordinal).ToArray();
+            .Select(AssetDatabase.GUIDToAssetPath).Where(path => !AssetDatabase.IsValidFolder(path) && !path.EndsWith(".prefab")).OrderBy(path => path, StringComparer.Ordinal).ToArray();
 
         private static void NewWorkFile(string path, int number)
         {

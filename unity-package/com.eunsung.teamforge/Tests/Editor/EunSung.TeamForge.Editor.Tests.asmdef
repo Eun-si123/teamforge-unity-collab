@@ -26,6 +26,11 @@
       "define": "TEAMFORGE_ANIMATION"
     },
     {
+      "name": "com.unity.modules.director",
+      "expression": "",
+      "define": "TEAMFORGE_DIRECTOR"
+    },
+    {
       "name": "com.unity.modules.terrain",
       "expression": "",
       "define": "TEAMFORGE_TERRAIN"

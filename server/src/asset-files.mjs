@@ -112,6 +112,24 @@ export function replacedHashes(prior, was) {
   return replaced;
 }
 
+/**
+ * Whoever has a withdrawn file still can bring it back. What it had been is
+ * kept for that as long as the Session runs: whoever joins later with one of
+ * those versions did not change it, and needs no copy of it.
+ */
+export function noteWithdrawn(session, guid, prior, was) {
+  session.withdrawnVersions.delete(guid);
+  session.withdrawnVersions.set(guid, replacedHashes(prior, was));
+  if (session.withdrawnVersions.size > MAXIMUM_FILES) session.withdrawnVersions.delete(session.withdrawnVersions.keys().next().value);
+}
+
+/** What a file that nobody shares at the moment takes the place of. */
+export function versionsBefore(session, guid, changedFrom) {
+  const withdrawn = session.withdrawnVersions.get(guid);
+  if (!withdrawn) return changedFrom ? [changedFrom] : undefined;
+  return changedFrom ? replacedHashes({ replaces: withdrawn }, changedFrom) : withdrawn;
+}
+
 export const isReplacedList = value => Array.isArray(value) && value.length > 0 && value.length <= MAXIMUM_REPLACED &&
   value.every(hash => typeof hash === "string" && HASH.test(hash));
 
@@ -127,11 +145,12 @@ export function commitAssetFile(session, message) {
     if (message.changedFrom && WHOLE.test(prior.path) && message.changedFrom !== assetFileHash(prior.data)) return "asset_file_outdated";
     if (stillReferenced(session, guid)) return "kept";
     session.assetFiles.delete(guid);
+    if (WHOLE.test(prior.path)) noteWithdrawn(session, guid, prior, assetFileHash(prior.data));
     session.assetFileBytes -= bytesOf(prior);
     return "removed";
   }
   if (prior && !message.changedFrom) return "kept";
-  let file = !message.changedFrom ? copyOf(message) : fileOf(message);
+  let file = copyOf({ ...message, replaces: message.replaces ?? (WHOLE.test(message.path) ? versionsBefore(session, guid, message.changedFrom) : undefined) });
   if (prior) {
     const was = assetFileHash(prior.data);
     if (assetFileHash(message.data) === was) return "kept";
