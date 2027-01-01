@@ -795,8 +795,8 @@ namespace EunSung.TeamForge.Tests
                 if (isAway) yield return live.Drop();
                 var restore = TakeAway(AssetDatabase.GetAssetPath(asset));
                 if (isAway) TeamForgeConnectionService.Connect();
-                // In a Scene that was not saved since, Unity leaves the objects and their IDs as they were.
-                var goesOn = isPlacedNow && !isAway;
+                // In a Scene that was not saved since, Unity leaves the objects and their IDs as they were, but not those of a nested Prefab.
+                var goesOn = isPlacedNow && !isAway && !isNested;
                 if (!goesOn)
                 {
                     yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that something is missing");

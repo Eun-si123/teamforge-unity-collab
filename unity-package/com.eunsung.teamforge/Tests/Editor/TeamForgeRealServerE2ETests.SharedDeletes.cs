@@ -327,8 +327,7 @@ namespace EunSung.TeamForge.Tests
                 bool Has() => teammate.Files.Exists(file => file.asset.StartsWith(guid, StringComparison.Ordinal)) || teammate.ContentsOf(guid) != null;
                 Assert.That(Has(), Is.False, "It was deleted before it was sent.");
                 restore();
-                yield return Until(() => Has() && !TeamForgeNewAssets.HasUnsent, "the file");
-                Assert.That(TeamForgeNewAssets.IsOnlyHere(guid), Is.False);
+                yield return Until(() => Has() && !TeamForgeNewAssets.HasUnsent && !TeamForgeNewAssets.IsOnlyHere(guid), "the file");
                 Assert.That(teammate.Deletes, Is.Empty);
                 Assert.That(teammate.Refusals, Is.Empty);
                 AssetDatabase.DeleteAsset(path);
