@@ -859,15 +859,27 @@ namespace EunSung.TeamForge.Tests
         // What it returns puts the file back, as out of the trash. Unity says what is broken without it.
         private static Action TakeAway(string path)
         {
-            var (bytes, meta) = (File.ReadAllBytes(path), File.ReadAllText(path + ".meta"));
             LogAssert.ignoreFailingMessages = true;
+            var putBack = PutInTrash(path);
+            return () =>
+            {
+                putBack();
+                LogAssert.ignoreFailingMessages = false;
+            };
+        }
+
+        private static Action PutInTrash(string path)
+        {
+            var (bytes, meta) = (File.ReadAllBytes(path), File.ReadAllText(path + ".meta"));
             Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
             return () =>
             {
+                // A teammate can have brought it back.
+                if (File.Exists(path)) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
                 File.WriteAllText(path + ".meta", meta);
                 File.WriteAllBytes(path, bytes);
                 AssetDatabase.ImportAsset(path);
-                LogAssert.ignoreFailingMessages = false;
             };
         }
 

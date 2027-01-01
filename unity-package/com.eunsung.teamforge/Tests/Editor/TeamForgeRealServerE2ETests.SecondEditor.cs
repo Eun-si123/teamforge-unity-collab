@@ -52,6 +52,8 @@ namespace EunSung.TeamForge.Tests
             internal bool HasStops => seed / 10000000 % 2 != 0;
             // Prefabs of their own, Tags, fog and folders.
             internal bool HasMore => seed % 1000000000 >= 20000000;
+            // The file of a Prefab in use is in the trash for a while.
+            internal bool LosesPrefabs => seed / 10000000 % 10 >= 4 && !Reloads;
             internal bool HasLate => seed % 1000000000 >= 100000000;
             // A Canvas, and what people do with what is in it.
             internal bool HasUi => seed >= 1000000000;
@@ -245,9 +247,10 @@ namespace EunSung.TeamForge.Tests
             // Half of them as in a large Scene, where the whole of it is not looked at as often.
             TeamForgeHierarchySyncService.LargeSceneObjects = round.seed % 2 == 0 ? 500 : 0;
             var random = new System.Random((_isSecondEditor ? round.seed * 31 + 7 : round.seed) + (reloaded?.step ?? 0) * 977);
-            var tower = round.prefab.Length == 0 ? null : AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab);
             var (done, away, stops) = (0, 0, 0);
             if (reloaded != null) (done, away) = (reloaded.done, 1 + random.Next(6));
+            Action bringBack = null;
+            var lostFor = 0;
             for (var step = reloaded?.step ?? 0; step < StepsOfTwo; step++)
             {
                 if (_isSecondEditor && round.Reloads && random.Next(12) == 0)
@@ -291,6 +294,21 @@ namespace EunSung.TeamForge.Tests
                     Debug.Log($"~ {round.seed}.{step}: connected again");
                     yield return connect();
                 }
+                if (bringBack != null && --lostFor <= 0)
+                {
+                    Debug.Log($"~ {round.seed}.{step}: the Prefab is out of the trash");
+                    bringBack();
+                    bringBack = null;
+                }
+                else if (bringBack == null && round.LosesPrefabs && random.Next(10) == 0 &&
+                    AllIn(scene).Where(PrefabUtility.IsOutermostPrefabInstanceRoot).Select(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot)
+                        .FirstOrDefault(path => path.EndsWith(".prefab") && File.Exists(path)) is { } inUse)
+                {
+                    Debug.Log($"~ {round.seed}.{step}: {(_isSecondEditor ? "they" : "I")} put '{inUse}' in the trash");
+                    bringBack = PutInTrash(inUse);
+                    (lostFor, done) = (2 + random.Next(10), 0);
+                }
+                var given = bringBack == null && round.prefab.Length != 0 ? AssetDatabase.LoadAssetAtPath<GameObject>(round.prefab) : null;
                 Undo.IncrementCurrentGroup();
                 // Names tell who made what.
                 var number = _isSecondEditor ? 1000 + step : step;
@@ -301,10 +319,10 @@ namespace EunSung.TeamForge.Tests
                 var place = isCave ? CaveOf(round) : scene;
                 var what = isFile ? WorkOnAssetsHere(round.folder, random, number)
                     : round.HasUi && random.Next(5) < 3 ? WorkOnUiHere(place, random, number, ref done)
-                    : round.HasMore && random.Next(5) < 2 ? WorkOnMoreHere(place, random, number, round, tower, ref done)
+                    : round.HasMore && bringBack == null && random.Next(5) < 2 ? WorkOnMoreHere(place, random, number, round, given, ref done)
                     : round.HasTwoScenes && random.Next(5) == 0 ? WorkOnScenesHere(scene, random, round, ref done)
                     : round.HasComponents && random.Next(2) == 0 ? WorkOnComponentsHere(place, random, number, round, ref done)
-                    : WorkHere(place, random, number, round.Work, tower != null && round.HasMore && random.Next(2) == 0 ? AnyMadePrefab(round, random) ?? tower : tower, ref done);
+                    : WorkHere(place, random, number, round.Work, given != null && round.HasMore && random.Next(2) == 0 ? AnyMadePrefab(round, random) ?? given : given, ref done);
                 if (isCave) what += " in the other Scene";
                 // Unity works out where a moved UI object is anchored when that is read, or later in
                 // the frame. Until then it sees no change to it.
@@ -326,10 +344,11 @@ namespace EunSung.TeamForge.Tests
                 }
             }
             Selection.activeObject = null;
+            bringBack?.Invoke();
             if (round.HasTwoScenes && !CaveOf(round).isLoaded) EditorSceneManager.OpenScene(round.Cave, OpenSceneMode.Additive);
             if (round.HasMore) SceneManager.SetActiveScene(scene);
             if (away > 0) yield return connect();
-            if (round.HasStops) yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "to be back after a stop");
+            if (round.HasStops || round.LosesPrefabs) yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "to be back after a stop");
         }
 
         // Without what 2D physics has: Unity allows it and that of 3D on one object only when
