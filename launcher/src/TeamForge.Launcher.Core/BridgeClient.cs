@@ -122,7 +122,7 @@ public sealed class BridgeClient : IAsyncDisposable
             throw new ArgumentException("A bridge request type is required.", nameof(type));
         }
 
-        if (finishStartedFrameOnCancellation && type != "inspect")
+        if (finishStartedFrameOnCancellation && type is not ("inspect" or "inspect_local_active"))
         {
             throw new ArgumentException("Only read-only Guest inspection can finish a cancelled frame.", nameof(type));
         }

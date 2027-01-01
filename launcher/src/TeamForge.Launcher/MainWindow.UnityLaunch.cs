@@ -128,6 +128,44 @@ public partial class MainWindow
         }
     }
 
+    private async void OpenRememberedProject_Click(object sender, RoutedEventArgs e)
+    {
+        var bridge = _bridge;
+        if (bridge is null || !OpenRememberedProjectButton.IsEnabled || !CanMutateRecovery ||
+            _previewOperation is not null || _savedWorkRecoveryRunning) return;
+        var operation = BeginUnityOperation();
+        if (operation is null) return;
+        try
+        {
+            var info = await UnityLaunchPolicy.PrepareRememberedOpenAsync(LastOpenedProjectPath.Text,
+                (root, active, token) => bridge.SendRequestAsync("inspect_local_active",
+                    new Dictionary<string, object?> { ["managedRoot"] = root, ["stateRoot"] = _userPaths.StateDirectory, ["activePath"] = active }, token, finishStartedFrameOnCancellation: true),
+                async (version, token) =>
+                {
+                    var editor = await _unityLaunchOperations.FindEditor(version, token);
+                    if (editor is not null || !IsCurrentUnityOperation(operation)) return editor;
+                    var dialog = new OpenFileDialog { Title = T($"Select Unity {version}", $"Unity {version} 선택"),
+                        Filter = "Unity Editor (Unity.exe)|Unity.exe", CheckFileExists = true };
+                    if (dialog.ShowDialog(this) != true || !IsCurrentUnityOperation(operation)) return null;
+                    return await _unityLaunchOperations.VerifyEditor(dialog.FileName, version, token);
+                }, _unityLaunchOperations.PrepareExisting, operation.Token);
+            if (info is null || !IsCurrentUnityOperation(operation)) return;
+            using var process = _unityLaunchOperations.StartProcess(info) ?? throw new InvalidOperationException("Unity did not start.");
+            LastOpenedProjectMessage.Text = T("Unity started for the local copy. No session invitation was sent.",
+                "이 로컬 프로젝트로 Unity를 시작했습니다. 런처는 세션 참가 초대를 전달하지 않았습니다.");
+        }
+        catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
+        catch (Exception ex) when (ex is BridgeException or IOException or InvalidDataException or UnauthorizedAccessException
+            or InvalidOperationException or TimeoutException or Win32Exception or ArgumentException)
+        {
+            if (!IsCurrentUnityOperation(operation)) return;
+            LastOpenedProjectMessage.Text = T("Couldn't safely open that local copy. Show its folder to find your work, or receive the current project with a fresh invite.",
+                "이 로컬 사본을 안전하게 열 수 없습니다. 폴더에서 작업을 확인하거나 새 초대로 현재 프로젝트를 받으세요.");
+            AppendDiagnostic("remembered_local_open_failed");
+        }
+        finally { FinishUnityOperation(operation); }
+    }
+
     private void ShowLastOpenedProject_Click(object sender, RoutedEventArgs e)
     {
         var path = LastOpenedProjectPath.Text;

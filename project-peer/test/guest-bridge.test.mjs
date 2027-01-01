@@ -17,6 +17,16 @@ async function bridgeFrames(lines, orchestrator = undefined) {
   return text.trim().split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
 }
 
+test("Guest bridge serializes local inspection against a following receive", async () => {
+  const read = { id: "local", type: "inspect_local_active", managedRoot: import.meta.dirname,
+    stateRoot: import.meta.dirname, activePath: import.meta.dirname };
+  const frames = await bridgeFrames([read, { id: "receive", type: "start", managedRoot: import.meta.dirname,
+    stateRoot: import.meta.dirname, invite: "{}" }, { id: "health", type: "health" }]);
+  assert.equal(frames.find(f => f.id === "receive")?.error?.code, "guest_operation_busy");
+  assert.equal(frames.find(f => f.id === "health")?.result?.ready, true);
+  assert.equal(frames.filter(f => f.id === "local" && f.event === "error").length, 1);
+});
+
 test("Guest bridge health is read-only and reports bundled-only runtime strategy", async () => {
   const frames = await bridgeFrames([
     { id: "health-1", type: "health" },

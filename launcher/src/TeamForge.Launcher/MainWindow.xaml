@@ -80,6 +80,8 @@
                              TextWrapping="Wrap" AutomationProperties.Name="Actual local Unity project folder" />
                     <TextBlock Margin="0,5,0,0" Text="This is the actual local project folder. Unity may still be loading. TeamForge does not register projects in Unity Hub."
                                TextWrapping="Wrap" Foreground="#666" />
+                    <Button x:Name="OpenRememberedProjectButton" Content="Open this local project in Unity"
+                            Click="OpenRememberedProject_Click" IsEnabled="False" Margin="0,6,0,0" HorizontalAlignment="Left" />
                     <Button Content="Show project folder" Margin="0,6,0,0" HorizontalAlignment="Left" Click="ShowLastOpenedProject_Click" />
                     <TextBlock x:Name="LastOpenedProjectMessage" Margin="0,5,0,0" TextWrapping="Wrap" />
                 </StackPanel>

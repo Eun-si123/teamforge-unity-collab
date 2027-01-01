@@ -4,6 +4,22 @@ This directory contains the source and tests for the standalone Windows Launcher
 
 This module README describes **Launcher behavior and trust boundaries**, not current release readiness. Use [STATUS.md](../docs/STATUS.md) for live readiness and [`release-contract.json`](../release-contract.json) for exact framework/runtime/candidate selections.
 
+## Reopen the last received Guest project
+
+Under **Last project sent to Unity**, choose **Open this local project in Unity**
+when you want to work on the current copy without receiving it again. No invite,
+access code or running Seed is needed. The Launcher checks the stored approval,
+signed current revision, local project identity and exact Editor version. It
+does not restore a session, hand credentials to Unity, change the current
+revision, or replace your edited assets. **Show project folder** remains useful
+if the project has moved or its identity cannot be verified.
+
+This is a local launch, not a guarantee that the Editor will make no network
+requests. The Launcher leaves Unity's existing project and user settings alone;
+for example, the installed package can resume a previously interrupted connection
+if its saved resume and auto-reconnect options are both active. Joining using a
+fresh invite is still a separate action.
+
 ## Host project setup
 
 In the complete extracted release, choose **Hosting? Set up an existing Unity project…**

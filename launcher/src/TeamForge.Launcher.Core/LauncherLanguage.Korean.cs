@@ -57,6 +57,7 @@ public static partial class LauncherLanguage
         ["This is the actual local project folder. Unity may still be loading. TeamForge does not register projects in Unity Hub."] =
             "실제 Project 폴더입니다. Unity가 아직 불러오는 중일 수 있습니다. TeamForge는 Unity Hub에 Project를 등록하지 않습니다.",
         ["TeamForge could not remember this folder for the next Launcher session. Copy the path before closing."] = "다음 실행을 위해 폴더를 기억하지 못했습니다. 창을 닫기 전에 경로를 복사하세요.",
+        ["Open this local project in Unity"] = "이 로컬 프로젝트를 Unity에서 열기",
         ["Show project folder"] = "Project 폴더 보기",
         ["The last project folder is no longer available at this location."] = "이 위치에서 마지막 Project 폴더를 찾을 수 없습니다.",
         ["Windows could not show the project folder. You can copy its path instead."] = "폴더를 열 수 없습니다. 대신 경로를 복사할 수 있습니다.",

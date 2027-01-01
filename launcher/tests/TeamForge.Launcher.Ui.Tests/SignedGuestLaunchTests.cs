@@ -102,6 +102,7 @@ internal static partial class UnityLaunchTests
             File.ReadAllBytes(staleHandoff).SequenceEqual(staleBytes) &&
             File.ReadAllBytes(currentPointer).SequenceEqual(currentBytes),
             "Opening B must preserve the earlier local edit, A handoff and current pointer.");
+        CheckRememberedOpen(f, pump, active, earlier.GetProperty("activePath").GetString()!, approved);
         Console.WriteLine("WPF_SIGNED_GUEST: stale A blocked, offline A child read local edit without join, signed B child verified Scene and handoff.");
     }
 
@@ -131,7 +132,8 @@ internal static partial class UnityLaunchTests
                 Environment.GetEnvironmentVariable("TEAMFORGE_GUEST_HANDOFF_SHA256") is not null ||
                 Environment.GetEnvironmentVariable(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable) is not null) return 13;
             using var proof = JsonDocument.Parse(expected);
-            return MatchesProject(project, proof.RootElement, 1, "editHash") ? OfflineFilesVerified : 14;
+            var current = proof.RootElement.TryGetProperty("sceneHash", out _);
+            return MatchesProject(project, proof.RootElement, current ? 2 : 1, current ? "sceneHash" : "editHash") ? OfflineFilesVerified : 14;
         }
         catch (Exception) { return 11; } // Keep private paths out of child output.
     }

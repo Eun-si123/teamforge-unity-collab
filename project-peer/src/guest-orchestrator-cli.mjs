@@ -4,11 +4,12 @@ import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator.mjs";
 
-import { listGuestSavedWork, recoverGuestSavedWork, recoveryActionError } from "./guest-recovery-action.mjs";
+import { inspectLocalActive, listGuestSavedWork, recoverGuestSavedWork, recoveryActionError } from "./guest-recovery-action.mjs";
 
 const MAXIMUM_FRAME_BYTES = 1_048_576;
 const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
+  inspect_local_active: ["id", "managedRoot", "stateRoot", "activePath", "type"],
   inspect: ["id", "invite", "managedRoot", "stateRoot", "type"],
   start: ["authenticationToken", "id", "invite", "managedRoot", "reviewProjectUpdate", "selectedMatchingCopy", "stateRoot", "type"],
   trust: ["approved", "challengeId", "id", "type"],
@@ -161,20 +162,22 @@ export async function runGuestBridge({
     error: guestErrorInfo(error, { secrets, diagnostics: orchestrator.diagnostics?.() ?? {} }),
   });
   const command = (frame) => {
-    if (["list_saved_work", "recover_saved_work", "recover_listed_work"].includes(frame.type)) {
+    if (["inspect_local_active", "list_saved_work", "recover_saved_work", "recover_listed_work"].includes(frame.type)) {
       if (activeStartId || activeRecovery) {
         write({ id: frame.id, event: "error", error: recoveryActionError({ code: "guest_operation_busy" }) });
         return;
       }
       const recovery = { controller: new AbortController(), committing: false };
       activeRecovery = recovery;
-      const action = frame.type === "list_saved_work"
+      const localInspection = frame.type === "inspect_local_active";
+      const action = localInspection ? inspectLocalActive(frame, forbiddenRoots, recovery.controller.signal) : frame.type === "list_saved_work"
         ? listGuestSavedWork(frame, forbiddenRoots, recovery.controller.signal)
         : recoverGuestSavedWork(frame, forbiddenRoots, recovery.controller.signal, () => { recovery.committing = true; });
       track(action.then(result => {
         write({ id: frame.id, event: "complete", result });
       }).catch(error => {
-        write({ id: frame.id, event: "error", error: recoveryActionError(error) });
+        write({ id: frame.id, event: "error", error: recoveryActionError(localInspection && error?.code !== "download_cancelled"
+          ? { code: "local_open_unavailable" } : error) });
       }).finally(() => {
         if (activeRecovery === recovery) activeRecovery = null;
       }));

@@ -1258,6 +1258,8 @@ public partial class MainWindow : Window
         AccessCodeBox.IsEnabled = interactive && !_receiving && _readyProject is null;
         RememberCodeForRetriesCheckBox.IsEnabled = interactive && !_receiving;
         OpenUnityButton.IsEnabled = interactive && _readyProject is not null && !_receiving;
+        OpenRememberedProjectButton.IsEnabled = interactive && _runtimeReady && !_receiving &&
+            _previewOperation is null && !_savedWorkRecoveryRunning && LastOpenedProjectPanel.Visibility == Visibility.Visible;
         ChooseUnityButton.IsEnabled = interactive && (_readyProject is not null || _existingVerifiedProject is not null) && !_receiving;
         UpdateExistingRecoveryAction();
     }

@@ -62,6 +62,33 @@ async function currentRecoveryTrust(managed, current, pin, signal) {
   return pin;
 }
 
+// A saved location is a hint, not an invite. Accept only the exact current
+// Active beneath an owned destination and the independently owned Guest trust.
+export async function inspectLocalActive(frame, forbiddenRoots, signal) {
+  validatePaths(frame, ["activePath"]);
+  const selected = path.resolve(frame.activePath);
+  await assertNoRedirectedDirectorySegments(selected);
+  const { state, destination } = await inspectRecoveryRoots(frame, forbiddenRoots, signal);
+  if (!state.managed || !destination.managed)
+    fail("local_open_unavailable", "No previously approved local Project is available.");
+  const parts = path.relative(destination.destination, await realpath(selected)).split(path.sep);
+  const [uuid, directory] = parts;
+  const project = destination.projects.find(entry => entry.projectUuid === uuid);
+  if (parts.length !== 3 || directory !== "active" || !project)
+    fail("local_open_unavailable", "The selected folder is not a received Project.");
+  const pin = await readGuestTrustPin(state.guestRoot, uuid);
+  if (pin.state !== "valid") fail("local_open_unavailable", "The Guest trust record is unavailable.");
+  const managed = await openManagedProject(destination.destination, uuid);
+  const current = await managed.validatedCurrent();
+  if (!current || path.relative(current.activePath, selected) !== "" ||
+      current.descriptor.projectId !== project.projectId || pin.pin.ownerKeyId !== current.descriptor.ownerKeyId ||
+      (await currentRecoveryTrust(managed, current, pin.pin, signal)).publisherKeyId !== current.descriptor.publisherKeyId)
+    fail("local_open_unavailable", "The selected folder is not the current approved Project.");
+  throwIfDownloadCancelled(signal);
+  return { activePath: current.activePath, projectUuid: uuid, activeRevision: current.baselineRevision,
+    activeUnityVersion: current.unityVersion, activeManifestHash: current.manifestHash, descriptorHash: current.descriptorHash };
+}
+
 // Return only verified historical identities. Broken revisions do not conceal
 // healthy siblings. Bound the wire response rather than silently truncate it;
 // the direct folder selection remains available for any omitted entry.
@@ -188,6 +215,7 @@ export function recoveryActionError(error) {
   const code = typeof error?.code === "string" && /^[a-zA-Z0-9_]{1,80}$/u.test(error.code)
     ? error.code : "saved_work_recovery_failed";
   const messages = {
+    local_open_unavailable: "The remembered folder is not the current approved local Project.",
     invalid_recovery_selection: "Select an older retained TeamForge revision with a newer received revision.",
     invalid_recovery_destination: "Choose a separate existing folder outside TeamForge and other Unity projects.",
     recovery_source_changed: "The retained saved work changed or could not be verified. Finish saving, then create a fresh draft.",
