@@ -133,7 +133,7 @@ namespace EunSung.TeamForge
             return false;
         }
         // That the object is not shared until the user decides.
-        internal static string NoticeOf(string sceneId, string objectId) => "draft of " + sceneId + " " + objectId;
+        internal static string NoticeOf(string sceneId, string objectId) => "draft of " + sceneId + "\n" + objectId;
         internal bool NeedsReview(string scopeKey, string sceneId, string objectId) =>
             rows.TryGetValue(TargetKey(scopeKey, sceneId, objectId), out var row) && row.needsReview;
         internal bool ConfirmShared(string scopeKey, string sceneId, string objectId, TeamForgeTransformState pose, out string error)
