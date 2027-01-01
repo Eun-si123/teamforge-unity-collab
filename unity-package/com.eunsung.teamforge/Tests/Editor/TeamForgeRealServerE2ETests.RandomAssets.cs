@@ -291,7 +291,8 @@ namespace EunSung.TeamForge.Tests
 
             internal string DifferenceFrom(string folder)
             {
-                if (TeamForgeAssetEditService.HasUnsent || TeamForgeNewAssets.HasUnsent || !_teammate.IsAnswered) return "something is on its way";
+                if (TeamForgeAssetEditService.HasUnsent || TeamForgeNewAssets.HasUnsent || !_teammate.IsAnswered)
+                    return $"something is on its way: {TeamForgeAssetEditService.Pending}; {TeamForgeNewAssets.Pending}; the teammate is {(_teammate.IsAnswered ? "answered" : "waiting")}";
                 var guids = Guids();
                 foreach (var path in WorkFiles(folder))
                     if (AssetDatabase.AssetPathToGUID(path) is var guid && !guids.Contains(guid) && !TeamForgeNewAssets.IsCopy(guid)) return $"'{path}' is only here";
