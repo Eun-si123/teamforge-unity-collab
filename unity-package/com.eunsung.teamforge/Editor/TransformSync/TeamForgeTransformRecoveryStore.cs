@@ -100,6 +100,7 @@ namespace EunSung.TeamForge
                 if (!ended.Write(out var error)) TeamForgeDiagnostics.Warning(error);
             }
         }
+        internal int Count => rows.Count;
         internal IReadOnlyList<TeamForgeTransformRecoveryRow> Rows()
         {
             var result = new List<TeamForgeTransformRecoveryRow>();

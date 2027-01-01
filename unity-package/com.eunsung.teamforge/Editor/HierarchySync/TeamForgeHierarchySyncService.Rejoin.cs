@@ -440,21 +440,29 @@ namespace EunSung.TeamForge
             var parentId = ParentIdOf(target, idOf);
             var pose = OwnPose(target, before);
             var (poseBefore, sharedPose) = (SharedPoseFor(before, target), SharedPoseFor(state, target));
+            var isOnlyMovedHere = pose != null && poseBefore != null && sharedPose != null &&
+                TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, poseBefore, sharedPose);
             if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId)
             {
                 // Its new place is shared together with where it is there.
                 row.ParentObjectId = parentId;
                 row.Transform = pose ?? row.Transform;
+                if (isOnlyMovedHere) LastShared.Plan.Poses.Add((state, target));
             }
             else if (state.ParentObjectId != before.ParentObjectId)
                 overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId && !LastShared.MovedOut.Contains(target);
-            else if (parentId == state.ParentObjectId && pose != null && poseBefore != null && sharedPose != null &&
-                !pose.ApproximatelyEquals(poseBefore) && !pose.ApproximatelyEquals(sharedPose))
+            else if (parentId == state.ParentObjectId && pose != null && poseBefore != null && sharedPose != null)
             {
-                // Moved by both: the Transform snapshot that follows asks which one to keep.
-                row.Transform = pose;
-                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, poseBefore, sharedPose))
-                    LastShared.Plan.Poses.Add((state, target));
+                // A move that got there as the connection ended can be undone here since. A file is older than it.
+                var isLive = isOnlyMovedHere && !LastShared.FromFile.Contains(state.SceneId);
+                if (!pose.ApproximatelyEquals(sharedPose) && (isLive || !pose.ApproximatelyEquals(poseBefore)))
+                {
+                    // Moved by both: the Transform snapshot that follows asks which one to keep.
+                    row.Transform = pose;
+                    if (isOnlyMovedHere) LastShared.Plan.Poses.Add((state, target));
+                }
+                // One that did not get there, and was undone here.
+                else if (isLive && TeamForgeTransformSyncService.HasDraftOf(state.SceneId, state.ObjectId)) LastShared.Plan.Poses.Add((state, target));
             }
             if (overruled) LastShared.Plan.Overruled.Add(target.name);
             return row;

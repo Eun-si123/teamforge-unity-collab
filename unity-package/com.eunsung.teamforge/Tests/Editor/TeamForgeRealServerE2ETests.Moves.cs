@@ -63,6 +63,57 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Undone while this Editor was away, or taken to another object before its lock came.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsUndoneWhileAwayOrDeselectedAtOnceCanBeMovedAfterwards()
+        {
+            using (var live = new SavedSceneSession(() => { new GameObject("Marble"); new GameObject("Shell"); }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-undone-while-away");
+                var (marble, shell) = (GameObject.Find("Marble"), GameObject.Find("Shell"));
+                yield return Until(() => SharedRow(marble) != null && SharedRow(shell) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                var id = SharedRow(marble).ObjectId;
+                var at = 0f;
+                bool IsThere() => Mathf.Abs(teammate.Rows[id].localPosition.z - at) < 0.01f;
+                void Move(float z)
+                {
+                    Undo.IncrementCurrentGroup();
+                    Undo.RecordObject(marble.transform, "Move");
+                    marble.transform.localPosition = new Vector3(0f, 0f, z);
+                    Undo.FlushUndoRecordObjects();
+                }
+                // The connection ends before the move is sent, before its answer, and after that.
+                foreach (var seconds in new[] { 0.0, 0.15, 0.25, 0.35, 0.5, 1.0 })
+                {
+                    Selection.activeGameObject = seconds > 0.3 ? marble : null;
+                    Move(at + 5f);
+                    for (var end = EditorApplication.timeSinceStartup + seconds; EditorApplication.timeSinceStartup < end;) yield return null;
+                    yield return live.Drop();
+                    Undo.PerformUndo();
+                    Assert.That(marble.transform.localPosition.z, Is.EqualTo(at), $"undone after {seconds}");
+                    yield return live.Connect("ci-undone-while-away");
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeTransformSyncService.HasMovesToSend && IsThere(), $"the undo after {seconds}");
+                    Assert.That(marble.transform.localPosition.z, Is.EqualTo(at), $"back after {seconds}");
+                    Move(++at);
+                    yield return Until(IsThere, $"the next move after {seconds}");
+                }
+                for (var frames = 0; frames < 12; frames++)
+                {
+                    Selection.activeGameObject = marble;
+                    yield return null;
+                    Move(++at);
+                    for (var frame = 0; frame < frames; frame++) yield return null;
+                    Selection.activeGameObject = frames % 2 == 0 ? shell : null;
+                    yield return Until(IsThere, $"the move of what was deselected after {frames} frames");
+                }
+                yield return Until(() => !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "everything to be sent");
+                yield return live.UntilSameAsServer(marble.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
         {

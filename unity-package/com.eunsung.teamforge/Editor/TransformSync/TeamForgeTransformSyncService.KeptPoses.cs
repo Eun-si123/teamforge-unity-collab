@@ -39,6 +39,8 @@ namespace EunSung.TeamForge
             internal static bool IsIdle => Waiting.Count == 0 && Moved.Count == 0 && !Array.Exists(Sending, target => target.Object != null);
         }
 
+        internal static bool HasDraftOf(string sceneId, string objectId) => _transformRecovery.Count > 0 && HasRecoveryReview(sceneId, objectId);
+
         internal static bool HasMovesToSend => !KeptPoses.IsIdle;
 
         private static bool IsSendingKeptPose => Array.IndexOf(KeptPoses.Sending, _focus) >= 0;
@@ -118,11 +120,13 @@ namespace EunSung.TeamForge
         internal static void ShareKeptPose(TeamForgeHierarchyState shared, GameObject target)
         {
             // The draft kept when the connection ended has nothing to be
-            // compared with: the shared pose did not change.
+            // compared with: the shared pose did not change. Left there, it
+            // would hold back every later move.
             if (TryRecoveryScope(out var scope) && !_transformRecovery.Remove(
                     TeamForgeTransformRecoveryStore.TargetKey(scope.Key, shared.SceneId, shared.ObjectId), out var error))
                 TeamForgeDiagnostics.Warning(error);
             var pose = TeamForgeHierarchySyncService.SharedPoseFor(shared, target);
+            if (pose.ApproximatelyEquals(OwnPose(target, pose))) return;
             KeptPoses.Waiting[ObjectKey(shared.SceneId, shared.ObjectId)] = (target, pose);
             if (!(TargetFor(target) is { } selected)) return;
             using (FocusOn(selected))
@@ -227,6 +231,13 @@ namespace EunSung.TeamForge
         {
             var (sceneId, objectId) = SplitObjectKey(key);
             return Authority.Locks.TryGet(sceneId, objectId, out var held) && held.ownerConnectionId != Authority.ConnectionId;
+        }
+
+        // Deselected before its lock came, or before it could be sent.
+        private static void NoteUnsentMove()
+        {
+            if (_wasConnected && !PlayModeActive && !IsSendingKeptPose && _selectedObject != null && _lastObservedState != null &&
+                !_lastObservedState.ApproximatelyEquals(OwnPose())) KeptPoses.Moved.Add(_selectedObject);
         }
 
         private static void WaitWithKeptPose()
