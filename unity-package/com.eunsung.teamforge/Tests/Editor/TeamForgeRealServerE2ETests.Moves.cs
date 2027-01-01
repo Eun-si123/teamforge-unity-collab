@@ -114,6 +114,54 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // The Scene was opened again without saving, so only the draft still knows of the move.
+        [UnityTest]
+        public IEnumerator RealServer_AMoveThatOnlyADraftKnowsOfIsSharedWithOneStep([Values(false, true)] bool takesIt)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Marble"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-draft");
+                yield return Until(() => SharedRow(GameObject.Find("Marble")) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                var id = SharedRow(GameObject.Find("Marble")).ObjectId;
+                bool IsThereAt(float z) => Mathf.Abs(teammate.Rows[id].localPosition.z - z) < 0.01f;
+                void Move(float z)
+                {
+                    var marble = GameObject.Find("Marble").transform;
+                    Undo.RecordObject(marble, "Move");
+                    marble.localPosition = new Vector3(0f, 0f, z);
+                    Undo.FlushUndoRecordObjects();
+                }
+                Selection.activeGameObject = GameObject.Find("Marble");
+                Move(3f);
+                yield return Until(() => IsThereAt(3f) && !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "the first move");
+                // Nothing gets there any more, and this Editor does not know that yet.
+                live.Drop().MoveNext();
+                Move(5f);
+                yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to be gone");
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-draft");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeTransformSyncService.HasMovesToSend, "the Session");
+                Assert.That(IsThereAt(3f) && GameObject.Find("Marble").transform.localPosition.z == 3f, Is.True);
+                var draft = TeamForgeTransformSyncService.RecoveryRows().Single(row => row.objectId == id && row.needsReview);
+                Assert.That(draft.desired.LocalPosition.z, Is.EqualTo(5f));
+
+                // Another move waits for the decision, and the window says so.
+                Move(1f);
+                bool IsTold() => TeamForgeDifferences.Items.Any(item => item.key.StartsWith("draft of ", StringComparison.Ordinal));
+                yield return Until(IsTold, "the notice");
+                Assert.That(IsThereAt(3f), Is.True);
+                var isDone = takesIt ? TeamForgeTransformSyncService.MoveToRecovery(draft.Key, out var error) : TeamForgeTransformSyncService.DiscardRecovery(draft.Key, out error);
+                Assert.That(isDone, Is.True, error);
+                Assert.That(IsTold(), Is.False);
+                if (!takesIt) Move(2f);
+                yield return Until(() => IsThereAt(takesIt ? 5f : 2f), "the move");
+                Assert.That(TeamForgeTransformSyncService.RecoveryRows().Any(row => row.objectId == id), Is.False);
+                yield return live.UntilSameAsServer(GameObject.Find("Marble").scene);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
         {

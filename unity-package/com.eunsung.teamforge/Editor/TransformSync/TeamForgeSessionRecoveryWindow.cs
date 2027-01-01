@@ -156,6 +156,11 @@ namespace EunSung.TeamForge
                     "Shared: unavailable until the same durable Session and exact source are joined.", EditorStyles.wordWrappedLabel);
                 using (new EditorGUI.DisabledScope(!hasShared))
                 {
+                    if (GUILayout.Button(TeamForgeEditorLanguage.T("Move it there now", "지금 그 위치로 옮기기")))
+                    {
+                        if (hasShared && reviewed) TeamForgeTransformSyncService.MoveToRecovery(key, out message);
+                        else message = "The pose changed. Review the updated values before moving it.";
+                    }
                     EditorGUILayout.BeginHorizontal();
                     if (GUILayout.Button("Select target")) TeamForgeTransformSyncService.SelectRecoveryTarget(row.Key, out message);
                     if (GUILayout.Button("Restore shared pose"))

@@ -435,6 +435,21 @@ namespace EunSung.TeamForge
             using (SuppressSelectionLock()) Selection.activeGameObject = target;
             BeginTrackingSelection(false); RaiseChanged(); return true;
         }
+        // An ordinary move from where it is now: it can be undone, and is shared like any other.
+        internal static bool MoveToRecovery(string key, out string error)
+        {
+            if (!TryRecoveryTarget(key, out var row, out var target, out _, out _, out error)) return false;
+            if (ProtectedConflictKeys.Contains(ObjectKey(row.sceneId, row.objectId)))
+            { error = "A teammate moved it too. Choose between the two in the TeamForge window."; return false; }
+            if (row.desired.HasRectLayout != target.transform is RectTransform)
+            { error = "It is no longer the same kind of object."; return false; }
+            if (!DiscardRecovery(key, out error)) return false;
+            Undo.RecordObject(target.transform, "Move to Preserved Pose");
+            row.desired.WritePose(target.transform);
+            if (PrefabUtility.IsPartOfPrefabInstance(target)) PrefabUtility.RecordPrefabInstancePropertyModifications(target.transform);
+            KeptPoses.Moved.Add(target);
+            return true;
+        }
         internal static bool ResubmitRecovery(string key, long reviewedRevision, out string error)
         {
             if (!TryRecoveryTarget(key, out var row, out var target, out var shared, out var revision, out error)) return false;
