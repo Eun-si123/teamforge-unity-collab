@@ -1031,7 +1031,7 @@ namespace EunSung.TeamForge.Tests
                 var handle = PrefabUtility.GetPrefabInstanceHandle(target);
                 var source = handle == null ? null : new SerializedObject(handle).FindProperty("m_SourcePrefab");
                 Debug.Log($"DIAG broken '{target.name}' missing {PrefabUtility.IsPrefabAssetMissing(target)} {PrefabUtility.GetPrefabInstanceStatus(target)} id {GlobalObjectId.GetGlobalObjectIdSlow(target)} " +
-                    $"source {(source == null ? "none" : GlobalObjectId.GetGlobalObjectIdSlow(source.objectReferenceInstanceIDValue).ToString())} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(target)}'");
+                    $"source {(source == null ? "none" : "some")} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(target)}'");
             }
         }
 
