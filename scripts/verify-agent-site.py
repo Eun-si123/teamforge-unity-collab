@@ -10,7 +10,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
 BASE_URL = "https://eun-si123.github.io/teamforge-unity-collab/"
 SOCIAL_IMAGE_URL = BASE_URL + "assets/teamforge-social-preview.jpg"
@@ -72,6 +72,74 @@ def verify_html_links(site_root: Path, relative: str) -> None:
         raise SystemExit(f"generated HTML page is missing expected semantic/search markup: {relative}")
     for url in re.findall(r'(?:href|src)="(https?://[^"]+)"', html_text):
         require_url(site_root, url, relative)
+
+
+# Read the emitted artifacts independently of the link generator. A generator
+# and its parity check may agree perfectly while both point at missing files.
+MARKDOWN_LINK_TARGET = re.compile(r"\]\(\s*(?:<([^>\n]+)>|([^\s()]+))(?:\s+[^)]*)?\)")
+MARKDOWN_REFERENCE_TARGET = re.compile(r"^ {0,3}\[[^\]\n]+\]:\s*(?:<([^>\n]+)>|([^\s]+))")
+MARKDOWN_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+MARKDOWN_INLINE_CODE = re.compile(r"(?P<ticks>`+).*?(?P=ticks)")
+
+
+def markdown_targets(text: str):
+    fence = None
+    for number, line in enumerate(text.splitlines(), 1):
+        marker = MARKDOWN_FENCE.match(line)
+        if marker:
+            token, rest = marker.groups()
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence) and not rest.strip():
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        line = MARKDOWN_INLINE_CODE.sub("", line)
+        reference = MARKDOWN_REFERENCE_TARGET.match(line)
+        matches = [reference] if reference else MARKDOWN_LINK_TARGET.finditer(line)
+        for match in matches:
+            yield number, match[1] or match[2]
+
+
+def verify_markdown_outputs(site_root: Path) -> tuple[int, int]:
+    site_root = site_root.resolve()
+    base = urlsplit(BASE_URL)
+    paths = sorted(site_root.rglob("index.md"))
+    if not paths:
+        raise SystemExit("no generated Markdown pages to verify")
+    checked = 0
+    errors = []
+    for source in paths:
+        relative = source.relative_to(site_root).as_posix()
+        for line, target in markdown_targets(source.read_text(encoding="utf-8")):
+            # External links, mail links, and document-only anchors are not
+            # project-site file existence checks. Never fetch external sites here.
+            raw = urlsplit(target)
+            if not raw.path:
+                continue
+            resolved = urlsplit(urljoin(BASE_URL + relative, target))
+            if resolved.scheme not in {"http", "https"} or resolved.netloc != base.netloc:
+                continue
+            if not resolved.path.startswith(base.path):
+                # An explicit host-root URL may be deliberate (e.g. robots.txt).
+                # Relative links generated for a project document must not escape it.
+                if not raw.netloc and not raw.scheme and not raw.path.startswith("/"):
+                    errors.append(f"{relative}:{line} escapes the project site: {target}")
+                continue
+            checked += 1
+            decoded = unquote(resolved.path[len(base.path):])
+            candidate = (site_root / decoded).resolve()
+            if not candidate.is_relative_to(site_root):
+                errors.append(f"{relative}:{line} escapes the generated site: {target}")
+                continue
+            if candidate.is_dir():
+                candidate = candidate / "index.html"
+            if not candidate.is_file() or candidate.stat().st_size == 0:
+                errors.append(f"{relative}:{line} missing/empty generated target: {target}")
+    if errors:
+        raise SystemExit(f"Generated Markdown has {len(errors)} invalid local link(s):\n" + "\n".join(errors[:15]))
+    return len(paths), checked
 
 
 def verify_homepage_search_copy(site_root: Path, project: dict[str, object]) -> None:
@@ -169,6 +237,7 @@ def verify_sitemap(site_root: Path) -> int:
         BASE_URL + "changelog/",
         BASE_URL + "security/",
         BASE_URL + "release-contract.json",
+        BASE_URL + "published-candidate.json",
     }
     missing_urls = sorted(required_urls - urls.keys())
     if missing_urls:
@@ -206,6 +275,9 @@ def verify_release_identity(
     if deployed_release != repository_release:
         raise SystemExit("deployed release-contract.json differs from the source-controlled release contract")
 
+    if (site_root / "published-candidate.json").read_bytes() != (repo_root / "builds/published-candidate.json").read_bytes():
+        raise SystemExit("published-candidate.json differs from the archived package identity")
+
     expected_fields = {
         "version": repository_release.get("productVersion"),
         "releaseId": repository_release.get("releaseId"),
@@ -231,6 +303,7 @@ def verify_release_identity(
     if documentation.get("releaseContract") != BASE_URL + "release-contract.json":
         raise SystemExit("project.json does not expose the canonical Pages release-contract URL")
     required_doc_routes = {
+        "publishedCandidate": "published-candidate.json",
         "howItWorks": "how-it-works.txt",
         "engineeringGuide": "engineering-guide.txt",
         "documentationGuide": "documentation-guide.txt",
@@ -345,6 +418,7 @@ def main() -> None:
         verify_html_links(site_root, relative)
 
     sitemap_url_count = verify_sitemap(site_root)
+    markdown_pages, markdown_links = verify_markdown_outputs(site_root)
 
     llms = (site_root / "llms.txt").read_text(encoding="utf-8")
     for needle in (
@@ -370,7 +444,8 @@ def main() -> None:
         f"Verified agent site: {len(required)} required outputs, "
         f"{len(tracked)} tracked repository files, {sitemap_url_count} sitemap URLs, "
         "release identity, propagated canonical docs, generated HTML docs, homepage search copy, "
-        "social preview metadata, and internal links."
+        f"social preview metadata, and internal links; {markdown_pages} Markdown pages / "
+        f"{markdown_links} generated local targets verified."
     )
 
 

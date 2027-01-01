@@ -2,6 +2,10 @@
 
 Use this page to find the **one document that owns the kind of information you need** before opening historical reports. For agents, start with [root AGENTS.md](../AGENTS.md) (scope/risk router); use this index only when the document owner is unclear. [CODEMAP.md](../CODEMAP.md) maps questions to implementation and tests, not a second status or policy source.
 
+- **Test the Windows preview** — check [compatibility](compatibility.md), [known limitations](STATUS.md) and the [packaged build guide](deployment.md).
+- **Work from source** — follow the [fresh-clone steps](SOURCE.md#fresh-clone-quick-start), then choose a [Test Lab scenario](TEST_LAB.md).
+- **Resume shared work** — compare [open PRs](https://github.com/Eun-si123/teamforge-unity-collab/pulls) and [running checks](https://github.com/Eun-si123/teamforge-unity-collab/actions) with the [overlap check](AGENT_OPERATIONS.md#2-coordinate-independent-agents). A trial branch can have active checks without an open PR.
+
 ## Agent and repository governance
 
 Before an AI coding agent or automated assistant makes meaningful repository/GitHub mutations, read **[AGENT_GOVERNANCE.md](AGENT_GOVERNANCE.md)**. It defines read-before-write, canonical ownership, mutation scope, post-write verification, governance self-modification, and evidence/claim boundaries.
@@ -52,7 +56,7 @@ Run `npm run validate:docs` after documentation changes. The normal `npm test` p
 | How does TeamForge work end to end when I host, join, transfer, edit, reconnect, or recover? | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) / [한국어](HOW_IT_WORKS.ko.md) |
 | What works now? What is blocked? What still needs validation? | [STATUS.md](STATUS.md) |
 | What exact product/runtime/protocol/release selections are current? | [`../release-contract.json`](../release-contract.json) |
-| What exact packaged build/hash is current or superseded? | [`../builds/README.md`](../builds/README.md) + GitHub Release SHA-256 |
+| What exact packaged build/hash is current or superseded? | [Published candidate metadata](../builds/published-candidate.json) and [build history](../builds/README.md) + GitHub Release SHA-256 |
 | How is the current system structured? | [architecture.md](architecture.md) |
 | Why was an architecture decision made? | [architecture-decisions.md](architecture-decisions.md) |
 | What is planned next/later? | [ROADMAP.md](ROADMAP.md) |

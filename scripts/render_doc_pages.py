@@ -528,6 +528,7 @@ def add_routes(project: dict[str, object], registry: dict[str, object]) -> None:
     documentation = project.setdefault("documentation", {})
     if not isinstance(documentation, dict):
         raise RuntimeError("project.json documentation must be an object")
+    documentation["publishedCandidate"] = BASE_URL + "published-candidate.json"
     for page in PAGES:
         documentation[page["project_key"]] = BASE_URL + route_for(page)
 
@@ -605,8 +606,13 @@ def verify_outputs(site_root: Path, registry: dict[str, object]) -> None:
 
 
 def render_doc_pages(site_root: Path, project: dict[str, object]) -> None:
-    for source, output in (("site/docs-hub.json", "docs-index.txt"), ("site/about.md", "about.txt"), ("docs/compatibility.md", "compatibility.txt")):
-        (site_root / output).write_text((repo_root() / source).read_text(encoding="utf-8"), encoding="utf-8")
+    for source, output in (
+        ("site/docs-hub.json", "docs-index.txt"),
+        ("site/about.md", "about.txt"),
+        ("docs/compatibility.md", "compatibility.txt"),
+        ("builds/published-candidate.json", "published-candidate.json"),
+    ):
+        (site_root / output).write_bytes((repo_root() / source).read_bytes())
     registry = load_registry(repo_root())
     # Registry-owned mirrors are generated from their maintained source every build.
     for locale in locales(registry, published_only=True):

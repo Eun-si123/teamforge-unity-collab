@@ -133,4 +133,96 @@ class SharedReadingDesign(unittest.TestCase):
         self.assertIn('.site-home', homepage)
         self.assertNotIn('.site-reading', homepage)
 
+
+class MarkdownAlternates(unittest.TestCase):
+    def test_pages_alternates_use_the_document_registry_and_work_from_nested_routes(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from build_homepage_locales import BASE_URL, load_registry
+        from llms_v2 import build_mirrors
+        from render_doc_pages import PAGES, document_path, document_variants, localized_metadata, route_for
+
+        root = Path(__file__).resolve().parent.parent
+        registry = load_registry(root)
+        with TemporaryDirectory() as folder:
+            site = Path(folder)
+
+            def stage(route, name, source):
+                (site / route).mkdir(parents=True, exist_ok=True)
+                (site / route / "index.html").write_text("<html></html>", encoding="utf-8")
+                target = site / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((root / source).read_bytes())
+
+            stage("", "readme.txt", "README.md")
+            stage("ko/", "readme.ko.txt", "README.ko.md")
+            for page in PAGES:
+                route = route_for(page)
+                for locale in document_variants(registry, route):
+                    meta = localized_metadata(page, locale, route)
+                    stage(document_path(registry, locale, route), meta["source"], meta["repo_source"])
+
+            alternates = build_mirrors(root, site, check_only=False)
+            self.assertEqual(set(alternates), {p.relative_to(site).as_posix() for p in site.rglob("index.html")})
+            self.assertIn(f"]({BASE_URL}status/index.md)", (site / "index.md").read_text(encoding="utf-8"))
+            self.assertIn(f"]({BASE_URL}release-contract.json)",
+                          (site / "compatibility/index.md").read_text(encoding="utf-8"))
+            for prefix in ("", "ko/"):
+                hub = (site / prefix / "docs/index.md").read_text(encoding="utf-8")
+                self.assertTrue(hub.startswith("# "))
+                self.assertIn(f"]({BASE_URL}{prefix}status/)", hub)
+                self.assertIn(f"]({BASE_URL}{prefix}compatibility/)", hub)
+            self.assertEqual((site / "readme.txt").read_bytes(), (root / "README.md").read_bytes())
+            build_mirrors(root, site, check_only=True)
+            (site / "ko/docs/index.md").write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "drifted"):
+                build_mirrors(root, site, check_only=True)
+
+    def test_prose_links_keep_fragments_and_leave_examples_and_remote_targets_alone(self):
+        from llms_v2 import markdown_links
+        from doc_markdown import REPOSITORY_URL
+        examples = "`[x](demo.md)`\n```md\n[x](demo.md)\n```\n[local](#test) [web](https://example.org/a)\n[mail](mailto:a@example.org) [external](//example.org/a)\n"
+        sample = "[docs](../docs/) [task](TEST_LAB.md#test) ![image](../demo.gif)\n" + examples
+        actual = markdown_links(sample, "docs/SOURCE.md", {})
+        self.assertEqual(actual, f"[docs]({REPOSITORY_URL}/tree/main/docs) "
+                         f"[task]({REPOSITORY_URL}/blob/main/docs/TEST_LAB.md#test) "
+                         "![image](https://raw.githubusercontent.com/Eun-si123/teamforge-unity-collab/main/demo.gif)\n" + examples)
+
+class GeneratedMarkdownLinkIntegrity(unittest.TestCase):
+    def test_independent_output_checker_rejects_missing_target_and_escaped_relative_path(self):
+        import importlib.util
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        module_path = Path(__file__).resolve().parent / "verify-agent-site.py"
+        spec = importlib.util.spec_from_file_location("verify_agent_site", module_path)
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            docs = root / "ko" / "docs"
+            docs.mkdir(parents=True)
+            target = root / "status"
+            target.mkdir()
+            (target / "index.html").write_text("Status")
+            (target / "index.md").write_text("# Status")
+            mirror = docs / "index.md"
+            body = (
+                "[relative](../../status/index.md)\n"
+                "[absolute](" + verifier.BASE_URL + "status/)\n"
+                "[external](https://example.org/missing)\n"
+                "[anchor](#heading)\n"
+                "`[example](missing.md)`\n"
+                "```md\n[example](missing.md)\n```\n"
+                "[demo]: ../../status/index.md\n"
+            )
+            mirror.write_text(body)
+            self.assertEqual(verifier.verify_markdown_outputs(root), (2, 3))
+            for bad in ("[missing](missing.md)", "[missing](" + verifier.BASE_URL + "missing.md)",
+                        "[escape](../../../other.md)", "[empty](../../status/empty.md)"):
+                with self.subTest(bad=bad):
+                    (target / "empty.md").write_text("")
+                    mirror.write_text(body + bad)
+                    with self.assertRaisesRegex(SystemExit, "invalid local link"):
+                        verifier.verify_markdown_outputs(root)
+
 if __name__ == '__main__': unittest.main()

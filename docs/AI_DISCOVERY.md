@@ -1,6 +1,6 @@
 # TeamForge AI/search discovery strategy
 
-Date: 2026-08-30
+Originally written 2026-08-30
 
 This document records why TeamForge exposes current project facts through several retrieval paths while keeping the repository as the canonical source.
 
@@ -55,6 +55,8 @@ The discovery system follows the repository documentation architecture instead o
 
 The generated GitHub Pages site provides ordinary HTML for high-value current material:
 
+- `/docs/` (generated from the shared navigation data)
+- `/compatibility/`
 - `/status/`
 - `/how-it-works/`
 - `/architecture/`
@@ -65,7 +67,7 @@ The generated GitHub Pages site provides ordinary HTML for high-value current ma
 - `/changelog/`
 - `/security/`
 
-These pages are generated from repository Markdown mirrors rather than hand-maintained separately. `/source/` is specifically the **source checkout/build/validation workflow**, not a substitute for `CODEMAP.md`.
+The guides are generated from repository Markdown. The documentation hub uses the same navigation data for HTML and Markdown. `/source/` is specifically the **source checkout/build/validation workflow**, not a substitute for `CODEMAP.md`.
 
 The homepage also exposes current lifecycle/release/source identity in visible text and links users toward the current documentation layers.
 
@@ -83,7 +85,7 @@ Common documents are copied to stable plain-text endpoints such as:
 - `documentation-guide.txt`
 - `architecture-overview.txt`
 
-For pages that have a generated HTML route, the Pages build also emits a clean Markdown page variant using the route-local `index.md` form, for example:
+For rendered guides, the hub and homepages with a README mirror, Pages also emits a clean Markdown page variant using the route-local `index.md` form, for example:
 
 - `/index.md`
 - `/status/index.md`
@@ -93,7 +95,7 @@ For pages that have a generated HTML route, the Pages build also emits a clean M
 - `/ko/status/index.md`
 - `/ko/how-it-works/index.md`
 
-The plain-text endpoint, HTML page, and Markdown page variant come from the same canonical source. The Markdown variants are generated outputs, not a second hand-maintained documentation tree.
+The `.txt` mirrors preserve source text, including repository-relative paths. Use the advertised `index.md` for navigation from Pages. Its prose links resolve to generated documents or repository files, and the hub renders its navigation JSON as links. The HTML route registry also drives these variants.
 
 ### 3. Structured metadata
 
@@ -102,6 +104,7 @@ The plain-text endpoint, HTML page, and Markdown page variant come from the same
 - product/release identity copied from `release-contract.json`;
 - lifecycle/status summary derived from `STATUS.md`;
 - exact Pages source commit;
+- `documentation.publishedCandidate`, a link to a byte-for-byte copy of [the published package record](../builds/published-candidate.json) with its own source commit;
 - module roles;
 - current documentation and localized-documentation routes.
 
@@ -221,7 +224,8 @@ The discovery system is intentionally tested instead of relying on a checklist t
 - H2 file-list sections without nested H3+ headings;
 - Markdown-link-only entries inside H2 resource sections;
 - existence of all internal TeamForge Pages links referenced by `llms.txt`;
-- exact content parity between route-local `index.md` variants and their generated source mirrors;
+- exact parity with the Markdown regenerated from each source and the route registry;
+- independent generated Markdown local-target existence verification, including relative links, images and reference destinations; this does not claim that external URLs or search indexing were verified;
 - `rel="describedby"` discovery on generated HTML;
 - `rel="alternate" type="text/markdown"` only where a real page Markdown variant exists;
 - prevention of the older ambiguous `sitemap.md`-as-page-alternate behavior.
@@ -260,6 +264,12 @@ TeamForge uses IndexNow as a best-effort search freshness notification after suc
 After each successful `main` Pages push, the IndexNow workflow compares source changes against the previous successful Pages push and selects only the affected **indexable HTML routes** using the sitemap builder's canonical source-to-route mapping. Shared HTML assets and renderers trigger a conservative notification of all indexable pages; unrelated Unity/runtime edits and preview-only locales trigger none. If no previous successful deployment is available, it bootstraps all indexable HTML routes. XML/TXT sitemaps, JSON metadata and RSS/Atom feeds are deliberately **not** submitted as IndexNow page URLs; they remain available for normal discovery. This is source-aware change selection rather than byte-for-byte rendered-HTML comparison. The workflow logs the exact selected URLs and makes no IndexNow API call when the selection is empty.
 
 IndexNow is not evidence that a search engine crawled, indexed, ranked, or immediately refreshed a page.
+
+### Check discovery at the right address
+
+Inspect the [deployed sitemap](https://eun-si123.github.io/teamforge-unity-collab/sitemap.xml). The Pages build replaces the static site copy using `scripts/build-sitemap.py`. The [locale registry](../site/i18n/locales.json) controls which translations appear there. Published previews marked `noindex` remain available through the language menu.
+
+The project-path `robots.txt` is a readable file under this repository's Pages prefix. [RFC 9309 §2.3](https://www.rfc-editor.org/rfc/rfc9309#section-2.3) places crawler rules at the **host root**, outside this project path. Check that URL separately. [Sitemap submission is a hint](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap), and successful retrieval alone cannot establish indexing.
 
 ### Public search-engine diagnostics and incident reports
 

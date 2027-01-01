@@ -7,8 +7,15 @@ import argparse
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
-BASE_URL = "https://eun-si123.github.io/teamforge-unity-collab/"
+from build_homepage_locales import BASE_URL, REPOSITORY_URL, load_registry, locales
+from doc_markdown import FENCE_RE, resolve_link
+from render_doc_pages import (
+    PAGES, document_path, document_variants, locale_documents, localized_metadata, route_for,
+)
+
+RAW_URL = REPOSITORY_URL.replace("github.com", "raw.githubusercontent.com") + "/main/"
 HEAD_START = "<!-- teamforge-llms-v2:start -->"
 HEAD_END = "<!-- teamforge-llms-v2:end -->"
 SEMANTIC_SITEMAP_ALTERNATE = (
@@ -19,23 +26,6 @@ SEMANTIC_SITEMAP_RELATED = (
     f'<link rel="related" type="text/markdown" href="{BASE_URL}sitemap.md" '
     'title="TeamForge semantic sitemap">'
 )
-
-DEFAULT_PAGE_SOURCES = {
-    "docs/": "docs-index.txt",
-    "compatibility/": "compatibility.txt",
-    "about/": "about.txt",
-    "contributing/": "contributing.txt",
-    "": "readme.txt",
-    "status/": "status.txt",
-    "how-it-works/": "how-it-works.txt",
-    "architecture/": "architecture-overview.txt",
-    "source/": "source.txt",
-    "test-lab/": "test-lab.txt",
-    "engineering/": "engineering-guide.txt",
-    "documentation/": "documentation-guide.txt",
-    "changelog/": "changelog.txt",
-    "security/": "security.txt",
-}
 
 LLMS_LINK_RE = re.compile(
     r"^- \[[^\]]+\]\(([^)]+)\)(?:: .+)?$"
@@ -63,55 +53,75 @@ def remove_marker_block(text: str) -> str:
     return text
 
 
-def load_registry(repo_root: Path) -> dict[str, object]:
-    path = repo_root / "site/i18n/locales.json"
-    if not path.is_file():
-        raise RuntimeError(f"missing locale registry: {path}")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not isinstance(data.get("locales"), list):
-        raise RuntimeError("site/i18n/locales.json has an invalid structure")
-    return data
+def page_sources(registry: dict, site_root: Path):
+    """Use the same routes, source files and translations as the HTML renderer."""
+    routes = {route_for(page) for page in PAGES}
+    for locale in locales(registry, published_only=True):
+        extra = locale_documents(locale).keys() - routes
+        if extra:
+            raise RuntimeError(f"unrecognized localized document routes: {sorted(extra)}")
+        suffix = "" if locale["code"] == registry["defaultLocale"] else "." + locale["code"]
+        name = f"readme{suffix}.txt"
+        if not suffix or (site_root / name).is_file():
+            yield locale["path"], {"source": name, "repo_source": f"README{suffix}.md"}, locale
+    for page in PAGES:
+        route = route_for(page)
+        for locale in document_variants(registry, route):
+            meta = localized_metadata(page, locale, route)
+            path = document_path(registry, locale, route)
+            if not path or path.startswith("/") or not path.endswith("/"):
+                raise RuntimeError(f"invalid document route: {path!r}")
+            yield path, dict(meta, slug=page["slug"]), locale
 
 
-def page_source_map(repo_root: Path, site_root: Path) -> dict[str, str]:
-    """Return generated HTML route -> generated Markdown-source mirror."""
-    sources = dict(DEFAULT_PAGE_SOURCES)
-    registry = load_registry(repo_root)
-    default_locale = str(registry.get("defaultLocale") or "en")
+def hub_markdown(data: dict, heading: str, locale: dict) -> str:
+    """The hub source is navigation data, not a Markdown document."""
+    routes = {REPOSITORY_URL + "/blob/main/" + p["repo_source"]: route_for(p) for p in PAGES}
 
-    for raw_locale in registry["locales"]:
-        if not isinstance(raw_locale, dict) or not bool(raw_locale.get("publish", False)):
-            continue
+    def link(item):
+        path = routes.get(item["href"], item["href"])
+        spec = locale.get("documents", {}).get(path)
+        url = path if path.startswith("https://") else BASE_URL + (spec["path"] if spec else path)
+        return f"[{item['label']}]({url})"
 
-        code = str(raw_locale.get("code") or "")
-        locale_path = str(raw_locale.get("path") or "")
-        if code and code != default_locale and locale_path:
-            homepage_source = f"readme.{code}.txt"
-            if (site_root / homepage_source).is_file():
-                sources[locale_path] = homepage_source
+    lines = ["# " + heading]
+    for group in data["groups"]:
+        lines.extend(["", "## " + group["heading"], ""])
+        lines.extend(f"- {link(item)} — {item['description']}" for item in group["links"])
+    if data.get("languageShortcut"):
+        lines.extend(["", data["languageShortcut"]])
+    for section in data["sections"]:
+        lines.extend(["", "## " + section["heading"]])
+        for paragraph in section["paragraphs"]:
+            lines.extend(["", " · ".join(map(link, paragraph))])
+    return "\n".join(lines) + "\n"
 
-        documents = raw_locale.get("documents") or {}
-        if not isinstance(documents, dict):
-            raise RuntimeError(f"locale {code or '<unknown>'} documents must be an object")
 
-        for source_route, raw_spec in documents.items():
-            if not isinstance(raw_spec, dict):
-                raise RuntimeError(
-                    f"locale {code or '<unknown>'} document {source_route!r} must be an object"
-                )
-            route = str(raw_spec.get("path") or "")
-            source = str(raw_spec.get("source") or "")
-            if not route or not route.endswith("/") or route.startswith("/"):
-                raise RuntimeError(
-                    f"locale {code or '<unknown>'} has invalid document route: {route!r}"
-                )
-            if not source:
-                raise RuntimeError(
-                    f"locale {code or '<unknown>'} document {source_route!r} has no source"
-                )
-            sources[route] = source
+# Match this site's inline Markdown syntax, including badges inside links.
+INLINE_TARGET = re.compile(r"`[^`\n]*`|(?P<opener>!\[[^\]\n]*\]\(|\]\()(?P<url>[^\s()]+)\)")
 
-    return sources
+
+def markdown_links(text: str, source: str, variants: dict[str, str]) -> str:
+    """Rebase repository-relative prose links when moving a document to Pages."""
+    def replace(match: re.Match[str]) -> str:
+        target = match["url"]
+        if not target or target.startswith(("#", "/", "?")) or urlsplit(target).scheme:
+            return match[0]
+        url = resolve_link(target, source)
+        if match["opener"].startswith("!"):
+            url = url.replace(REPOSITORY_URL + "/blob/main/", RAW_URL, 1)
+        # Keep fragments on the original document, where the heading IDs belong.
+        return match["opener"] + variants.get(url, url) + ")"
+
+    result = []
+    fenced = False
+    for line in text.splitlines(keepends=True):
+        if FENCE_RE.match(line):
+            fenced = not fenced
+            result.append(line)
+        else:
+            result.append(line if fenced else INLINE_TARGET.sub(replace, line))
+    return "".join(result)
 
 
 def mirror_path(site_root: Path, route: str) -> Path:
@@ -131,7 +141,15 @@ def build_mirrors(
     """Build Markdown page variants and return HTML-relative-path -> Markdown URL."""
     alternate_by_html: dict[str, str] = {}
 
-    for route, source_name in page_source_map(repo_root, site_root).items():
+    pages = list(page_sources(load_registry(repo_root), site_root))
+    variants = {
+        REPOSITORY_URL + "/blob/main/" + meta["repo_source"]: BASE_URL + route + "index.md"
+        for route, meta, _ in pages
+    }
+    for name in ("release-contract.json", "builds/published-candidate.json"):
+        variants[REPOSITORY_URL + "/blob/main/" + name] = BASE_URL + Path(name).name
+    for route, meta, locale in pages:
+        source_name = meta["source"]
         source = site_root / source_name
         html = html_path(site_root, route)
         destination = mirror_path(site_root, route)
@@ -144,6 +162,10 @@ def build_mirrors(
             )
 
         content = source.read_text(encoding="utf-8")
+        if meta.get("slug") == "docs":
+            content = hub_markdown(json.loads(content), meta["heading"], locale)
+        else:
+            content = markdown_links(content, meta["repo_source"], variants)
         if check_only:
             if not destination.is_file():
                 raise RuntimeError(f"llms.txt v2 Markdown mirror is missing: {destination}")
