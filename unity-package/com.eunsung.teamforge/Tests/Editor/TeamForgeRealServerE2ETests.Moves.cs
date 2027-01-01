@@ -50,7 +50,8 @@ namespace EunSung.TeamForge.Tests
                     {
                         if (selects) Selection.activeGameObject = pebbles[step % count];
                         Move(step % count, round * 10f + 1f + step / count);
-                        for (var end = EditorApplication.timeSinceStartup + 0.05; EditorApplication.timeSinceStartup < end;) yield return null;
+                        // Faster than anyone selects, and within what the server takes from one Editor.
+                        for (var end = EditorApplication.timeSinceStartup + (selects ? 0.12 : 0.05); EditorApplication.timeSinceStartup < end;) yield return null;
                     }
                     Selection.activeObject = null;
                     string Left() => string.Join(", ", ids.Where((id, index) => Mathf.Abs(teammate.Rows[id].localPosition.z - round * 10f - 2f) > 0.01f)
@@ -157,7 +158,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(IsTold(), Is.False);
                 if (!takesIt) Move(2f);
                 yield return Until(() => IsThereAt(takesIt ? 5f : 2f), "the move");
-                Assert.That(TeamForgeTransformSyncService.RecoveryRows().Any(row => row.objectId == id), Is.False);
+                yield return Until(() => !TeamForgeTransformSyncService.RecoveryRows().Any(row => row.objectId == id), "the answer, after which there is no draft of it");
                 yield return live.UntilSameAsServer(GameObject.Find("Marble").scene);
             }
         }
