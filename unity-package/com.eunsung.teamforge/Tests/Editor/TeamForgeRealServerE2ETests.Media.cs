@@ -133,7 +133,7 @@ namespace EunSung.TeamForge.Tests
 
         // As downloaded models come: Unity looks for the colors and the picture only when it imports the model.
         [UnityTest]
-        public IEnumerator RealServer_AModelHasItsColorsAndPictureHowever([Values] bool isModelFirst)
+        [Category("Trial")] public IEnumerator RealServer_AModelHasItsColorsAndPictureHowever([Values] bool isModelFirst)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
