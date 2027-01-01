@@ -644,22 +644,32 @@ namespace EunSung.TeamForge
             _missingSource = default;
             PrefabParts.Sources.Clear();
             PrefabParts.Built.Clear();
-            Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
-            // A Prefab without parts has no order to tell. Someone may have put some into it since.
-            bool HasNewParts(TeamForgeHierarchyState root, GameObject asset) => string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
-                TeamForgeConnectionService.PrefabSourceOrderAvailable && asset != null && asset.transform.childCount != 0 &&
-                !(partsByParent ??= PartsByParent(rows)).ContainsKey(root.ObjectId);
+            var parts = new Lazy<Dictionary<string, List<TeamForgeHierarchyState>>>(() => PartsByParent(rows));
             foreach (var row in rows)
             {
                 if (string.IsNullOrEmpty(row.PrefabAssetGuid)) continue;
                 var asset = AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid));
-                if ((string.IsNullOrEmpty(row.PrefabSourceOrderHash) ? HasNewParts(row, asset) : PrefabSourceOrderHash(asset) != row.PrefabSourceOrderHash) &&
+                if ((string.IsNullOrEmpty(row.PrefabSourceOrderHash) ? HasNewParts(row, asset, parts) : PrefabSourceOrderHash(asset) != row.PrefabSourceOrderHash) &&
                     TeamForgeNewAssets.TakeWaiting(row.PrefabAssetGuid)) break;
             }
-            if (!TryValidateMarkedPrefabOverrides(rows, out error)) return false;
-            // Before any materialization or sibling mutation, refuse unknown
-            // tags or static bits among the Prefab rows. Do not reinterpret a
-            // serialized layer index as a named layer on a divergent Project.
+            if (!TryValidateMarkedPrefabOverrides(rows, out error) || !CanTakePrefabSettings(rows, out error)) return false;
+            foreach (var root in rows)
+                if (!string.IsNullOrEmpty(root.PrefabAssetGuid) && !(TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing)
+                    ? IsInstanceOfRow(root, existing, parts, out error) : CanBuildRow(root, parts, out error))) return false;
+            return true;
+        }
+
+        // A Prefab without parts has no order to tell. Someone may have put some into it since.
+        private static bool HasNewParts(TeamForgeHierarchyState root, GameObject asset, Lazy<Dictionary<string, List<TeamForgeHierarchyState>>> parts) =>
+            string.IsNullOrEmpty(root.PrefabSourceOrderHash) && TeamForgeConnectionService.PrefabSourceOrderAvailable &&
+            asset != null && asset.transform.childCount != 0 && !parts.Value.ContainsKey(root.ObjectId);
+
+        // Before any materialization or sibling mutation, refuse unknown
+        // tags or static bits among the Prefab rows. Do not reinterpret a
+        // serialized layer index as a named layer on a divergent Project.
+        private static bool CanTakePrefabSettings(List<TeamForgeHierarchyState> rows, out string error)
+        {
+            error = string.Empty;
             foreach (var row in rows)
             {
                 var rootRow = !string.IsNullOrEmpty(row.PrefabAssetGuid);
@@ -688,90 +698,92 @@ namespace EunSung.TeamForge
                     return false;
                 }
             }
-            foreach (var root in rows)
+            return true;
+        }
+
+        private static bool IsInstanceOfRow(TeamForgeHierarchyState root, GameObject existing,
+            Lazy<Dictionary<string, List<TeamForgeHierarchyState>>> parts, out string error)
+        {
+            error = string.Empty;
+            // A logical ID alone is not proof that the local instance
+            // still uses the shared asset (including legacy rows).
+            var existingPath = PrefabUtility.IsOutermostPrefabInstanceRoot(existing)
+                ? PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(existing) : null;
+            // Unpacked here, or given another Prefab, without a connection:
+            // it is shared anew as soon as the Scene is merged.
+            if (RejoinsScene(root.SceneId) && PrefabLinkOf(existing) is { } link && IsAnotherPrefab(root, link)) return true;
+            if (!IsSourceHere(root.PrefabAssetGuid) && (string.IsNullOrEmpty(existingPath) || PrefabUtility.IsPrefabAssetMissing(existing)))
             {
-                if (string.IsNullOrEmpty(root.PrefabAssetGuid)) continue;
-                if (TeamForgeObjectIdentity.TryResolveGameObject(root.ObjectId, out var existing))
+                error = MissesSource(root, root.PrefabAssetGuid);
+                return false;
+            }
+            if (string.IsNullOrEmpty(existingPath) ||
+                !string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
+            {
+                error = $"Local object '{existing.name}' no longer uses the shared Prefab ({ShortId(root.PrefabAssetGuid)}). " +
+                    "Keep a copy of local edits, then open a Scene with the matching Prefab instance before rejoining.";
+                return false;
+            }
+            // Modern rows additionally retain the source-order witness
+            // from placement, so a same-GUID reorder still fails closed.
+            var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
+            if (string.IsNullOrEmpty(root.PrefabSourceOrderHash))
+            {
+                if (HasNewParts(root, existingAsset, parts) && TeamForgeNewAssets.IsChangedInSession(existingPath)) NoteOutdated(root, parts.Value, null);
+                return true;
+            }
+            if (existingAsset != null && PrefabSourceOrderHash(existingAsset) == root.PrefabSourceOrderHash)
+            {
+                // The file of the Scene may not know yet which of its parts is which.
+                PrefabShapeMatches(existingAsset.transform, root.ObjectId, parts.Value, root.PrefabRemoved, string.Empty);
+                return true;
+            }
+            if (MissingSourceIn(root.PrefabAssetGuid) is { } lacking)
+            {
+                error = MissesSource(root, lacking);
+                return false;
+            }
+            // One changed during this Session is about to be renewed.
+            if (existingAsset == null || !TeamForgeNewAssets.IsChangedInSession(existingPath))
+            {
+                error = $"The source order of the shared Prefab '{existing.name}' differs in this Project. " +
+                    "Keep a copy of local edits, then restore the matching Prefab before rejoining.";
+                return false;
+            }
+            NoteOutdated(root, parts.Value, null);
+            return true;
+        }
+
+        private static bool CanBuildRow(TeamForgeHierarchyState root, Lazy<Dictionary<string, List<TeamForgeHierarchyState>>> parts, out string error)
+        {
+            error = string.Empty;
+            var path = AssetDatabase.GUIDToAssetPath(root.PrefabAssetGuid);
+            var asset = string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            if (asset == null || PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.NotAPrefab ||
+                PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.MissingAsset)
+            {
+                error = MissesSource(root, root.PrefabAssetGuid);
+                return false;
+            }
+            if (!PrefabShapeMatches(asset.transform, root.ObjectId, parts.Value, root.PrefabRemoved, string.Empty) ||
+                (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
+                 PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash))
+            {
+                if (MissingSourceIn(root.PrefabAssetGuid) is { } lacking)
                 {
-                    // A logical ID alone is not proof that the local instance
-                    // still uses the shared asset (including legacy rows).
-                    var existingPath = PrefabUtility.IsOutermostPrefabInstanceRoot(existing)
-                        ? PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(existing) : null;
-                    // Unpacked here, or given another Prefab, without a connection:
-                    // it is shared anew as soon as the Scene is merged.
-                    if (RejoinsScene(root.SceneId) && PrefabLinkOf(existing) is { } link && IsAnotherPrefab(root, link)) continue;
-                    if (!IsSourceHere(root.PrefabAssetGuid) && (string.IsNullOrEmpty(existingPath) || PrefabUtility.IsPrefabAssetMissing(existing)))
-                    {
-                        error = MissesSource(root, root.PrefabAssetGuid);
-                        return false;
-                    }
-                    if (string.IsNullOrEmpty(existingPath) ||
-                        !string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
-                    {
-                        error = $"Local object '{existing.name}' no longer uses the shared Prefab ({ShortId(root.PrefabAssetGuid)}). " +
-                            "Keep a copy of local edits, then open a Scene with the matching Prefab instance before rejoining.";
-                        return false;
-                    }
-                    // Modern rows additionally retain the source-order witness
-                    // from placement, so a same-GUID reorder still fails closed.
-                    var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
-                    if (string.IsNullOrEmpty(root.PrefabSourceOrderHash))
-                    {
-                        if (HasNewParts(root, existingAsset) && TeamForgeNewAssets.IsChangedInSession(existingPath)) NoteOutdated(root, partsByParent, null);
-                        continue;
-                    }
-                    if (existingAsset != null && PrefabSourceOrderHash(existingAsset) == root.PrefabSourceOrderHash)
-                    {
-                        // The file of the Scene may not know yet which of its parts is which.
-                        partsByParent ??= PartsByParent(rows);
-                        PrefabShapeMatches(existingAsset.transform, root.ObjectId, partsByParent, root.PrefabRemoved, string.Empty);
-                        continue;
-                    }
-                    if (MissingSourceIn(root.PrefabAssetGuid) is { } lacking)
-                    {
-                        error = MissesSource(root, lacking);
-                        return false;
-                    }
-                    // One changed during this Session is about to be renewed.
-                    if (existingAsset == null || !TeamForgeNewAssets.IsChangedInSession(existingPath))
-                    {
-                        error = $"The source order of the shared Prefab '{existing.name}' differs in this Project. " +
-                            "Keep a copy of local edits, then restore the matching Prefab before rejoining.";
-                        return false;
-                    }
-                    partsByParent ??= PartsByParent(rows);
-                    NoteOutdated(root, partsByParent, null);
-                    continue;
-                }
-                partsByParent ??= PartsByParent(rows);
-                var path = AssetDatabase.GUIDToAssetPath(root.PrefabAssetGuid);
-                var asset = string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameObject>(path);
-                if (asset == null || PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.NotAPrefab ||
-                    PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.MissingAsset)
-                {
-                    error = MissesSource(root, root.PrefabAssetGuid);
+                    error = MissesSource(root, lacking);
                     return false;
                 }
-                if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent, root.PrefabRemoved, string.Empty) ||
-                    (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
-                     PrefabSourceOrderHash(asset) != root.PrefabSourceOrderHash))
+                // Someone changed the Prefab while a teammate placed it. What is
+                // built from it here is renewed for everyone, as the others are.
+                if ((!string.IsNullOrEmpty(root.PrefabSourceOrderHash) || HasNewParts(root, asset, parts)) && TeamForgeNewAssets.IsChangedInSession(path))
                 {
-                    if (MissingSourceIn(root.PrefabAssetGuid) is { } lacking)
-                    {
-                        error = MissesSource(root, lacking);
-                        return false;
-                    }
-                    // Someone changed the Prefab while a teammate placed it. What is
-                    // built from it here is renewed for everyone, as the others are.
-                    if ((!string.IsNullOrEmpty(root.PrefabSourceOrderHash) || HasNewParts(root, asset)) && TeamForgeNewAssets.IsChangedInSession(path))
-                    {
-                        NoteOutdated(root, partsByParent, asset.transform);
-                        continue;
-                    }
-                    error = $"This Project's copy of Prefab '{asset.name}' differs from the one a teammate placed. " +
-                        "Update the Project to the Session's version before rejoining.";
-                    return false;
+                    NoteOutdated(root, parts.Value, asset.transform);
+                    return true;
                 }
+                error = $"This Project's copy of Prefab '{asset.name}' differs from the one a teammate placed. " +
+                    "Update the Project to the Session's version before rejoining.";
+                return false;
             }
             return true;
         }
