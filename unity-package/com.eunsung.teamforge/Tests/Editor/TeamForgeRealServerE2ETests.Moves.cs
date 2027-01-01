@@ -134,31 +134,35 @@ namespace EunSung.TeamForge.Tests
                     marble.localPosition = new Vector3(0f, 0f, z);
                     Undo.FlushUndoRecordObjects();
                 }
-                Selection.activeGameObject = GameObject.Find("Marble");
-                Move(3f);
-                yield return Until(() => IsThereAt(3f) && !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "the first move");
-                // Nothing gets there any more, and this Editor does not know that yet.
-                live.Drop().MoveNext();
-                Move(5f);
-                yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to be gone");
-                yield return live.LeaveAndReopen();
-                yield return live.Connect("ci-draft");
-                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeTransformSyncService.HasMovesToSend, "the Session");
-                Assert.That(IsThereAt(3f) && GameObject.Find("Marble").transform.localPosition.z == 3f, Is.True);
-                var draft = TeamForgeTransformSyncService.RecoveryRows().Single(row => row.objectId == id && row.needsReview);
-                Assert.That(draft.desired.LocalPosition.z, Is.EqualTo(5f));
+                // It is said again when it happens again.
+                foreach (var from in new[] { 0f, 10f })
+                {
+                    Selection.activeGameObject = GameObject.Find("Marble");
+                    Move(from + 3f);
+                    yield return Until(() => IsThereAt(from + 3f) && !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "the first move");
+                    // Nothing gets there any more, and this Editor does not know that yet.
+                    live.Drop().MoveNext();
+                    Move(from + 5f);
+                    yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to be gone");
+                    yield return live.LeaveAndReopen();
+                    yield return live.Connect("ci-draft");
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeTransformSyncService.HasMovesToSend, "the Session");
+                    Assert.That(IsThereAt(from + 3f) && GameObject.Find("Marble").transform.localPosition.z == from + 3f, Is.True);
+                    var draft = TeamForgeTransformSyncService.RecoveryRows().Single(row => row.objectId == id && row.needsReview);
+                    Assert.That(draft.desired.LocalPosition.z, Is.EqualTo(from + 5f));
 
-                // Another move waits for the decision, and the window says so.
-                Move(1f);
-                bool IsTold() => TeamForgeDifferences.Items.Any(item => item.key.StartsWith("draft of ", StringComparison.Ordinal));
-                yield return Until(IsTold, "the notice");
-                Assert.That(IsThereAt(3f), Is.True);
-                var isDone = takesIt ? TeamForgeTransformSyncService.MoveToRecovery(draft.Key, out var error) : TeamForgeTransformSyncService.DiscardRecovery(draft.Key, out error);
-                Assert.That(isDone, Is.True, error);
-                Assert.That(IsTold(), Is.False);
-                if (!takesIt) Move(2f);
-                yield return Until(() => IsThereAt(takesIt ? 5f : 2f), "the move");
-                yield return Until(() => !TeamForgeTransformSyncService.RecoveryRows().Any(row => row.objectId == id), "the answer, after which there is no draft of it");
+                    // Another move waits for the decision, and the window says so.
+                    Move(from + 1f);
+                    bool IsTold() => TeamForgeDifferences.Items.Any(item => item.key.StartsWith("draft of ", StringComparison.Ordinal));
+                    yield return Until(IsTold, "the notice");
+                    Assert.That(IsThereAt(from + 3f), Is.True);
+                    var isDone = takesIt ? TeamForgeTransformSyncService.MoveToRecovery(draft.Key, out var error) : TeamForgeTransformSyncService.DiscardRecovery(draft.Key, out error);
+                    Assert.That(isDone, Is.True, error);
+                    Assert.That(IsTold(), Is.False);
+                    if (!takesIt) Move(from + 2f);
+                    yield return Until(() => IsThereAt(from + (takesIt ? 5f : 2f)), "the move");
+                    yield return Until(() => !TeamForgeTransformSyncService.RecoveryRows().Any(row => row.objectId == id), "the answer, after which there is no draft of it");
+                }
                 yield return live.UntilSameAsServer(GameObject.Find("Marble").scene);
             }
         }

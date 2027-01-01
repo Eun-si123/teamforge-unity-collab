@@ -311,7 +311,7 @@ namespace EunSung.TeamForge
                     $"'{target.name}'은(는) 공유되지 않고 있어요. 전에 옮겼다가 팀원에게 못 보낸 위치가 남아 있어요. Window → TeamForge → Session Recovery에서 그 위치로 옮기거나 그 기록을 버리면 다시 공유돼요.");
                 return true;
             }
-            TeamForgeDifferences.Remove("draft of " + key);
+            TeamForgeAssetEditService.TakeBack("draft of " + key);
             if (TargetFor(target) is { } tracked)
             {
                 // Moved and selected in one step, so tracking took it for the shared pose.

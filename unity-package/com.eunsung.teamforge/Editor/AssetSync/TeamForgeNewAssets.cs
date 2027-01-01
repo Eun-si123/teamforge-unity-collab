@@ -103,10 +103,10 @@ namespace EunSung.TeamForge
         // Prefabs and models with an instance in a shared Scene that is not open here.
         private static readonly HashSet<string> AfterScene = new HashSet<string>(StringComparer.Ordinal);
 
-        // Hierarchy edits wait for these: they can use what is on its way.
         // For the report of a test that waited in vain.
         internal static string Pending => $"files to send {string.Join(", ", ToSend.ConvertAll(AssetDatabase.GUIDToAssetPath))}, " +
             $"sent {string.Join(", ", new List<(string Guid, string Text, string Contents)>(SentByRequest.Values).ConvertAll(sent => AssetDatabase.GUIDToAssetPath(sent.Guid)))}";
+        // Hierarchy edits wait for these: they can use what is on its way.
         internal static bool HasUnsent => TeamForgeConnectionService.AssetFilesAvailable && (ToSend.Count != 0 || SentByRequest.Count != 0);
 
         internal static void Clear()

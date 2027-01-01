@@ -501,7 +501,7 @@ namespace EunSung.TeamForge
             if (_transformRecovery.TryGet(key, out var row) && HasPendingTransformForObject(row.sceneId, row.objectId))
             { error = "Wait for the pending result or disconnect before discarding its recovery intent."; return false; }
             var removed = _transformRecovery.Remove(key, out error);
-            if (removed && row != null) TeamForgeDifferences.Remove("draft of " + ObjectKey(row.sceneId, row.objectId));
+            if (removed && row != null) TeamForgeAssetEditService.TakeBack("draft of " + ObjectKey(row.sceneId, row.objectId));
             RaiseChanged(); return removed;
         }
         internal static bool ExportRecovery(string path, out string error)
