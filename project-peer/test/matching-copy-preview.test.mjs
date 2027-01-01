@@ -17,6 +17,7 @@ import { createInvite, saveInvite } from "../src/invite.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { SwarmDownloader } from "../src/swarm-downloader.mjs";
 import { uniqueManifestChunks } from "../src/manifest.mjs";
+import { materializeProjectFiles } from "../src/managed-project.mjs";
 import { prepareMatchingCopyCache, previewMatchingProjectCopy } from "../src/matching-copy-preview.mjs";
 import { UNITY_DESCRIPTOR_RELATIVE_PATH, unityProjectDescriptorFromBaseline } from "../src/unity-project-descriptor.mjs";
 import { cleanup, createUnityProject, publicationFixture, temporaryRoot } from "./helpers.mjs";
@@ -25,10 +26,10 @@ const CHUNK = 65_536;
 const ASSET = "Assets/Mesh.bin";
 const VERSION = "ProjectSettings/ProjectVersion.txt";
 
-async function fixture(t) {
+async function fixture(t, tail = Buffer.alloc(0)) {
   const root = await temporaryRoot();
   t.after(() => cleanup(root));
-  const original = Buffer.concat([Buffer.alloc(CHUNK, 1), Buffer.alloc(CHUNK, 2)]);
+  const original = Buffer.concat([Buffer.alloc(CHUNK, 1), Buffer.alloc(CHUNK, 2), tail]);
   const f = await publicationFixture(root, {
     baselineRevision: 7,
     assetFiles: { [ASSET]: original, "Assets/SameChunk.bin": original.subarray(0, CHUNK) },
@@ -338,7 +339,10 @@ test("the real CLI reuses a completely matching 80 MiB project without content d
 test("a signed BOM-prefixed Unity version survives real CLI matching-copy reuse and activation", { timeout: 25_000 }, t =>
   assertMatchingCopyCli(t, false, "\uFEFFm_EditorVersion: 6000.3.21f1 \t\r\nm_EditorVersionWithRevision: 6000.3.21f1 (fixture)\r\n"));
 
-async function assertMatchingCopyCli(t, large, marker, edit = true) {
+test("the live CLI completes from a longer donor without transferring its suffix or granting implicit trust", { timeout: 25_000 }, t =>
+  assertMatchingCopyCli(t, false, undefined, false, true));
+
+async function assertMatchingCopyCli(t, large, marker, edit = true, append = false) {
   const root = await temporaryRoot();
   t.after(() => cleanup(root));
   const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
@@ -374,6 +378,7 @@ async function assertMatchingCopyCli(t, large, marker, edit = true) {
   const changed = Buffer.from(original);
   changed[chunkSize] = 23;
   if (edit) await writeFile(path.join(donor, ASSET), changed);
+  if (append) await filesystem.truncate(path.join(donor, ASSET), original.length + 1024 * 1024);
   const donorBefore = await snapshot(donor);
   const invitePath = path.join(root, "invite.json");
   await saveInvite(invitePath, createInvite({
@@ -393,6 +398,10 @@ async function assertMatchingCopyCli(t, large, marker, edit = true) {
     assert.equal(result.matchingCopy.missingChunkCount, edit ? 1 : 0);
     assert.equal(result.matchingCopy.state, "matching_copy_preview");
     assert.equal(result.matchingCopy.unscannedFileCount, undefined);
+    if (append) {
+      assert.equal(result.matchingCopy.matchingFileCount, publication.manifest.totalFiles - 1);
+      assert.equal(result.matchingCopy.missingOrChangedFileCount, 1);
+    }
     if (large) assert.ok(result.matchingCopy.copiedChunkBytes >= oversized.length);
     return error.code === 3 && result.state === "AwaitingTrust" && !result.activePath &&
       result.matchingCopy.copiedChunkCount > 0 && !error.stdout.includes(donor);
@@ -630,4 +639,92 @@ test("streamed reuse rechecks the exact donor descriptor before copying the seco
   }), { code: "matching_copy_identity_mismatch" });
   assert.equal(writes, 1);
   assert.equal(JSON.parse(await readFile(descriptorPath, "utf8")).baselineRevision, local.baselineRevision + 1);
+});
+
+test("streamed signed prefix reuse preserves edited copies and transfers only absent signed chunks", async t => {
+  const tail = Buffer.alloc(19, 3);
+  const { options, original, root, hostStore } = await fixture(t, tail);
+  const { descriptor, manifest, selectedProjectRoot } = options;
+  const sessionId = randomUUID();
+  const transferToken = createTransferToken();
+  const server = new DirectTransferServer({ host: "127.0.0.1", port: 0, projectUuid: descriptor.projectUuid,
+    sessionId, descriptor, manifest, store: hostStore, transferToken });
+  const { endpoint } = await server.start();
+  t.after(() => server.stop());
+  const mesh = path.join(selectedProjectRoot, ASSET);
+  for (const [mode, expected] of [["one-extra-byte", 0], ["long-suffix", 0],
+    ["edited-prefix", CHUNK], ["truncated-tail", tail.length]]) {
+    await t.test(mode, async () => {
+      const bytes = Buffer.from(original);
+      if (mode === "edited-prefix") bytes[CHUNK] ^= 1;
+      await writeFile(mesh, bytes);
+      await filesystem.truncate(mesh, mode === "truncated-tail" ? bytes.length - 1 :
+        mode === "one-extra-byte" ? bytes.length + 1 : bytes.length + 1024 * 1024);
+      const before = await snapshot(selectedProjectRoot);
+      const common = { ...options, maximumScanBytes: manifest.totalBytes };
+      if (mode !== "truncated-tail") await assert.rejects(previewMatchingProjectCopy(common),
+        { code: "matching_copy_scan_limit" }); // The pure preview is still a strict whole-file scan.
+      const managedRoot = path.join(root, "guest-" + mode);
+      const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+      await mkdir(cache.root, { recursive: true });
+      const report = await prepareMatchingCopyCache({ ...common, managedRoot, cache, maximumBufferedBytes: CHUNK,
+        streamRemaining: true, isSelectedBaselineCurrent: () => true });
+      const result = await new SwarmDownloader({ store: cache }).download({
+        seeds: [{ id: "seed", endpoint, transferToken }], manifest, sessionId });
+      t.diagnostic(mode + ": transferred " + result.transferredBytes + " bytes; " +
+        report.matchingFileCount + "/" + manifest.totalFiles + " exact files");
+      assert.equal(result.transferredBytes, expected);
+      assert.equal(result.peers[0].chunkAttempts, expected ? 1 : 0);
+      assert.equal(report.matchingFileCount, manifest.totalFiles - 1);
+      assert.equal(report.missingOrChangedFileCount, 1);
+      assert.equal(report.missingChunkBytes, expected);
+      const destination = path.join(managedRoot, "materialized");
+      await materializeProjectFiles(destination, manifest, cache);
+      assert.deepEqual(await readFile(path.join(destination, ASSET)), original);
+      assert.deepEqual(await snapshot(selectedProjectRoot), before);
+    });
+  }
+});
+
+test("the signed Unity version cannot be accepted as only a prefix", async t => {
+  const { options, root } = await fixture(t);
+  const managedRoot = path.join(root, "guest-version");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  await filesystem.appendFile(path.join(options.selectedProjectRoot, VERSION), "\n");
+  await assert.rejects(prepareMatchingCopyCache({ ...options, maximumScanBytes: options.manifest.totalBytes,
+    managedRoot, cache, maximumBufferedBytes: CHUNK, streamRemaining: true, isSelectedBaselineCurrent: () => true }),
+    { code: "matching_copy_version_mismatch" });
+  assert.deepEqual(await readdir(cache.root), []);
+});
+
+test("both receive passes stop reading the selected asset at the signed byte boundary", async t => {
+  const { options, original, root } = await fixture(t, Buffer.alloc(19, 4));
+  const mesh = path.join(options.selectedProjectRoot, ASSET);
+  await filesystem.truncate(mesh, original.length + 1024 * 1024);
+  const managedRoot = path.join(root, "guest");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  const open = filesystem.open;
+  const endByPass = [];
+  filesystem.open = async (name, ...args) => {
+    const handle = await open(name, ...args);
+    if (name !== mesh) return handle;
+    const index = endByPass.push(0) - 1;
+    const read = handle.read.bind(handle);
+    handle.read = async (buffer, offset, length, position) => {
+      endByPass[index] = Math.max(endByPass[index], position + length);
+      return read(buffer, offset, length, position);
+    };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  try {
+    await prepareMatchingCopyCache({ ...options, managedRoot, cache, maximumScanBytes: options.manifest.totalBytes,
+      maximumBufferedBytes: CHUNK, streamRemaining: true, isSelectedBaselineCurrent: () => true });
+    assert.deepEqual(endByPass, [original.length, original.length]);
+  } finally {
+    filesystem.open = open;
+    syncBuiltinESMExports();
+  }
 });

@@ -32,7 +32,7 @@ export async function previewMatchingProjectCopy(options) {
 
 async function inspectMatchingProjectCopy({
   selectedProjectRoot, expectedBaseline, trustedOwnerKeyId, descriptor, manifest, maximumScanBytes, signal,
-} = {}, maximumBufferedBytes = 0, hasVerifiedChunk, writeVerifiedChunk, probeWhenFull = false) {
+} = {}, maximumBufferedBytes = 0, hasVerifiedChunk, writeVerifiedChunk, streamRemaining = false) {
   throwIfDownloadCancelled(signal);
   const pin = expectedBaseline ? { ...expectedBaseline } : null;
   if (!Number.isSafeInteger(maximumScanBytes) || maximumScanBytes < 1 ||
@@ -97,7 +97,7 @@ async function inspectMatchingProjectCopy({
       return;
     }
     const fits = buffer.length <= maximumBufferedBytes - bufferedBytes;
-    if (!fits && !probeWhenFull) return;
+    if (!fits && !streamRemaining) return;
     if (hasVerifiedChunk && await hasVerifiedChunk(hash, buffer.length)) {
       // Reserve the limited donor buffer for bytes the Guest does not already have.
       // The downloader rechecks the cache before relying on a chunk.
@@ -111,14 +111,15 @@ async function inspectMatchingProjectCopy({
   let scanned, unscannedPaths;
   try {
     ({ files: scanned, unscannedPaths } = await scanMatchingManifestFiles({
-      projectRoot, paths: new Set(target.files.map(file => file.path)), chunkSize: target.chunkSize,
-      maximumScanBytes, store, signal,
+      projectRoot, pathSizes: new Map(target.files.map(file => [file.path, file.size])), chunkSize: target.chunkSize,
+      maximumScanBytes, store, signal, reuseSignedPrefixes: streamRemaining,
       requiredPathForPartialScan: maximumBufferedBytes > 0 || writeVerifiedChunk ? VERSION_PATH : undefined,
     }));
   } catch (error) {
     throwIfDownloadCancelled(signal);
     if (writeError) throw writeError;
-    if (error?.code === "matching_copy_scan_limit" || error?.code === "download_cancelled") throw error;
+    if (error?.code === "matching_copy_scan_limit" || error?.code === "download_cancelled" ||
+        error?.code === "matching_copy_version_mismatch") throw error;
     fail("matching_copy_scan_failed", "The selected Project could not be safely scanned within the existing publication limits.");
   }
   throwIfDownloadCancelled(signal);
@@ -261,7 +262,7 @@ export async function prepareMatchingCopyCache({
     // independently matched to the signed manifest and written to the separate
     // cache, never the source project. No whole-project allocation or size cutoff.
     buffered.clear();
-    ({ preview } = await inspectMatchingProjectCopy(options, 0, undefined, writeChunk));
+    ({ preview } = await inspectMatchingProjectCopy(options, 0, undefined, writeChunk, streamRemaining));
   }
   await check();
   return Object.freeze({ ...preview, copiedChunkCount, copiedChunkBytes });

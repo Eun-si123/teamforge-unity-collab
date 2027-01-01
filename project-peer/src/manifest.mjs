@@ -152,6 +152,8 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, sign
   } catch {
     fail("source_changed", "Source file could not be safely opened while building the manifest.");
   }
+  // A donor prefix can supply signed chunks, never the identity of a longer file.
+  const end = Math.min(size, file.donorReadLimit ?? size);
   const fileHasher = createHash("sha256");
   const chunks = [];
   let offset = 0;
@@ -163,9 +165,9 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, sign
     if (!sameSourceIdentity(discovered, opened)) {
       fail("source_changed", "Source file changed before hashing.");
     }
-    while (offset < size) {
+    while (offset < end) {
       signal?.throwIfAborted();
-      const length = Math.min(chunkSize, size - offset);
+      const length = Math.min(chunkSize, end - offset);
       const buffer = Buffer.allocUnsafe(length);
       let filled = 0;
       while (filled < length) {
@@ -201,7 +203,7 @@ async function hashFile(file, chunkSize, store, projectRoot, canonicalRoot, sign
       if (!operationFailed) fail("source_changed", "Source file could not be safely closed after hashing.");
     }
   }
-  return manifestFile(file, size, fileHasher.digest("hex"), chunks);
+  return manifestFile(file, size, end === size ? fileHasher.digest("hex") : null, chunks);
 }
 
 export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles, signal) {
@@ -237,16 +239,28 @@ export async function assertEmbeddedPackageCoverage(projectRoot, manifestFiles, 
 // Ordinary discovery still enumerates the tree and inspects JSON/package metadata.
 // The byte budget bounds hashing, not those discovery reads or wall time.
 export async function scanMatchingManifestFiles({
-  projectRoot, paths, chunkSize, maximumScanBytes, store, signal, requiredPathForPartialScan,
+  projectRoot, pathSizes, chunkSize, maximumScanBytes, store, signal, requiredPathForPartialScan, reuseSignedPrefixes = false,
 }) {
   throwIfDownloadCancelled(signal);
   validateChunkSize(chunkSize);
   const discovery = await discoverProjectContent(projectRoot, signal);
   throwIfDownloadCancelled(signal);
   assertPortableSourceTree(discovery.files);
-  const selected = discovery.files.filter(file => paths.has(file.path));
+  const selected = discovery.files.filter(file => pathSizes.has(file.path));
+  if (reuseSignedPrefixes) {
+    const version = selected.find(file => file.path === requiredPathForPartialScan);
+    if (!version || version.sourceIdentity.size !== BigInt(pathSizes.get(version.path))) {
+      fail("matching_copy_version_mismatch", "The selected Unity version file differs from the signed Baseline.");
+    }
+  }
+  const readSize = file => {
+    const actual = file.sourceIdentity.size;
+    if (!reuseSignedPrefixes) return actual;
+    const signed = BigInt(pathSizes.get(file.path));
+    return actual < signed ? actual : signed;
+  };
   const budget = BigInt(maximumScanBytes);
-  const size = selected.reduce((total, file) => total + file.sourceIdentity.size, 0n);
+  const size = selected.reduce((total, file) => total + readSize(file), 0n);
   let plan = selected;
   const unscannedPaths = new Set();
   if (size > budget) {
@@ -260,7 +274,7 @@ export async function scanMatchingManifestFiles({
     let remaining = budget - required.sourceIdentity.size;
     for (const file of selected) {
       if (file === required) continue;
-      const bytes = file.sourceIdentity.size;
+      const bytes = readSize(file);
       if (bytes > remaining) {
         unscannedPaths.add(file.path);
       } else {
@@ -272,7 +286,8 @@ export async function scanMatchingManifestFiles({
   const root = path.resolve(projectRoot);
   const files = [];
   for (const file of plan) {
-    files.push(await hashFile(file, chunkSize, store, root, discovery.canonicalRoot, signal));
+    const source = reuseSignedPrefixes ? { ...file, donorReadLimit: pathSizes.get(file.path) } : file;
+    files.push(await hashFile(source, chunkSize, store, root, discovery.canonicalRoot, signal));
   }
   throwIfDownloadCancelled(signal);
   await assertProjectContentUnchanged(projectRoot, discovery, signal);
