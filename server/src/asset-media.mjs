@@ -76,6 +76,8 @@ const KINDS = [
   { path: /\.spriteatlas$/i, importer: "NativeFormatImporter", isKind: isAtlas },
   // Lines of plain text, with nothing they have to begin with.
   { path: /\.(?:obj|dae)$/i, importer: "ModelImporter", isKind: isPlainText },
+  // The colors and pictures of an .obj.
+  { path: /\.mtl$/i, importer: "DefaultImporter", isKind: isPlainText },
   { path: /\.asset$/i, importer: "NativeFormatImporter", isKind: isData },
   { path: /\.[to]tf$/i, importer: "TrueTypeFontImporter", isKind: startsWith("\0\x01\0\0", "true", "OTTO", "ttcf") },
   // Whatever is in these is only read, by the Project's own scripts or for the graphics card.

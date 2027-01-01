@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
@@ -289,6 +290,7 @@ namespace EunSung.TeamForge
                 }
             }
             finally { Importing.Clear(); }
+            ImportModelsAgain(written);
             var done = EditorApplication.timeSinceStartup;
             _nextImportWhileMoreComes = done + Math.Min(LongestImportPause, (done - now) * WorkPerImport);
             foreach (var wanted in written)
@@ -318,6 +320,31 @@ namespace EunSung.TeamForge
             if (isModelReplaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             TeamForgeSceneEnvironment.ShowBakedAgain(paths);
             if (paths.Count != 0) TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
+        }
+
+        // A model can be here before its pictures, or the .mtl file with its colors. Unity imported it without them then.
+        private static void ImportModelsAgain(List<Wanted> written)
+        {
+            var names = new List<byte[]>();
+            // A model uses the picture itself, so only a new one matters. What an .mtl file says is in the imported model.
+            foreach (var wanted in written)
+                if (TeamForgeMediaFiles.IsPicture(wanted.File.path) ? wanted.Own == null : TeamForgeMediaFiles.IsColors(wanted.File.path))
+                    names.Add(Encoding.UTF8.GetBytes(Path.GetFileName(wanted.File.path)));
+            if (names.Count == 0) return;
+            try
+            {
+                foreach (var guid in new List<string>(InSession))
+                {
+                    var path = AssetDatabase.GUIDToAssetPath(guid);
+                    if (!TeamForgeMediaFiles.NamesOthers(path) || !TeamForgeNewAssets.IsHere(guid) || new FileInfo(path).Length > MaximumNamingBytes) continue;
+                    var model = File.ReadAllBytes(path);
+                    if (!names.Exists(name => model.AsSpan().IndexOf(name) >= 0)) continue;
+                    Importing.Add(guid);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+            finally { Importing.Clear(); }
         }
 
         // Unity would ask what to do with them. An object that waits for a model cannot wait longer.

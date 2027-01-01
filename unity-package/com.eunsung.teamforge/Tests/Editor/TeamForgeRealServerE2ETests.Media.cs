@@ -131,6 +131,47 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As downloaded models come: Unity looks for the colors and the picture only when it imports the model.
+        [UnityTest]
+        public IEnumerator RealServer_AModelHasItsColorsAndPictureHowever([Values] bool isModelFirst)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-model-colors");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                var name = "Rock" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var folder = TemporaryFolder + "/" + name;
+                var picture = new Texture2D(4, 4);
+                (string Name, byte[] Bytes, string Importer)[] files =
+                {
+                    (name + ".obj", Encoding.ASCII.GetBytes($"mtllib {name}.mtl\no Rock\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Stone\nf 1/1 2/2 3/3\n"), "ModelImporter"),
+                    (name + ".mtl", Encoding.ASCII.GetBytes($"newmtl Stone\nKd 1 0 0\nmap_Kd {name}.png\n"), "DefaultImporter"),
+                    (name + ".png", picture.EncodeToPNG(), "TextureImporter"),
+                };
+                UnityEngine.Object.DestroyImmediate(picture);
+                if (!isModelFirst) Array.Reverse(files);
+                foreach (var file in files)
+                {
+                    var guid = Guid.NewGuid().ToString("N");
+                    teammate.MakeMedia(guid, folder + "/" + file.Name, file.Bytes, $"fileFormatVersion: 2\nguid: {guid}\n{file.Importer}:\n  userData: \n");
+                    yield return Until(() => AssetDatabase.GUIDToAssetPath(guid) == folder + "/" + file.Name && File.Exists(folder + "/" + file.Name) && !TeamForgeNewAssets.HasUnsent, file.Name);
+                }
+                Material Stone() => AssetDatabase.LoadAllAssetsAtPath($"{folder}/{name}.obj").OfType<Material>().FirstOrDefault(material => material.name == "Stone");
+                yield return Until(() => Stone() is { } stone && stone != null && stone.mainTexture != null, "the picture on the model");
+                Assert.That(teammate.Refusals, Is.Empty);
+
+                // The same from here.
+                var (mine, text) = (NewFile("Moss.mtl", Encoding.ASCII.GetBytes("newmtl Moss\nKd 0 1 0\n")), "newmtl Moss\nKd 0 1 0\n");
+                yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(mine)) != null, "my colors");
+                Assert.That(Encoding.ASCII.GetString(teammate.ContentsOf(AssetDatabase.AssetPathToGUID(mine))), Is.EqualTo(text));
+                AssetDatabase.DeleteAsset(mine);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
         // The Coordinator checks the same.
         [TestCase("Assets/A.PNG", ExpectedResult = true)]
         [TestCase("Assets/\uC18C\uB9AC/step 1.wav", ExpectedResult = true)]
@@ -139,6 +180,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/a.psb", ExpectedResult = true)]
         [TestCase("Assets/a.glb", ExpectedResult = true)]
         [TestCase("Assets/a.gltf", ExpectedResult = false)]
+        [TestCase("Assets/a.mtl", ExpectedResult = true)]
         [TestCase("Assets/a.ase", ExpectedResult = true)]
         [TestCase("Assets/a.blend", ExpectedResult = false)]
         [TestCase("Assets/a.png.meta", ExpectedResult = false)]
@@ -208,6 +250,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Tint.shader", TintShader)]
         [TestCase("Tint.hlsl", "#define TINT 1")]
         [TestCase("Intro.mp4", "\0\0\0\u0018ftypmp42\0\0\0\0mp42isom")]
+        [TestCase("Rock.mtl", "newmtl Stone\nKd 1 0 0\n")]
         [TestCase("Chair.dae", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\"/>\n")]
         [TestCase("Tint.compute", "#pragma kernel Main\n[numthreads(1,1,1)] void Main() {}\n")]
         [TestCase("Star.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\"><rect width=\"16\" height=\"16\" fill=\"#ff0000\"/></svg>\n")]

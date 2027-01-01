@@ -36,6 +36,8 @@ namespace EunSung.TeamForge
         // Another program, such as a virus scanner, can have a file open for a moment.
         private const int MaximumTries = 10;
         internal const int MaximumSeenBytes = 1048576;
+        // Of a model that is looked through for the names of its pictures.
+        private const long MaximumNamingBytes = 268435456;
         private const int BytesInMegabyte = 1048576;
         // Kept when scripts compile or the connection drops, to go on from there.
         private const string Folder = "Library/TeamForge/Media";

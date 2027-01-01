@@ -58,6 +58,7 @@ namespace EunSung.TeamForge
             { ".mov", new[] { Video } },
             { ".webm", new[] { Video } },
             { ".avi", new[] { Video } },
+            { Colors, new[] { "DefaultImporter" } },
             { ".spriteatlasv2", new[] { "SpriteAtlasImporter" } },
             { ".spriteatlas", new[] { "NativeFormatImporter" } },
             { ".shader", new[] { "ShaderImporter" } },
@@ -81,6 +82,8 @@ namespace EunSung.TeamForge
             { Actions, new[] { Scripted, "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}" } },
         };
 
+        // Of an .obj, with the names of its pictures.
+        private const string Colors = ".mtl";
         private const string Actions = ".inputactions";
         // Then Unity writes a C# script from it, to a place under Assets that is
         // given from there or from the folder of the file.
@@ -114,6 +117,12 @@ namespace EunSung.TeamForge
 
         // One that a Scene can have instances of.
         internal static bool IsModel(string path) => Patterns.Model.IsMatch(path) || Patterns.Layered.IsMatch(path) || Patterns.Gltf.IsMatch(path);
+
+        internal static bool IsPicture(string path) => Patterns.Texture.IsMatch(path);
+        internal static bool IsColors(string path) => ExtensionOf(path).Equals(Colors, StringComparison.OrdinalIgnoreCase);
+
+        // One that names the pictures and colors beside it, which Unity looks for only when it imports the model.
+        internal static bool NamesOthers(string path) => Patterns.Model.IsMatch(path);
 
         internal static bool IsData(string path) => Patterns.Data.IsMatch(path);
 
@@ -261,6 +270,7 @@ namespace EunSung.TeamForge
                         (head.Length > 64 && Array.Exists(new[] { 20, 48 }, at => Patterns.UnityVersion.IsMatch(Encoding.ASCII.GetString(head, at, Math.Min(32, head.Length - at)))));
                 case "TrueTypeFontImporter":
                     return Starts(head, "\0\u0001\0\0") || Starts(head, "true") || Starts(head, "OTTO") || Starts(head, "ttcf");
+                case "DefaultImporter":
                 case "VisualEffectImporter":
                 case "MonoImporter":
                 case "AssemblyDefinitionImporter":
