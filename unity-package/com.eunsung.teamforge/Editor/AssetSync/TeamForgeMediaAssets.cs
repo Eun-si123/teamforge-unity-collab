@@ -418,7 +418,12 @@ namespace EunSung.TeamForge
             var stamp = TeamForgeMediaFiles.StampOf(path);
             if (!isNew && Stamps.TryGetValue(guid, out var before) && before == stamp) return true;
             Stamps[guid] = stamp;
-            if (isNew) Fresh.Add(guid);
+            if (isNew)
+            {
+                Fresh.Add(guid);
+                // Out of the trash again, it is listed again when it cannot be shared.
+                Notices.Remove(guid);
+            }
             TeamForgeNewAssets.SetOnlyHere(guid, true);
             if (Fresh.Contains(guid) || Shared.ContainsKey(guid) || ToGet.ContainsKey(guid)) Noted.Add(guid);
             else if (Unknown.Add(guid)) NotShared(guid, path, TeamForgeNewAssets.ChangedTooSoon);
