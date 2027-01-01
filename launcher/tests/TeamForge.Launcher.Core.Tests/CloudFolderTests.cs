@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using TeamForge.Launcher.Core;
 
 /// <summary>A folder that a sync app keeps, made the way OneDrive makes one, is no link. A junction still is.</summary>
@@ -12,7 +13,14 @@ internal static class CloudFolderTests
             !CloudFolder.IsCloudTag(0x8000001B), "a junction, a symbolic link, nothing, a store app alias");
         GuestDirectoryTagCases();
         if (!OperatingSystem.IsWindows()) return;
+        await RunWindowsAsync();
+    }
 
+    // The guarded native portion includes synchronous callbacks which the
+    // analyzer cannot infer inherit the outer platform guard.
+    [SupportedOSPlatform("windows")]
+    private static async Task RunWindowsAsync()
+    {
         var root = Path.Combine(Path.GetTempPath(), "tf-cloud-" + Guid.NewGuid().ToString("N"));
         var synced = Path.Combine(root, "OneDrive");
         var project = Path.Combine(synced, "Desktop", "Launcher");

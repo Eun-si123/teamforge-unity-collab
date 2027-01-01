@@ -155,13 +155,37 @@ export function validateCSharpSource(source, file, root) {
 // Kept in the source-testable contract so packaging does not discover drift
 // only after building the Windows binaries. Scope this to the online Active
 // launch, not the separate offline-open operation.
+// The online handoff now commits through the shared native startup lease.
+// Check the actual two source owners, not the superseded inline start call.
+export function assertVerifiedActiveLaunchWiringContract(source, policy, storage) {
+  const begin = source.indexOf("private async Task TryOpenUnityAsync()");
+  const end = source.indexOf("private static string UnknownStartupMessage()", begin);
+  assert(begin >= 0 && end > begin, "WP4 Active launch route must exist.");
+  const body = removeCSharpStringsAndComments(source.slice(begin, end));
+  assert.match(body, /_unityLaunchOperations\.ValidateActive\([\s\S]*RequireCurrentOnlineProjectAsync\(sourceProject, operation\.Token\)[\s\S]*_unityLaunchOperations\.RefreshHandoff\(sourceProject, operation\.Token\)[\s\S]*_unityLaunchOperations\.PrepareActive\(launchProject, operation\.Token\)[\s\S]*UnityLaunchPolicy\.CommitOnlineWindowsAsync\(launchProject, editor, preparedPath,\s*_pendingAccessCode,[\s\S]*_unityLaunchOperations\.AcquireLaunchLease, _unityLaunchOperations\.StartProcess, operation\.Token\);\s*started = true;[\s\S]*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);/u,
+    "WP4 must validate, prepare, commit the selected revision through the native lease, then retire the access code.");
+  assert.match(removeCSharpStringsAndComments(source), /Process\.Start, InspectLocalAsync, WindowsPrivateStorage\.AcquireGuestLaunchLease\);/u,
+    "WP4 production must supply the real process and native lease.");
+  const policyBody = removeCSharpStringsAndComments(policy);
+  assert.match(policyBody, /CommitOnlineWindowsAsync\(VerifiedActiveProject project,[\s\S]*CommitPreparedWindowsAsync\(new VerifiedExistingProject\(project\.ProjectsRoot, project\.ActivePath,[\s\S]*project\.LauncherStateRoot, project\.DescriptorSha256, editor, prepared, project, authenticationToken,\s*inspect, acquire, start, cancellationToken\)\)/u,
+    "WP4 online commit must bind project, descriptor, editor and code to the shared boundary.");
+  assert.match(policyBody, /using var lease = acquire\(selected, stateRoot\);[\s\S]*RequireCurrentOnlineProjectAsync\(online, cancellationToken\);[\s\S]*InspectSelectedRevisionAsync\(selected, inspect, cancellationToken\);[\s\S]*if \(descriptor != expectedDescriptor \|\| \(online is not null && !isCurrent\)\)[\s\S]*Sha256FileAsync\(online\.HandoffPath, cancellationToken\) != online\.HandoffSha256[\s\S]*CreateUnityOpenStartInfo\(editor, online, authenticationToken, prepared\);\s*try\s*\{\s*cancellationToken\.ThrowIfCancellationRequested\(\);\s*return \(lease\.ReserveAndStart\(selected, descriptor, info, start\), isCurrent\);\s*\}\s*finally\s*\{\s*info\.Environment\.Remove\(GuestAuthenticationEnvironmentVariable\);\s*\}/u,
+    "WP4 must reverify the signed selection under the lease, keep the code transient, and remove its local copy after start.");
+  assert.match(removeCSharpStringsAndComments(storage), /ReserveAndStartCore\([\s\S]*stream\.Write\(receipt\.Pending\(operation\)\);\s*stream\.Flush\(flushToDisk: true\);\s*Revalidate\(\);[\s\S]*child = start\(info\)/u,
+    "WP4 native start must persist the startup reservation before calling the process.");
+  assert.match(body, /catch \(GuestStartupOutcomeUnknownException\)\s*\{\s*startupOutcomeUnknown = true;[\s\S]*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);[\s\S]*RememberStartupCheck\(launchProject\.ActivePath\)/u,
+    "WP4 must retire Ready and retain recovery when the process outcome is uncertain.");
+  assert.match(body, /finally\s*\{\s*try\s*\{\s*if \(!started && !startupOutcomeUnknown && launchProject is not null\) UnityLaunchPolicy\.DeleteRefreshedHandoff\(launchProject\)/u,
+    "WP4 must clean up only a failed, known-not-started attempt's own handoff.");
+}
+
 export function assertVerifiedActiveLaunchFailureContract(source) {
   const start = source.indexOf("private async Task TryOpenUnityAsync()");
   const end = source.indexOf("private void ShowMissingUnityEditor(", start);
   assert(start >= 0 && end > start, "Verified Active Unity launch method must exist.");
   const body = source.slice(start, end);
   const stripped = removeCSharpStringsAndComments(body);
-  const gate = /catch\s*\(Exception exception\)\s*when\s*\(exception is IOException[^\r\n]*\)\s*\{\s*if\s*\(!IsCurrentUnityOperation\(operation\)\)\s*return;\s*try\s*\{\s*var safeDetail = DiagnosticHistory\.Redact\(exception\.Message, _pendingAccessCode, AccessCodeBox\.Password\);\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*var status = exception is ExecutionAliasUnavailableException\s*\? safeDetail\s*:\s*;\s*ShowFailure\(status,\s*,\s*safeDetail\);\s*\}\s*finally\s*\{\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*\}\s*\}/u;
+  const gate = /catch\s*\(Exception exception\)\s*when\s*\(exception is (?:BridgeException or )?IOException[^\r\n]*\)\s*\{\s*if\s*\(!IsCurrentUnityOperation\(operation\)\)\s*return;\s*try\s*\{\s*var safeDetail = DiagnosticHistory\.Redact\(exception\.Message, _pendingAccessCode, AccessCodeBox\.Password\);\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*var status = exception is ExecutionAliasUnavailableException\s*\? safeDetail\s*:\s*;\s*ShowFailure\(status,\s*,\s*safeDetail\);\s*\}\s*finally\s*\{\s*ClearPendingAccessCode\(\);\s*InvalidateReadyProject\(\);\s*\}\s*\}/u;
   const matched = gate.exec(stripped);
   assert(matched, "WP4 Active launch failure must redact before clearing, retire Ready, present only safe detail, and always clean up.");
   const original = body.slice(matched.index, matched.index + matched[0].length);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.Versioning;
 using System.Text;
 using TeamForge.Launcher.Core;
 
@@ -41,6 +42,7 @@ internal static class GuestStartupReservationTests
 
     // Runs only beside the existing Windows Node-cross fixture in native CI.
     // Starts our own test executable, never Unity or a user's project.
+    [SupportedOSPlatform("windows")]
     internal static async Task RunNativeAsync()
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();

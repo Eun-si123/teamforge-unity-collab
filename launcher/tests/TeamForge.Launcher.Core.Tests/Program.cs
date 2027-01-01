@@ -33,6 +33,7 @@ if (args is ["--activation-lock-fixture", var activationFixtureRoot])
 
 if (args is ["--private-storage-node-cross"])
 {
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Native Windows storage semantics are required.");
     await WindowsPrivateStorageProtocolTests.RunNodeCrossAsync();
     await WindowsActivationLockTests.RunNodeCrossAsync();
     await GuestStartupReservationTests.RunNativeAsync();
