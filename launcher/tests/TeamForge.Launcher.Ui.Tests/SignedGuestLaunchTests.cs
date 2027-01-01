@@ -39,6 +39,11 @@ internal static partial class UnityLaunchTests
         var state = Path.Combine(root, "state");
         var active = result.GetProperty("activePath").GetString()!;
         var source = result.GetProperty("handoffPath").GetString()!;
+        // The signed fixture uses the actual local bridge and native lease
+        // on fresh B, retained A and remembered B; no fake native grant.
+        f.UseNativeLaunchLease = true;
+        var signedBridge = StartRememberedBridge();
+        Set(f.Window, "_bridge", signedBridge);
 
         Require(CheckSignedFiles(earlier.GetProperty("activePath").GetString()!, source,
             result.GetProperty("handoffSha256").GetString()!, approved.GetRawText()) == 6,
@@ -49,7 +54,11 @@ internal static partial class UnityLaunchTests
         ((TextBox)f.Window.FindName("DestinationTextBox")).Text = projects;
         var userPaths = new LauncherUserPaths(projects, state, Path.Combine(state, "state.json"));
         Set(f.Window, "_userPaths", userPaths);
-        Set(f.Window, "_stateStore", new LauncherStateStore(userPaths));
+        var stateStore = new LauncherStateStore(userPaths);
+        Set(f.Window, "_stateStore", stateStore);
+        // A prior current-copy preference must survive the explicitly selected older launch.
+        stateStore.Save(stateStore.Load() with { LastOpenedProjectPath = active });
+        typeof(MainWindow).GetMethod("ShowLastOpenedProject", Private)!.Invoke(f.Window, new object[] { active });
         Set(f.Window, "_pendingAccessCode", null);
         Set(f.Window, "_existingVerifiedProject", null);
         var probes = 0;
@@ -66,6 +75,7 @@ internal static partial class UnityLaunchTests
         var staleBytes = File.ReadAllBytes(staleHandoff);
         var currentPointer = Path.Combine(projects, approved.GetProperty("projectUuid").GetString()!, "metadata", "current.json");
         var currentBytes = File.ReadAllBytes(currentPointer);
+        CheckSeparateSavedCopies(f, projects, stateStore, active, earlier.GetProperty("activePath").GetString()!, currentPointer, source, staleHandoff);
         f.UseProductionOnlinePreparation();
         f.Wait(f.CompleteReceive(projects, stale));
         Require(probes == 1 && f.Starts == 0 && f.Refreshed is null &&
@@ -95,6 +105,14 @@ internal static partial class UnityLaunchTests
             File.ReadAllBytes(currentPointer).SequenceEqual(currentBytes),
             "Explicit offline A must leave both handoffs and the current B pointer untouched.");
 
+        var retainedPath = earlier.GetProperty("activePath").GetString()!;
+        Require(((TextBox)f.Window.FindName("LastOpenedProjectPath")).Text == active &&
+            ((TextBox)f.Window.FindName("LastOpenedRetainedProjectPath")).Text == retainedPath &&
+            ((StackPanel)f.Window.FindName("LastOpenedRetainedProjectPanel")).Visibility == Visibility.Visible &&
+            stateStore.Load().LastOpenedProjectPath == active &&
+            stateStore.Load().LastOpenedRetainedProjectPath == retainedPath,
+            "A successful explicit older launch must be recorded separately from the generic current preference.");
+
         InstallLaunchChild(f, active, approved.GetRawText(), useCurrentPreparation: true);
         f.Wait(f.CompleteReceive(projects, result));
         Require(probes == 3 && f.Starts == 2 && f.Status.Text.StartsWith($"Unity {Version} started") &&
@@ -104,8 +122,54 @@ internal static partial class UnityLaunchTests
             File.ReadAllBytes(staleHandoff).SequenceEqual(staleBytes) &&
             File.ReadAllBytes(currentPointer).SequenceEqual(currentBytes),
             "Opening B must preserve the earlier local edit, A handoff and current pointer.");
+        Require(stateStore.Load().LastOpenedRetainedProjectPath == retainedPath &&
+            stateStore.Load().LastOpenedProjectPath == active, "Fresh current B must preserve the historical receipt.");
+        f.Wait(signedBridge.DisposeAsync().AsTask());
+        Set(f.Window, "_bridge", null);
         CheckRememberedOpen(f, pump, active, earlier.GetProperty("activePath").GetString()!, approved);
         Console.WriteLine("WPF_SIGNED_GUEST: stale A blocked, offline A child read local edit without join, signed B child verified Scene and handoff.");
+    }
+
+    private static void CheckSeparateSavedCopies(Fixture f, string projects, LauncherStateStore stateStore,
+        string current, string retained, string pointer, string currentHandoff, string retainedHandoff)
+    {
+        var parent = Directory.CreateDirectory(Path.Combine(f.OwnedRoot, "saved-copy-output")).FullName;
+        var originalPointer = File.ReadAllBytes(pointer);
+        var currentReceipt = File.ReadAllBytes(currentHandoff); var retainedReceipt = File.ReadAllBytes(retainedHandoff);
+        Set(f.Window, "_runtimeReady", true);
+        foreach (var source in new[] { current, retained })
+        {
+            var marker = Path.Combine(Path.GetDirectoryName(pointer)!, "startup-" + Path.GetFileName(source) + ".lock");
+            const string markerText = "fixture unresolved startup";
+            File.WriteAllText(marker, markerText);
+            try
+            {
+                typeof(MainWindow).GetMethod("RememberStartupCheck", Private)!.Invoke(f.Window, new object[] { source });
+                var button = (Button)f.Window.FindName("CreateSavedCopyButton");
+                Require(button.IsEnabled && stateStore.Load().UnconfirmedStartupPath == source,
+                    "The unresolved startup reminder must offer an explicit saved-copy action.");
+                // Native UI tests use the same post-folder-selection method as
+                // the click handler, without automating the OS folder dialog.
+                var running = (Task)typeof(MainWindow).GetMethod("CreateSavedProjectCopyAsync", Private)!.Invoke(f.Window,
+                    new object[] { projects, source, parent })!;
+                f.Wait(running);
+                var panel = (StackPanel)f.Window.FindName("SavedCopyResultPanel");
+                var copied = ((TextBox)f.Window.FindName("SavedCopyResultPath")).Text;
+                Require(panel.Visibility == Visibility.Visible && Directory.Exists(copied) &&
+                    File.ReadAllBytes(Path.Combine(copied, "Assets", "Main.unity")).SequenceEqual(File.ReadAllBytes(Path.Combine(source, "Assets", "Main.unity"))) &&
+                    File.ReadAllBytes(Path.Combine(copied, "Assets", "Main.unity.meta")).SequenceEqual(File.ReadAllBytes(Path.Combine(source, "Assets", "Main.unity.meta"))) &&
+                    !File.Exists(Path.Combine(copied, "ProjectSettings", "TeamForgeProject.json")) && f.Starts == 0 &&
+                    stateStore.Load().LastOpenedProjectPath == current && stateStore.Load().UnconfirmedStartupPath == source &&
+                    File.ReadAllText(marker) == markerText && File.ReadAllBytes(pointer).SequenceEqual(originalPointer) &&
+                    File.ReadAllBytes(currentHandoff).SequenceEqual(currentReceipt) && File.ReadAllBytes(retainedHandoff).SequenceEqual(retainedReceipt),
+                    "Current and retained saved-copy actions must preserve original bytes, pointers, handoffs and startup record; no launch.");
+            }
+            finally { File.Delete(marker); } // Only this disposable fixture's own record.
+        }
+        typeof(MainWindow).GetMethod("ForgetStartupCheck", Private)!.Invoke(f.Window, null);
+        Require(!((Button)f.Window.FindName("CreateSavedCopyButton")).IsEnabled && f.Starts == 0,
+            "No remembered startup source means no copy action; the saved result remains available.");
+        Console.WriteLine("WPF_SAVED_COPY: actual signed B and retained A copied and reviewed without startup or join.");
     }
 
     private static void InstallOfflineChild(Fixture f, JsonElement earlier)

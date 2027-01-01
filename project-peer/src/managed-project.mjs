@@ -557,11 +557,21 @@ export class ManagedProjectStore {
 
   // From the latest of the earlier Project folders that has what Unity needs. Nothing depends on it.
   async #takeImports({ baselineRevision, activePath }) {
-    if (await exists(path.join(activePath, "Library")).catch(() => true)) return;
+    // An unresolved startup must protect both the receiving revision and an
+    // earlier donor. Treat any record or inspection failure as reserved.
+    const startupReserved = name => exists(path.join(this.metadataRoot, `startup-${name}.lock`)).catch(() => true);
+    if (await startupReserved(path.basename(activePath)) || await exists(path.join(activePath, "Library")).catch(() => true)) return;
     const revisionOf = name => Number(/^([1-9][0-9]*)-[0-9a-f]{12}$/u.exec(name)?.[1] ?? Infinity);
     const earlier = (await readdir(this.activeRoot).catch(() => [])).filter(name => revisionOf(name) < baselineRevision)
       .sort((left, right) => revisionOf(right) - revisionOf(left));
-    for (const name of earlier) if (await moveImportCache(path.join(this.activeRoot, name), activePath)) return;
+    for (const name of earlier) {
+      // Under the existing activation lock, a cooperating Launcher reserves
+      // its precise revision before spawning Unity. Unknown, inaccessible or
+      // live startup records suppress only this optional optimization; never
+      // delete them or prevent activation of the newly received revision.
+      if (await startupReserved(name)) continue;
+      if (await moveImportCache(path.join(this.activeRoot, name), activePath)) return;
+    }
   }
 
   async activate({ descriptor, manifest, trustApproval, sourcePeers = [], signal = undefined,

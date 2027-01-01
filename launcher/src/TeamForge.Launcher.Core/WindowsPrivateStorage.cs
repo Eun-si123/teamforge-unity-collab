@@ -9,12 +9,13 @@ using Microsoft.Win32.SafeHandles;
 
 namespace TeamForge.Launcher.Core;
 
-// Development-only native storage primitives for the eventual M5 Windows backend.
-// It never changes an existing ACL, publishes an approved baseline or enables the Node M5 gate.
-// Validate and read through the same handle, and hold all directory handles
-// without FILE_SHARE_DELETE until the operation finishes.
+// Native storage primitives. M5 private storage remains development-only:
+// it never changes an existing ACL, publishes an approved baseline or enables
+// the Node M5 gate. The Guest launch partial separately uses ordinary local
+// directory identity, not the M5 private ACL policy. Validate through the same
+// handle and pin directory handles without FILE_SHARE_DELETE until finished.
 [SupportedOSPlatform("windows")]
-internal static class WindowsPrivateStorage
+internal static partial class WindowsPrivateStorage
 {
     private const uint ReadControl = 0x00020000;
     private const uint ReadAttributes = 0x80;
@@ -983,12 +984,26 @@ internal static class WindowsPrivateStorage
 
     private record struct FileIdentity(uint Volume, ulong Index, uint Links, long Length, ulong LastWrite);
 
-    private static FileIdentity Inspect(SafeFileHandle handle, string expected, bool isDirectory)
+    private static FileIdentity Inspect(SafeFileHandle handle, string expected, bool isDirectory,
+        bool allowOrdinaryGuestCloudDirectory = false)
     {
         if (GetFileType(handle) != Disk) Refuse();
         if (!GetFileInformationByHandle(handle, out var info)) Refuse();
         var attributes = (FileAttributes)info.Attributes;
-        if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+        bool validAttributes;
+        if (allowOrdinaryGuestCloudDirectory)
+        {
+            // Only ordinary Guest DIRECTORY pins use this opt-in. Private
+            // checkpoint directories and all lock/receipt files retain the
+            // original strict reparse, type, link and identity requirements.
+            if (!isDirectory || !CloudFolder.TryReadHandleTag(handle, out var tagAttributes, out var tag))
+                throw new IOException("The ordinary Guest directory type could not be verified from its handle.");
+            if (!CloudFolder.IsOrdinaryGuestDirectory(attributes, tagAttributes, tag))
+                throw new InvalidDataException("The Guest directory is redirected or has an unsupported reparse type.");
+            validAttributes = true;
+        }
+        else validAttributes = (attributes & FileAttributes.ReparsePoint) == 0;
+        if (!validAttributes ||
             ((attributes & FileAttributes.Directory) != 0) != isDirectory ||
             (!isDirectory && info.NumberOfLinks != 1) || Combine(info.IndexHigh, info.IndexLow) == 0) Refuse();
         var name = new StringBuilder(32768);

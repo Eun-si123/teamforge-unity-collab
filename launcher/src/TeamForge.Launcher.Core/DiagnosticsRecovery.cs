@@ -304,6 +304,14 @@ public static partial class RecoveryUx
                 title = "The local Project identity is damaged or incompatible";
                 message = "Restore that Project's verified backup or select a separate TeamForge Projects folder.";
                 break;
+            case "unity_startup_unknown":
+                title = "Unity startup could not be confirmed";
+                message = "Unity may already be starting. Check the existing Unity window and the saved folder. Do not start the same copy or remove its startup record while the outcome is uncertain.";
+                break;
+            case "unity_startup_unresolved":
+                title = "A previous Unity startup needs checking";
+                message = "TeamForge did not launch another Unity. Check the existing window and saved folder. The startup record has not established that the previous process ended.";
+                break;
             case "port_conflict":
             case "lifecycle_identity_mismatch":
                 title = "Collaboration service is already using this port";

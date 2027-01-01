@@ -19,6 +19,12 @@ if (Environment.GetEnvironmentVariable("TF_SIGNED_CROSS_CHILD") is not null)
     return;
 }
 
+if (args is ["--startup-reservation-child"])
+{
+    Environment.ExitCode = await Console.In.ReadLineAsync() == "exit" ? 0 : 3;
+    return;
+}
+
 if (args is ["--activation-lock-fixture", var activationFixtureRoot])
 {
     Environment.ExitCode = await WindowsActivationLockTests.RunChildAsync(activationFixtureRoot);
@@ -29,6 +35,7 @@ if (args is ["--private-storage-node-cross"])
 {
     await WindowsPrivateStorageProtocolTests.RunNodeCrossAsync();
     await WindowsActivationLockTests.RunNodeCrossAsync();
+    await GuestStartupReservationTests.RunNativeAsync();
     return;
 }
 
@@ -78,6 +85,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("a folder that OneDrive keeps is told from a link", CloudFolderTests.RunAsync),
     ("versions received before are counted, and only the user deletes them", EarlierProjectsTests.RunAsync),
     ("each failure is there in Korean, with the same to do", LanguageTests.EachFailureIsThereInKorean),
+    ("local Package recovery messages are specific in both languages", LanguageTests.RecoveryPackageMessagesAreInKorean),
     ("each text of the windows is in the table of Korean texts", LanguageTests.EachTextOfTheWindowsIsInTheTable),
     ("progress and the question of trust say the same in Korean", LanguageTests.ProgressAndTrustSayTheSameInKorean),
     ("Host package is verified against its compiled inventory before use", HostPackageInventoryTests.PinnedPackageAsync),
@@ -104,6 +112,9 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("bridge cancellation retires a backpressured OS pipe", BridgeClientTests.PipeBackpressureCancellationAsync),
     ("known folder defaults", TestKnownFoldersAsync),
     ("last opened project is a compatible path-only local preference", TestLastOpenedProjectPreferenceAsync),
+    ("unconfirmed Unity startup recovery never offers an ordinary relaunch", TestUnresolvedStartupRecoveryPresentationAsync),
+    ("remembered launch commit keeps final selected revision and startup reservation under the activation lease", RememberedLaunchCommitTests.RunAsync),
+    ("startup receipt accepts only a complete exact locally bound process identity", GuestStartupReservationTests.RunRecordAsync),
     ("launcher uses the known profile when Documents is unavailable", TestMissingDocumentsDefaultsAsync),
     ("environment scrub", TestEnvironmentScrubAsync),
     ("opt-in one-paste share parser accepts only bounded signed invite envelope", TestGuestShareEnvelopeAsync),
@@ -117,6 +128,7 @@ var tests = new List<(string Name, Func<Task> Run)>
     ("verified runtime and process policy", TestRuntimeAndProcessPolicyAsync),
     ("runtime tamper rejected", TestRuntimeTamperAsync),
     ("runtime extra file rejected", TestRuntimeExtraFileAsync),
+    ("separate saved copy checks exact selected revision and committed report", SavedProjectCopyResultTests.DecodeAsync),
     ("detached recovery result validates the local folder and strict counts", SavedWorkRecoveryResultTests.DetachedResultAsync),
     ("saved revision list binds selection to exact Project and descriptor identities", SavedWorkRecoveryResultTests.RevisionListAsync),
     ("verified Active and handoff", TestVerifiedActiveAsync),
@@ -240,6 +252,26 @@ static Task TestKnownFoldersAsync()
     return Task.CompletedTask;
 }
 
+static Task TestUnresolvedStartupRecoveryPresentationAsync()
+{
+    var state = new DiagnosticContext { PreviousVerifiedActiveAvailable = true, ActivePath = "fixture" };
+    var previousLanguage = LauncherLanguage.KoreanForTests;
+    try
+    {
+        foreach (var korean in new[] { false, true })
+        {
+            LauncherLanguage.KoreanForTests = korean;
+            var attempted = RecoveryUx.Resolve("unity_startup_unknown", state);
+            var blocked = RecoveryUx.Resolve("unity_startup_unresolved", state);
+            True(attempted.Title != blocked.Title && attempted.Message != blocked.Message);
+            True(attempted.Actions.SequenceEqual(new[] { RecoveryActionKind.CopyDiagnostics }));
+            True(blocked.Actions.SequenceEqual(new[] { RecoveryActionKind.CopyDiagnostics }));
+        }
+    }
+    finally { LauncherLanguage.KoreanForTests = previousLanguage; }
+    return Task.CompletedTask;
+}
+
 static Task TestLastOpenedProjectPreferenceAsync()
 {
     var root = Path.Combine(Path.GetTempPath(), "tf-last-open-" + Guid.NewGuid().ToString("N"));
@@ -247,6 +279,8 @@ static Task TestLastOpenedProjectPreferenceAsync()
     {
         var projects = Path.Combine(root, "Projects");
         var active = Path.Combine(projects, "Project 작업", "active", "revision");
+        var retained = Path.Combine(projects, "Project 작업", "active", "older");
+        var unconfirmed = Path.Combine(projects, "Project 작업", "active", "pending");
         var paths = new LauncherUserPaths(projects, root, Path.Combine(root, "state.json"));
         Directory.CreateDirectory(root);
         // Legacy v1 pref without the new optional field.
@@ -254,17 +288,34 @@ static Task TestLastOpenedProjectPreferenceAsync()
         var store = new LauncherStateStore(paths);
         Equal(projects, store.Load().LastProjectsRoot);
         True(store.Load().LastOpenedProjectPath is null);
+        True(store.Load().LastOpenedRetainedProjectPath is null);
+        True(store.Load().UnconfirmedStartupPath is null);
+        store.Save(store.Load() with { LastOpenedRetainedProjectPath = retained });
+        True(store.Load().LastOpenedProjectPath is null);
+        Equal(retained, store.Load().LastOpenedRetainedProjectPath);
         store.Save(store.Load() with { LastOpenedProjectPath = active });
+        store.Save(store.Load() with { UnconfirmedStartupPath = unconfirmed });
         var afterRestart = new LauncherStateStore(paths).Load();
         Equal(active, afterRestart.LastOpenedProjectPath);
+        Equal(retained, afterRestart.LastOpenedRetainedProjectPath);
+        Equal(unconfirmed, afterRestart.UnconfirmedStartupPath);
         Equal(projects, afterRestart.LastProjectsRoot);
         store.Save(afterRestart with { LastProjectsRoot = Path.Combine(root, "Other") });
         Equal(active, new LauncherStateStore(paths).Load().LastOpenedProjectPath);
         using (var state = JsonDocument.Parse(File.ReadAllText(paths.StateFile)))
             True(state.RootElement.EnumerateObject().Select(property => property.Name).Order().SequenceEqual(
-                new[] { "LastOpenedProjectPath", "LastProjectsRoot", "LastUnityEditorPath", "SchemaVersion" }.Order()));
+                new[] { "LastOpenedProjectPath", "LastOpenedRetainedProjectPath", "LastProjectsRoot", "LastUnityEditorPath", "SchemaVersion", "UnconfirmedStartupPath" }.Order()));
+        store.Save(store.Load() with { UnconfirmedStartupPath = null });
+        Equal(active, store.Load().LastOpenedProjectPath);
+        Equal(retained, store.Load().LastOpenedRetainedProjectPath);
+        True(store.Load().UnconfirmedStartupPath is null);
+        store.Save(store.Load() with { UnconfirmedStartupPath = "relative" });
+        True(store.Load().UnconfirmedStartupPath is null);
         store.Save(store.Load() with { LastOpenedProjectPath = "relative" });
         True(store.Load().LastOpenedProjectPath is null);
+        Equal(retained, store.Load().LastOpenedRetainedProjectPath);
+        store.Save(store.Load() with { LastOpenedRetainedProjectPath = "relative" });
+        True(store.Load().LastOpenedRetainedProjectPath is null);
     }
     finally
     {

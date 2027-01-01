@@ -11,9 +11,11 @@ import { readGuestTrustPin } from "./guest-trust.mjs";
 import { readUnityProjectDescriptor } from "./unity-project-descriptor.mjs";
 import { assertNoRedirectedDirectorySegments, assertOrdinaryLocalPathSyntax, isPathInsideOrEqual } from "./filesystem-safety.mjs";
 import { recoverDetachedSavedWork, validateRetainedRecoveryRevision } from "./detached-saved-work-recovery.mjs";
+import { createDetachedSavedCopy } from "./detached-saved-project-copy.mjs";
 
 import { ChunkStore } from "./content-store.mjs";
 import { ManagedProjectStore } from "./managed-project.mjs";
+import { withProcessBoundLock } from "./process-bound-lock.mjs";
 import { readPublicationMetadata } from "./publication-metadata.mjs";
 
 function validatePaths(frame, keys) {
@@ -65,6 +67,12 @@ async function currentRecoveryTrust(managed, current, pin, signal) {
 // A saved location is a hint, not an invite. Accept only the exact current
 // Active beneath an owned destination and the independently owned Guest trust.
 export async function inspectLocalActive(frame, forbiddenRoots, signal) {
+  return (await inspectLocalSelection(frame, forbiddenRoots, signal)).result;
+}
+
+// Never return signed manifests, store handles or managed roots through the
+// public inspection response. Detached copy shares the same private verifier.
+async function inspectLocalSelection(frame, forbiddenRoots, signal) {
   validatePaths(frame, ["activePath"]);
   const selected = path.resolve(frame.activePath);
   await assertNoRedirectedDirectorySegments(selected);
@@ -80,13 +88,39 @@ export async function inspectLocalActive(frame, forbiddenRoots, signal) {
   if (pin.state !== "valid") fail("local_open_unavailable", "The Guest trust record is unavailable.");
   const managed = await openManagedProject(destination.destination, uuid);
   const current = await managed.validatedCurrent();
-  if (!current || path.relative(current.activePath, selected) !== "" ||
-      current.descriptor.projectId !== project.projectId || pin.pin.ownerKeyId !== current.descriptor.ownerKeyId ||
+  if (!current || current.descriptor.projectId !== project.projectId || pin.pin.ownerKeyId !== current.descriptor.ownerKeyId ||
       (await currentRecoveryTrust(managed, current, pin.pin, signal)).publisherKeyId !== current.descriptor.publisherKeyId)
-    fail("local_open_unavailable", "The selected folder is not the current approved Project.");
+    fail("local_open_unavailable", "The selected Project is not approved.");
   throwIfDownloadCancelled(signal);
-  return { activePath: current.activePath, projectUuid: uuid, activeRevision: current.baselineRevision,
-    activeUnityVersion: current.unityVersion, activeManifestHash: current.manifestHash, descriptorHash: current.descriptorHash };
+  const prepare = frame.type === "prepare_local_launch";
+  async function finish(result, manifest) {
+    // A short preflight can let the existing lock owner reclaim a recognized
+    // stale Node v2 record. It is not a launch grant; final C# must acquire
+    // the same activation lock itself. Never call this on final inspection.
+    if (prepare) await withProcessBoundLock(managed.activationLockPath, () => {},
+      { busyCode: "activation_busy", busyMessage: "Another Project activation is already in progress." });
+    throwIfDownloadCancelled(signal);
+    return { result, manifest, managed, state, destination };
+  }
+  if (path.relative(current.activePath, selected) === "") {
+    return finish({ activePath: current.activePath, projectUuid: uuid, activeRevision: current.baselineRevision,
+      activeUnityVersion: current.unityVersion, activeManifestHash: current.manifestHash, descriptorHash: current.descriptorHash, isCurrent: true }, current.manifest);
+  }
+  // The ordinary remembered action stays current-only. The explicitly
+  // selected offline revision action may instead verify the retained signed
+  // identity with the existing recovery trust and provenance rules.
+  if (frame.type !== "inspect_local_revision" && !(prepare && frame.allowRetained === true))
+    fail("local_open_unavailable", "The selected folder is not the current approved Project.");
+  const { descriptor } = await readUnityProjectDescriptor(selected, { expectedProjectUuid: uuid, required: true });
+  const { oldPath, previous } = await validateRetainedRecoveryRevision({ managed, current,
+    previousRevision: descriptor.baselineRevision, previousManifestHash: descriptor.manifestHash,
+    previousDescriptorHash: descriptor.descriptorHash });
+  if (path.relative(oldPath, selected) !== "")
+    fail("local_open_unavailable", "The selected retained revision does not match its signed identity.");
+  throwIfDownloadCancelled(signal);
+  return finish({ activePath: oldPath, projectUuid: uuid, activeRevision: previous.descriptor.baselineRevision,
+    activeUnityVersion: previous.descriptor.unityVersion, activeManifestHash: previous.descriptor.manifestHash,
+    descriptorHash: previous.descriptor.descriptorHash, isCurrent: false }, previous.manifest);
 }
 
 // Return only verified historical identities. Broken revisions do not conceal
@@ -153,6 +187,42 @@ export async function listGuestSavedWork(frame, forbiddenRoots, signal) {
   return result;
 }
 
+// Both detached workflows accept only a separate explicitly selected parent.
+async function resolveDetachedOutputParent(selectedParent, state, destination, forbiddenRoots) {
+  const outputParent = path.resolve(selectedParent);
+  await assertNoRedirectedDirectorySegments(outputParent);
+  const output = await realpath(outputParent);
+  for (const root of [...forbiddenRoots, state.launcherRoot, destination.destination]) {
+    const protectedRoot = await realpath(root);
+    if (isPathInsideOrEqual(protectedRoot, output))
+      fail("invalid_recovery_destination", "Select a separate recovery folder outside TeamForge runtime, state and Projects.");
+  }
+  // Do not create an importable nested project in another Unity Project.
+  for (let directory = output; ; directory = path.dirname(directory)) {
+    for (const marker of ["ProjectSettings/ProjectVersion.txt", GUEST_MANAGED_ROOT_MARKER, GUEST_STATE_MARKER]) {
+      try {
+        await lstat(path.join(directory, marker));
+        fail("invalid_recovery_destination", "The recovery folder must not be inside a Unity Project or managed TeamForge storage.");
+      } catch (error) {
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      }
+    }
+    if (path.dirname(directory) === directory) break;
+  }
+  return output;
+}
+
+// This is a snapshot of the exact selected signed revision's *local saved
+// files*, not a merge onto current, activation, publication or startup retry.
+export async function copyGuestSavedProject(frame, forbiddenRoots, signal, onCommitStart) {
+  validatePaths(frame, ["activePath", "outputParent"]);
+  const selectedFrame = { ...frame, type: "inspect_local_revision" };
+  const verify = () => inspectLocalSelection(selectedFrame, forbiddenRoots, signal);
+  const selected = await verify();
+  const output = await resolveDetachedOutputParent(frame.outputParent, selected.state, selected.destination, forbiddenRoots);
+  return createDetachedSavedCopy({ selected, outputParent: output, verify, signal, onCommitStart });
+}
+
 export async function recoverGuestSavedWork(frame, forbiddenRoots, signal, onCommitStart) {
   validatePaths(frame, ["previousProjectPath", "outputParent"]);
   if (frame.type === "recover_listed_work" && (!SHA256_PATTERN.test(frame.expectedCurrentDescriptorHash ?? "") ||
@@ -178,26 +248,7 @@ export async function recoverGuestSavedWork(frame, forbiddenRoots, signal, onCom
     fail("invalid_recovery_selection", "The retained revision changed since selection. Refresh the revision list.");
   const trust = await readGuestTrustPin(state.guestRoot, projectUuid);
   if (trust.state !== "valid") fail("recovery_trust_unavailable", "The existing Guest trust record is unavailable.");
-  const outputParent = path.resolve(frame.outputParent);
-  await assertNoRedirectedDirectorySegments(outputParent);
-  const output = await realpath(outputParent);
-  for (const root of [...forbiddenRoots, state.launcherRoot, destination.destination]) {
-    const protectedRoot = await realpath(root);
-    if (isPathInsideOrEqual(protectedRoot, output))
-      fail("invalid_recovery_destination", "Select a separate recovery folder outside TeamForge runtime, state and Projects.");
-  }
-  // Do not create an importable nested project in another Unity Project.
-  for (let directory = output; ; directory = path.dirname(directory)) {
-    for (const marker of ["ProjectSettings/ProjectVersion.txt", GUEST_MANAGED_ROOT_MARKER, GUEST_STATE_MARKER]) {
-      try {
-        await lstat(path.join(directory, marker));
-        fail("invalid_recovery_destination", "The recovery folder must not be inside a Unity Project or managed TeamForge storage.");
-      } catch (error) {
-        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
-      }
-    }
-    if (path.dirname(directory) === directory) break;
-  }
+  const output = await resolveDetachedOutputParent(frame.outputParent, state, destination, forbiddenRoots);
   throwIfDownloadCancelled(signal);
   const managed = await openManagedProject(destination.destination, projectUuid);
   const current = await managed.validatedCurrent();
@@ -215,15 +266,21 @@ export function recoveryActionError(error) {
   const code = typeof error?.code === "string" && /^[a-zA-Z0-9_]{1,80}$/u.test(error.code)
     ? error.code : "saved_work_recovery_failed";
   const messages = {
-    local_open_unavailable: "The remembered folder is not the current approved local Project.",
+    local_open_unavailable: "The selected folder is not an approved local Project revision.",
+    activation_busy: "Another Project activation is already in progress. Wait and try opening Unity again.",
     invalid_recovery_selection: "Select an older retained TeamForge revision with a newer received revision.",
     invalid_recovery_destination: "Choose a separate existing folder outside TeamForge and other Unity projects.",
     recovery_source_changed: "The retained saved work changed or could not be verified. Finish saving, then create a fresh draft.",
     recovery_current_changed: "The current revision changed since selection. Refresh the revision list.",
+    saved_copy_source_changed: "The selected saved files or their signed revision changed during copying. Save your work and try again.",
+    saved_copy_commit_unavailable: "This storage could not safely finish the saved copy. No copy was confirmed. Choose another folder or drive; keep the original.",
+    saved_copy_output_changed: "The selected destination changed during copying. Check the output folder; the original project was not changed.",
     recovery_trust_unavailable: "The current received revision does not match stored Guest trust. Receive and approve it again.",
     download_cancelled: "Recovery cancelled. The original projects remain unchanged.",
     guest_operation_busy: "Another receive or recovery is already running.",
     ENOSPC: "Not enough free space to create the recovery draft.",
+    local_package_missing_from_manifest: "A referenced local Package is not included in the project files that TeamForge can copy. Keep the original. Use a Package folder inside the project outside excluded or generated folders, update the dependency reference, then retry.",
+    local_package_archive_unsupported: "This version cannot copy a referenced compressed local Package. Keep the original. Use its unpacked Package folder inside the project and update the dependency reference, then retry.",
     recovery_cleanup_failed: "Recovery failed and incomplete temporary files could not be removed.",
   };
   return { code, userMessage: Object.hasOwn(messages, code) ? messages[code] : "TeamForge could not safely create the recovery draft.",

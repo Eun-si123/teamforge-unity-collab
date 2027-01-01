@@ -83,7 +83,8 @@ internal static partial class UnityLaunchTests
         f.Wait(bridge.DisposeAsync().AsTask());
         Set(f.Window, "_bridge", null);
         var paths = (LauncherUserPaths)Get(f.Window, "_userPaths")!;
-        Require(new LauncherStateStore(paths).Load().LastOpenedProjectPath == active,
+        Require(new LauncherStateStore(paths).Load().LastOpenedProjectPath == active &&
+            new LauncherStateStore(paths).Load().LastOpenedRetainedProjectPath == earlier,
             "The real receive must persist the last opened path to the next Launcher state file.");
         var scene = Path.Combine(active, "Assets", "Main.unity");
         File.AppendAllText(scene, "\n# Guest-only edit after last launch\n");
@@ -98,6 +99,8 @@ internal static partial class UnityLaunchTests
         try
         {
             Require(((TextBox)reopened.FindName("LastOpenedProjectPath")).Text == active &&
+                ((TextBox)reopened.FindName("LastOpenedRetainedProjectPath")).Text == earlier &&
+                ((StackPanel)reopened.FindName("LastOpenedRetainedProjectPanel")).Visibility == Visibility.Visible &&
                 !freshOpen.IsEnabled && Get(reopened, "_pendingAccessCode") is null &&
                 Get(reopened, "_readyProject") is null,
                 "The fresh window must remember only the folder, not a stale launch or credentials.");

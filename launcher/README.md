@@ -14,6 +14,18 @@ does not restore a session, hand credentials to Unity, change the current
 revision, or replace your edited assets. **Show project folder** lets you inspect
 the remembered location if it still exists. If you moved the folder, find it
 at its new location yourself; the Launcher does not search for moved copies.
+An explicitly opened earlier offline copy is remembered separately under
+**Last earlier project opened without joining**. The folder can be copied or
+shown in Explorer, including after restarting the Launcher, but this receipt
+does not replace the current preference or grant automatic reopening or joining.
+If Unity startup cannot be confirmed, **Last Unity startup that needed checking**
+remembers the exact folder separately, even after restarting the Launcher.
+Check the existing Unity window and save there if available. The folder action
+does not launch Unity, and hiding the reminder does not remove the startup
+record. If there is no usable Unity window, a new invite received into a
+separate Projects folder leaves existing saved edits in the original copy; it
+does not recover them automatically. The older-work recovery feature does
+not copy saved edits from the current revision.
 
 This is a local launch, not a guarantee that the Editor will make no network
 requests. The Launcher leaves Unity's existing project and user settings alone;
@@ -183,8 +195,8 @@ Editor first instead of downloading again. Once it has loaded, check the
 collaboration connection in **TeamForge Home**.
 
 The storage selection is a parent folder, not the actual Unity Project root.
-After the Editor process starts, **Last project sent to Unity** displays the
-canonical local revision folder, including after reopening the Launcher.
+After the Editor process starts for a current copy, **Last project sent to Unity**
+displays that canonical local revision folder, including after reopening the Launcher.
 It may be copied or shown in Explorer. This local preference contains only a
 folder path; it does not keep a handoff, authorization, or a ready-to-launch
 action. A removed folder is reported when the user tries to show it. The
@@ -262,6 +274,8 @@ The default support bundle is deliberately **not a dump of the machine**. It doe
 Support bundles are created locally and are **not uploaded automatically**. The manifest records the default privacy boundary so a user can review what the bundle represents before sharing it.
 
 A recovery or diagnostics action must not bypass invite signatures, Project trust, activation, Runtime integrity, path validation or final handoff checks merely to make the workflow continue.
+
+When a remembered Unity startup still needs checking, **Create copy of saved work…** creates a separate copy of the exact current or retained local signed revision without a network session. Save the open Editor first if possible. Choose a separate existing destination outside TeamForge and other Unity Projects. This copies saved Unity content under the existing file-selection policy, not unsaved changes, local settings, caches, excluded files or a full backup; it does not merge revisions. The original project, startup record and current revision selection remain untouched. The operation uses the existing recovery cancellation and cannot overlap a receive. The Launcher shows a confirmed candidate folder only after the committed saved-copy.json report and signed revision name match the returned result. The folder action opens Explorer, not Unity, and requires review before using the candidate. If the filesystem cannot safely create a new report without replacing an existing file, no copy is confirmed; keep the original and select another folder or drive. An incomplete folder may remain. No automatic start or collaboration join is performed.
 
 For a received Project with a retained older revision, **Recover saved work from an older revision…** uses the verified bundled runtime without reconnecting. Save the older Project in Unity first, select its project name and older revision from the verified local list, then choose a separate existing destination outside TeamForge and other Unity Projects. The list shows the current revision used for comparison and requires a fresh selection if either signed identity changes. Manual folder browsing remains available; missing or unavailable entries are reported rather than treated as verified. The Launcher reads the signed identity and existing Guest trust; no hashes or command line are required. The action can be cancelled and cannot overlap a receive. It creates a detached draft, preserves conflicting files separately, and displays actual whole-file changes, Scene/Prefab text-merge counts, remaining conflicts and GUID coverage counts. Scene ID collision proposals are counted separately, retain the original Guest file for review, and do not establish distinct-object intent or complete external reference validity. The offline reference review displays possible GUID/fileID issues, unverified references and scan coverage separately; inspect recovery-review.json for source paths and details. It is not an Editor import or complete dependency check. The scrollable completion dialog offers explicit review-folder, candidate-folder and preserved-files folder actions (the last is available only when that folder exists). Start with recovery-review.txt, a bounded human-readable inventory, or recovery-review.json for detailed evidence. Folder actions are revalidated before opening and never launch Unity. See [Project Peer recovery](../project-peer/README.md#recover-saved-changes-into-a-detached-draft) for limitations, disk requirements and the source CLI. This is not automatic rejoin, semantic merge or a release-readiness claim.
 

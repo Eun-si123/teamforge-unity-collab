@@ -157,6 +157,9 @@ internal static class Program
             ("truncated handoff fails closed and fresh receive can launch", () => UnityLaunchTests.InvalidHandoffThenFreshReceive(Pump, true)),
             ("Unity validation failure redacts the transient code", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, false)),
             ("Unity post-refresh failure redacts and cleans its handoff", () => UnityLaunchTests.LaunchFailureRedactsWorkingCode(Pump, true)),
+            ("ambiguous Unity startup retains handoff without allowing duplicate launch", () => UnityLaunchTests.AmbiguousStartupKeepsHandoff(Pump)),
+            ("unresolved prior Unity startup preserves both confirmed receipts and offers a folder-only reminder", () => UnityLaunchTests.PreviousStartupBlockedRemainsDistinct(Pump)),
+            ("confirmed child start without confirmed recovery record retains a separate reminder", () => UnityLaunchTests.StartedWithoutReceiptStillShowsLocalRecovery(Pump)),
             ("Existing Active opens without realtime auth or handoff", () => UnityLaunchTests.ExistingActive(Pump, false)),
             ("metadata refusal shows only safe recovery actions", () => UnityLaunchTests.MetadataFailureRecovery(Pump)),
             ("unreachable Host offers verified offline recovery separately from retry", () => UnityLaunchTests.OfflineHostRecovery(Pump)),
@@ -171,7 +174,8 @@ internal static class Program
         };
         if (args is ["--signed-guest"])
             tests = [.. tests, ("signed Guest A to B reaches the Windows launch child with exact Scene bytes",
-                () => UnityLaunchTests.SignedGuestLaunch(Pump))];
+                () => UnityLaunchTests.SignedGuestLaunch(Pump)), ("signed B receive cannot commit across an actual native remembered A start",
+                () => UnityLaunchTests.ConcurrentSignedGuestLaunch(Pump))];
         var failures = 0;
         try
         {

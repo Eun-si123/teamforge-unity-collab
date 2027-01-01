@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, writeFile, rename } from "node:fs/promises";
+import { readFile, writeFile, rename, access, unlink } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { inspectLocalActive } from "../src/guest-recovery-action.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
+import { withProcessBoundLock } from "../src/process-bound-lock.mjs";
 import { PassThrough } from "node:stream";
 import { cleanup, temporaryRoot } from "./helpers.mjs";
 
@@ -21,6 +22,39 @@ test("remembered local open uses only the current approved copy after Host shutd
   const frame = { managedRoot, stateRoot, activePath: approved.activePath };
   const check = () => inspectLocalActive(frame, []);
   await assert.rejects(inspectLocalActive({ ...frame, activePath: earlier.activePath }, []), {code: "local_open_unavailable"});
+  const older = await inspectLocalActive({ ...frame, type: "inspect_local_revision", activePath: earlier.activePath }, []);
+  assert.equal(older.activePath, earlier.activePath);
+  assert.equal(older.activeRevision, 1);
+  assert.equal(older.isCurrent, false);
+  assert.equal(older.activeManifestHash, earlier.manifestHash);
+  assert.equal(older.descriptorHash, earlier.descriptorHash);
+  const historicalIdentity = path.join(earlier.activePath, "ProjectSettings", "TeamForgeProject.json");
+  const historicalBytes = await readFile(historicalIdentity);
+  try {
+    await writeFile(historicalIdentity, await readFile(path.join(approved.activePath, "ProjectSettings", "TeamForgeProject.json")));
+    await assert.rejects(inspectLocalActive({ ...frame, type: "inspect_local_revision", activePath: earlier.activePath }, []));
+  } finally { await writeFile(historicalIdentity, historicalBytes); }
+  assert.deepEqual(await inspectLocalActive({ ...frame, type: "inspect_local_revision" }, []), await check());
+  const lock = path.join(managedRoot, approved.projectUuid, "metadata", "activation.lock");
+  const prepare = { ...frame, type: "prepare_local_launch", allowRetained: false };
+  assert.deepEqual(await inspectLocalActive(prepare, []), await check());
+  assert.deepEqual(await inspectLocalActive({ ...prepare, allowRetained: true, activePath: earlier.activePath }, []), older);
+  await assert.rejects(inspectLocalActive({ ...prepare, activePath: earlier.activePath }, []), {code: "local_open_unavailable"});
+  await assert.rejects(access(lock), {code: "ENOENT"});
+  // Initial preflight participates in the same real activation lock and is
+  // not a grant. Final read-only signed inspection must work under a holder.
+  await withProcessBoundLock(lock, async () => {
+    await assert.rejects(inspectLocalActive(prepare, []), {code: "activation_busy"});
+    assert.equal((await check()).descriptorHash, approved.descriptorHash);
+    assert.deepEqual(await inspectLocalActive({ ...frame, type: "inspect_local_revision", activePath: earlier.activePath }, []), older);
+  }, {busyCode: "busy", busyMessage: "busy"});
+  const unknownLock = Buffer.from("unknown activation record");
+  await writeFile(lock, unknownLock, {flag: "wx"});
+  await assert.rejects(inspectLocalActive(prepare, []), {code: "activation_busy"});
+  assert.deepEqual(await readFile(lock), unknownLock);
+  await unlink(lock); // owned test record, not a product cleanup
+
+
   await assert.rejects(inspectLocalActive({ ...frame, activePath: path.join(root, "host") }, []), {code: "local_open_unavailable"});
   await assert.rejects(inspectLocalActive({ ...frame, stateRoot: path.join(root, "never-approved") }, []), {code: "local_open_unavailable"});
 
@@ -32,6 +66,7 @@ test("remembered local open uses only the current approved copy after Host shutd
   await writeFile(scene, "my unsent changes\n");
   const valid = await check();
   assert.equal(valid.descriptorHash, approved.descriptorHash);
+  assert.equal(valid.isCurrent, true);
   // Exercise the actual bridge route using the same signed fixture. A
   // misrouted recovery action must not satisfy this exact success result.
   const input = new PassThrough(), output = new PassThrough();
@@ -62,7 +97,7 @@ test("remembered local open uses only the current approved copy after Host shutd
   assert.equal(frames.find(item => item.id === "receive")?.error?.code, "guest_operation_busy");
   assert.equal(frames.find(item => item.id === "health")?.result?.ready, true);
 
-  assert.deepEqual(Object.keys(valid).sort(), ["activeManifestHash", "activePath", "activeRevision", "activeUnityVersion", "descriptorHash", "projectUuid"]);
+  assert.deepEqual(Object.keys(valid).sort(), ["activeManifestHash", "activePath", "activeRevision", "activeUnityVersion", "descriptorHash", "isCurrent", "projectUuid"]);
   for (const [file, changed] of [[descriptor, await readFile(path.join(earlier.activePath, "ProjectSettings", "TeamForgeProject.json"))],
                                 [version, "m_EditorVersion: 6000.3.99f1\n"]]) {
     const saved = await readFile(file);

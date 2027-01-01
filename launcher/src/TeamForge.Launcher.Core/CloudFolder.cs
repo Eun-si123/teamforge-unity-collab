@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace TeamForge.Launcher.Core;
 
@@ -21,6 +22,54 @@ internal static class CloudFolder
         (attributes & FileAttributes.ReparsePoint) != 0 && !(TryReadTag(path, out var tag) && IsCloudTag(tag));
 
     internal static bool IsCloudTag(uint tag) => (tag & CloudTagMask) == CloudTag;
+
+    // Guest directory handles need the same non-redirecting cloud-tag
+    // allowance as ordinary PathSafety, but must identify the *opened*
+    // object rather than re-querying its name. A hidden reparse bit does
+    // not make an unexpected nonzero tag acceptable.
+    internal static bool IsOrdinaryGuestDirectory(FileAttributes identityAttributes, FileAttributes tagAttributes, uint tag)
+    {
+        if ((identityAttributes & FileAttributes.Directory) == 0 || (tagAttributes & FileAttributes.Directory) == 0)
+            return false;
+        if (tag != 0) return IsCloudTag(tag);
+        return ((identityAttributes | tagAttributes) & FileAttributes.ReparsePoint) == 0;
+    }
+
+    internal static bool TryReadHandleTag(SafeFileHandle handle, out FileAttributes attributes, out uint tag)
+    {
+        attributes = default;
+        tag = 0;
+        if (!OperatingSystem.IsWindows()) return false;
+        // Reuse the existing visibility policy for Cloud Files. Query even
+        // if GetFileInformationByHandle said ordinary: Windows can hide the
+        // placeholder attribute from particular callers.
+        var before = ShowPlaceholders(PlaceholdersShown);
+        try
+        {
+            const uint FileAttributeTagInfoClass = 9; // FILE_INFO_BY_HANDLE_CLASS
+            if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfoClass, out var info,
+                (uint)Marshal.SizeOf<FileAttributeTagInfo>())) return false;
+            attributes = (FileAttributes)info.Attributes;
+            tag = info.ReparseTag;
+            return true;
+        }
+        finally
+        {
+            if (before >= 0) ShowPlaceholders(before);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileAttributeTagInfo
+    {
+        internal uint Attributes;
+        internal uint ReparseTag;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, uint informationClass,
+        out FileAttributeTagInfo information, uint size);
 
     /// <summary>Whether a sync app keeps the folder, or one above it.</summary>
     internal static bool IsKept(string path)

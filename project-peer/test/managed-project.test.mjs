@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import test from "node:test";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { ManagedProjectStore } from "../src/managed-project.mjs";
 import { calculateManifestHash } from "../src/manifest.mjs";
@@ -466,4 +466,60 @@ test("the next publication goes on with what Unity imported for the current one 
   } finally {
     await cleanup(root);
   }
+});
+
+test("pending Unity startup preserves donor cache without blocking signed successor activation", async t => {
+  const root = await temporaryRoot();
+  t.after(() => cleanup(root));
+  const fixture = await publicationFixture(root, {assetFiles: {
+    "Assets/Test.txt": "old signed data", "Assets/Test.txt.meta": "old GUID metadata",
+  }});
+  const managed = new ManagedProjectStore({managedRoot: path.join(root, "managed"),
+    projectUuid: fixture.projectUuid, chunkStore: fixture.store});
+  const first = await managed.activate({...fixture, trustApproval: async () => true});
+  // Delayed Unity start: no Temp/UnityLockfile exists yet. Marker's bytes
+  // deliberately are not interpretable as a live process or a stale record.
+  const marker = path.join(managed.metadataRoot, `startup-${path.basename(first.activePath)}.lock`);
+  const unknown = Buffer.from("startup intent, outcome not known");
+  await writeFile(marker, unknown, {flag: "wx"});
+  const localEdit = Buffer.from("locally edited A");
+  const localMeta = Buffer.from("locally edited A metadata");
+  await writeFile(path.join(first.activePath, "Assets/Test.txt"), localEdit);
+  await writeFile(path.join(first.activePath, "Assets/Test.txt.meta"), localMeta);
+  const cached = ["SourceAssetDB", "ArtifactDB", "Artifacts/asset"];
+  for (const filename of cached) {
+    const target = path.join(first.activePath, "Library", filename);
+    await mkdir(path.dirname(target), {recursive: true});
+    await writeFile(target, filename);
+  }
+  const next = withoutFile(fixture, "Assets/Test.txt", 2);
+  const second = await managed.activate({...next, trustApproval: async () => true});
+  assert.equal((await managed.current()).baselineRevision, 2, "B becomes current; no long activation lease");
+  const checkA = async () => {
+    assert.deepEqual(await readFile(path.join(first.activePath, "Assets/Test.txt")), localEdit);
+    assert.deepEqual(await readFile(path.join(first.activePath, "Assets/Test.txt.meta")), localMeta);
+  };
+  await checkA();
+  for (const filename of cached) assert.equal(await readFile(path.join(first.activePath, "Library", filename), "utf8"), filename);
+  await assert.rejects(access(path.join(second.activePath, "Library")), {code: "ENOENT"});
+  assert.deepEqual(await readFile(marker), unknown, "receiver must not reclaim an ambiguous startup record");
+  // Retry of the same verified B must also respect the unresolved reservation.
+  assert.equal((await managed.activate({...next, trustApproval: async () => true})).alreadyActive, true);
+  await assert.rejects(access(path.join(second.activePath, "Library")), {code: "ENOENT"});
+  assert.deepEqual(await readFile(marker), unknown);
+  // Fixture owner simulates proven end of its own startup. This is not
+  // receiver cleanup or a native child-lifecycle test.
+  await unlink(marker);
+  // Target B can also be starting without a Library yet. A is free but no
+  // cache may be inserted into B until its own reservation is resolved.
+  const targetMarker = path.join(managed.metadataRoot, `startup-${path.basename(second.activePath)}.lock`);
+  await writeFile(targetMarker, unknown, {flag: "wx"});
+  assert.equal((await managed.activate({...next, trustApproval: async () => true})).alreadyActive, true);
+  await assert.rejects(access(path.join(second.activePath, "Library")), {code: "ENOENT"});
+  assert.deepEqual(await readFile(targetMarker), unknown);
+  for (const filename of cached) assert.equal(await readFile(path.join(first.activePath, "Library", filename), "utf8"), filename);
+  await unlink(targetMarker);
+  assert.equal((await managed.activate({...next, trustApproval: async () => true})).alreadyActive, true);
+  for (const filename of cached) assert.equal(await readFile(path.join(second.activePath, "Library", filename), "utf8"), filename);
+  await checkA();
 });

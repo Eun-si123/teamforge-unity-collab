@@ -67,6 +67,8 @@ public partial class MainWindow : Window
         var state = _stateStore.Load();
         DestinationTextBox.Text = state.LastProjectsRoot ?? _userPaths.DefaultProjectsRoot;
         if (state.LastOpenedProjectPath is { } lastPath) ShowLastOpenedProject(lastPath);
+        if (state.LastOpenedRetainedProjectPath is { } retained) ShowLastOpenedRetainedProject(retained);
+        if (state.UnconfirmedStartupPath is { } startup) ShowStartupCheck(startup);
         _diagnosticContext = _diagnosticContext with { ManagedRoot = DestinationTextBox.Text };
         ReceiveProgress.IsIndeterminate = true;
         UpdateButtons();

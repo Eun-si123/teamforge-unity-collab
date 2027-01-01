@@ -134,6 +134,10 @@ public static partial class RecoveryUx
                     "Project 전체 크기가 아니라 파일 목록 크기에 걸린 제한입니다. 진단 정보를 호스트에게 보내 이 버전과 TeamForge 버전을 확인해 달라고 하세요.");
             case "invalid_project_metadata":
                 return ("이 PC에 있는 Project의 정보가 손상됐거나 맞지 않습니다", "그 Project를 백업에서 되돌리거나, 저장할 폴더를 다른 곳으로 고르세요.");
+            case "unity_startup_unknown":
+                return ("Unity 시작을 확인하지 못했습니다", "Unity가 이미 시작 중일 수 있습니다. 기존 Unity 창과 저장 폴더를 확인하세요. 시작 결과를 알 수 없는 동안 같은 사본을 다시 열거나 시작 기록을 지우지 마세요.");
+            case "unity_startup_unresolved":
+                return ("이전 Unity 시작을 확인해야 합니다", "TeamForge는 새 Unity를 실행하지 않았습니다. 기존 Unity 창과 저장 폴더를 확인하세요. 시작 기록으로 이전 프로세스가 종료됐는지 확인하지 못했습니다.");
             case "port_conflict":
             case "lifecycle_identity_mismatch":
                 return ("협업에 쓸 포트를 다른 프로그램이 쓰고 있습니다",

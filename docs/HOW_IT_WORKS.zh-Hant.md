@@ -63,7 +63,7 @@
 
 ### 重新開啟已接收的專案
 
-在目前的原始碼中，成功接收後，Launcher 只記住本機專案資料夾，而非工作階段邀請或存取碼。選擇 **Last project sent to Unity → Open this local project in Unity**，即可使用目前已核准的副本進行工作，不必重新下載。Launcher 會重新驗證已儲存的核准資訊、已簽署的目前修訂版本、專案身分與精確的 Unity 版本；不會覆寫本機編輯或提供工作階段憑證。此本機啟動本身不會加入即時協作工作階段，也不保證 Unity 離線：既有 Unity 設定與已安裝的套件仍可能重新連線。過期或已移動的記憶路徑不會自動以其他專案取代。支援的操作請參閱 [Launcher 指南](../launcher/README.md#reopen-the-last-received-guest-project)。
+在目前的原始碼中，Launcher 確認已接收專案的 Unity Editor 程序已經啟動後，Launcher 只記住本機專案資料夾，而非工作階段邀請或存取碼。選擇 **Last project sent to Unity → Open this local project in Unity**，即可使用目前已核准的副本進行工作，不必重新下載。Launcher 會重新驗證已儲存的核准資訊、已簽署的目前修訂版本、專案身分與精確的 Unity 版本；不會覆寫本機編輯或提供工作階段憑證。此本機啟動本身不會加入即時協作工作階段，也不保證 Unity 離線：既有 Unity 設定與已安裝的套件仍可能重新連線。過期或已移動的記憶路徑不會自動以其他專案取代。支援的操作請參閱 [Launcher 指南](../launcher/README.md#reopen-the-last-received-guest-project)。 如果無法確認 Unity 已啟動，可以透過 **Create copy of saved work…** 將已儲存的 Unity 內容複製至使用者選定的獨立資料夾，不變更原始專案、不啟動 Unity，也不加入工作階段。這不是完整備份，不包含未儲存的工作；使用前請在 Unity 中檢查副本。
 
 ### 續傳仍須驗證
 

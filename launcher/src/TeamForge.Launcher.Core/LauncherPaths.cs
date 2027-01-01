@@ -67,7 +67,8 @@ public static class LauncherPaths
     }
 }
 
-public sealed record LauncherState(int SchemaVersion, string? LastProjectsRoot, string? LastUnityEditorPath, string? LastOpenedProjectPath = null)
+public sealed record LauncherState(int SchemaVersion, string? LastProjectsRoot, string? LastUnityEditorPath, string? LastOpenedProjectPath = null,
+    string? LastOpenedRetainedProjectPath = null, string? UnconfirmedStartupPath = null)
 {
     public static LauncherState Empty { get; } = new(1, null, null);
 }
@@ -104,7 +105,9 @@ public sealed class LauncherStateStore
                 1,
                 NormalizeRememberedAbsolutePath(state.LastProjectsRoot),
                 NormalizeRememberedAbsolutePath(state.LastUnityEditorPath),
-                NormalizeRememberedAbsolutePath(state.LastOpenedProjectPath));
+                NormalizeRememberedAbsolutePath(state.LastOpenedProjectPath),
+                NormalizeRememberedAbsolutePath(state.LastOpenedRetainedProjectPath),
+                NormalizeRememberedAbsolutePath(state.UnconfirmedStartupPath));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
         {
@@ -125,7 +128,9 @@ public sealed class LauncherStateStore
             1,
             NormalizeRememberedAbsolutePath(state.LastProjectsRoot),
             NormalizeRememberedAbsolutePath(state.LastUnityEditorPath),
-            NormalizeRememberedAbsolutePath(state.LastOpenedProjectPath));
+            NormalizeRememberedAbsolutePath(state.LastOpenedProjectPath),
+            NormalizeRememberedAbsolutePath(state.LastOpenedRetainedProjectPath),
+            NormalizeRememberedAbsolutePath(state.UnconfirmedStartupPath));
         var temporary = Path.Combine(_stateDirectory, $"state.{Guid.NewGuid():N}.tmp");
         try
         {
