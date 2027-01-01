@@ -582,6 +582,11 @@ namespace EunSung.TeamForge
                 var previous = Authoritative.SceneSnapshot(sceneId);
                 var previousById = ToDictionary(previous);
                 var currentById = ToDictionary(current);
+                if (_sourcesChanged && LostSource(sceneId, previous.FindAll(row => !currentById.ContainsKey(row.ObjectId)), out var lost))
+                {
+                    PauseHierarchyRecovery(lost);
+                    return;
+                }
                 if (HoldChanges(sceneId, previous, previousById, currentById, currentObjects, ref current))
                 {
                     currentById = ToDictionary(current);
@@ -596,6 +601,7 @@ namespace EunSung.TeamForge
                 // Keep the original one-operation order while checking later Scenes.
                 if (pendingDeletes == null && difference.SendOne()) return;
             }
+            if (!waitingForDeletionPreflight) _sourcesChanged = false;
             if (pendingDeletes == null || waitingForDeletionPreflight) return;
             // One that is made anew goes alone: what a teammate changed in it just now has to be seen before.
             var isTogether = TeamForgeConnectionService.HierarchyBatchesAvailable && !pendingDeletes.Exists(row => IsRetired(row.SceneId, row.ObjectId));

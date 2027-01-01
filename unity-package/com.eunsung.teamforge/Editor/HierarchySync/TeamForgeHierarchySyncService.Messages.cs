@@ -104,13 +104,27 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            IEnumerable<TeamForgeHierarchyState> NotHere(string sceneId)
+            {
+                foreach (var state in states)
+                    if (state.SceneId == sceneId && !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out _)) yield return state;
+            }
+            if (!_receivedSnapshot)
+                foreach (var sceneId in snapshotSceneIds)
+                {
+                    if (!LostSource(sceneId, NotHere(sceneId), out var lost)) continue;
+                    RejectSnapshot(lost);
+                    return;
+                }
+
             // Initial and later snapshots can carry unrelated authoritative
             // tombstones. Check loaded Prefab identity before either path
             // destroys anything. Retain the existing materialization check
             // afterward because native delete callbacks can change live state.
             if (snapshot.tombstones.Length != 0 &&
                 states.Exists(state => !string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabChildScale || state.PrefabChildActive) &&
-                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _)), out var prefabError))
+                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _) &&
+                    (string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabAssetGuid != _givenUpSource)), out var prefabError))
             {
                 RejectSnapshot(prefabError);
                 return;

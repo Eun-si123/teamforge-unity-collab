@@ -96,6 +96,7 @@ namespace EunSung.TeamForge
             {
                 PrefabLinks.Shapes.Clear();
                 PrefabLinks.Missing.Clear();
+                _sourcesChanged = true;
                 CompareApplied();
             }
             if (_wasConnected && (hasPrefab || _newSceneWaits)) _scanScheduled = true;
