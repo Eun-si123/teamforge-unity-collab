@@ -160,6 +160,8 @@ namespace EunSung.TeamForge
                     TeamForgeHierarchyIdentityRegistry.TryResolve(row.ObjectId, out _) || !TryFindLoadedScene(row.SceneId, out var scene)) continue;
                 (looked ??= new HashSet<string>(StringComparer.Ordinal)).Add(row.SceneId);
                 var names = new HashSet<string>(rows.ConvertAll(one => one.ObjectId), StringComparer.Ordinal);
+                // What was broken a moment ago may be whole.
+                Generated.Invalidate();
                 foreach (var target in ObjectsIn(scene))
                     if (PrefabUtility.IsPartOfPrefabInstance(target) && TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var fileId) &&
                         names.Contains(NameInFile(fileId))) TakeNameInFile(row.SceneId, target, fileId);
