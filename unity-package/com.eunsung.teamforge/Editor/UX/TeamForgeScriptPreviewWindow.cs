@@ -122,6 +122,7 @@ namespace EunSung.TeamForge
             {
                 text = TeamForgeSharedScripts.Describe(_offer, isKorean) + "\n" + (isKorean ? "아직 프로젝트에 추가되지 않았어요." : "It is not in your Project.");
                 if (_isChange) text += isKorean ? " 지금 내 파일과 비교해 +는 새로 생기는 줄, -는 없어지는 줄이에요." : " Next to your file, a + marks lines that are new and a - lines that go.";
+                if (_isChange && _offer.IsChangedHere) text += isKorean ? " 내가 고친 줄도 -로 보이지만 그냥 없어지지는 않아요." : " Lines that you changed have a - too, but are not simply lost.";
             }
             _status.text = text;
             _next.text = isKorean ? "다음 바뀐 곳" : "Next change";
