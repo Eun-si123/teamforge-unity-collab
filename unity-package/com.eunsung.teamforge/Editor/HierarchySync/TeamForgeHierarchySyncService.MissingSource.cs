@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.RegularExpressions;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace EunSung.TeamForge
+{
+    // A shared object is made from a Prefab or model that is not in this Project (#1143). What
+    // it lacks here is not deleted for anyone. The user is told which file it is, and sharing
+    // goes on once that is here.
+    public static partial class TeamForgeHierarchySyncService
+    {
+        // The Prefab or model of a shared object, and the name of that object: it was deleted here, or
+        // needs a package that only teammates have. Joining again is of no use before it is there.
+        private static (string Guid, string Name) _missingSource;
+        // Unity left something in its place in an open Scene. Whoever deletes that too means to delete the object.
+        private static bool _hasRemains;
+        private static string _givenUpSource;
+        // A Prefab or model came, changed or went since the last look at the Scenes.
+        private static bool _sourcesChanged;
+        private const int GuidLength = 32;
+        private static double _nextSourceCheckAt;
+
+        private static string MissesSource(TeamForgeHierarchyState root, string guid)
+        {
+            _missingSource = (guid, root.Name);
+            _hasRemains = HasRemains();
+            return WhatIsMissing(false);
+        }
+
+        private static bool IsSourceHere(string guid) => AssetDatabase.GUIDToAssetPath(guid) is { Length: > 0 } path && AssetDatabase.LoadAssetAtPath<GameObject>(path) != null;
+
+        private static readonly Regex NestedSource = new Regex(@"m_SourcePrefab: \{fileID: -?[0-9]+, guid: ([0-9a-f]{32})", RegexOptions.CultureInvariant);
+
+        // That of the Prefab itself, or of what is nested in it. Null when everything is here. Without a part of it,
+        // what this Editor builds is less than what teammates have, and is not to take the place of that.
+        private static string MissingSourceIn(string guid) =>
+            PrefabLinks.Missing.TryGetValue(guid, out var known) ? known : PrefabLinks.Missing[guid] = FindMissingSource(guid);
+
+        private static string FindMissingSource(string guid)
+        {
+            if (!IsSourceHere(guid)) return guid;
+            foreach (var path in AssetDatabase.GetDependencies(AssetDatabase.GUIDToAssetPath(guid), true))
+            {
+                if (!path.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) continue;
+                foreach (Match nested in NestedSource.Matches(File.ReadAllText(path)))
+                    if (!IsSourceHere(nested.Groups[1].Value)) return nested.Groups[1].Value;
+            }
+            return null;
+        }
+
+        // When the file of a Prefab goes, Unity takes what its instances had and leaves one broken object
+        // for each. Nobody deleted those instances, so they stay for teammates. Says it when one of `missing` is of these.
+        private static bool LostSource(string sceneId, IEnumerable<TeamForgeHierarchyState> missing, out string error)
+        {
+            error = null;
+            if (!TryFindLoadedScene(sceneId, out var scene)) return false;
+            HashSet<ulong> remains = null;
+            foreach (var root in scene.GetRootGameObjects())
+                foreach (var node in root.GetComponentsInChildren<Transform>(true))
+                    if (PrefabUtility.IsPrefabAssetMissing(node.gameObject))
+                        (remains ??= new HashSet<ulong>()).Add(GlobalObjectId.GetGlobalObjectIdSlow(node.gameObject).targetPrefabId);
+            if (remains == null) return false;
+            foreach (var row in missing)
+            {
+                var top = row;
+                while (top.PrefabPart && Authoritative.TryPeekByKey(Key(sceneId, top.ParentObjectId), out var parent)) top = parent;
+                var guid = !string.IsNullOrEmpty(top.PrefabAssetGuid) ? top.PrefabAssetGuid
+                    : PrefabLinks.ByKey.TryGetValue(Key(sceneId, row.ObjectId), out var link) && link.Length >= GuidLength ? link.Substring(0, GuidLength) : string.Empty;
+                // The link is not known when the file went before this Session.
+                var isInFile = GlobalObjectId.TryParse(row.ObjectId, out var id) && id.targetPrefabId != 0 && remains.Contains(id.targetPrefabId);
+                if (guid.Length != 0 ? IsSourceHere(guid) : !isInFile) continue;
+                error = MissesSource(row, guid.Length != 0 ? guid : SourceInFile(scene.path, id.targetPrefabId));
+                return true;
+            }
+            return false;
+        }
+
+        // By the number of the instance in the file of its Scene. Empty when it does not say.
+        private static string SourceInFile(string path, ulong instance)
+        {
+            try
+            {
+                var found = Regex.Match(File.ReadAllText(path), $@"^--- !u!1001 &{instance}\b(?:(?!^---).)*?m_SourcePrefab: \{{fileID: -?[0-9]+, guid: ([0-9a-f]{{32}})",
+                    RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+                return found.Groups[1].Value;
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { return string.Empty; }
+        }
+
+        // The user deleted what was left of it, so it is about to be deleted for everyone.
+        private static bool IsGivenUp(TeamForgeHierarchyState row) => !string.IsNullOrEmpty(row.PrefabAssetGuid) && row.PrefabAssetGuid == _givenUpSource &&
+            LastShared.Rows.ContainsKey(Key(row.SceneId, row.ObjectId)) && !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _);
+
+        private static bool HasRemains()
+        {
+            for (var index = 0; index < SceneManager.sceneCount; index++)
+                if (SceneManager.GetSceneAt(index) is { isLoaded: true } scene)
+                    foreach (var root in scene.GetRootGameObjects())
+                        foreach (var node in root.GetComponentsInChildren<Transform>(true))
+                            if (PrefabUtility.IsPrefabAssetMissing(node.gameObject)) return true;
+            return false;
+        }
+
+        private static string WhatIsMissing(bool isKorean)
+        {
+            var (path, waiting) = (AssetDatabase.GUIDToAssetPath(_missingSource.Guid), TeamForgeMediaAssets.PathWithoutPackage(_missingSource.Guid));
+            if (waiting != null) path = waiting;
+            return waiting != null || (!string.IsNullOrEmpty(path) && File.Exists(path)) ? isKorean
+                ? $"이 프로젝트가 '{path}'을(를) 열지 못합니다. 팀원이 그것으로 만든 '{_missingSource.Name}'이(가) Scene에 있습니다. 팀원에게만 있는 패키지가 필요할 수 있습니다. 이 창에 '나도 맞추기'가 있으면 누르세요."
+                : $"This Project cannot read '{path}', and a shared Scene has '{_missingSource.Name}' made from it. It may need a package that only your teammates have: press 'Do the same here' in the TeamForge window if it is there."
+                : isKorean
+                ? $"공유 Scene에 있는 '{_missingSource.Name}'에 쓰인 Prefab이나 모델 파일이 이 프로젝트에 없습니다. 지웠다면 휴지통에서 되살리거나, 팀원에게서도 지우려면 Scene에 남은 것을 지우세요. 아니면 팀원이 그 파일을 다시 저장하거나 Host가 Project를 다시 올리면 받을 수 있습니다."
+                : $"A Prefab or model that '{_missingSource.Name}' in a shared Scene is made from is not in this Project. If you deleted it, take it out of the trash again, or delete what is left of the object in the Scene to delete it for everyone. Otherwise you get it when a teammate saves it again or the Host uploads the Project again.";
+        }
+
+        // The file is back, or the user does without it.
+        private static void RejoinOnceNothingIsMissing()
+        {
+            var now = EditorApplication.timeSinceStartup;
+            if (now < _nextSourceCheckAt || IsPlayScene || EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+            _nextSourceCheckAt = now + 1d;
+            if (IsSourceHere(_missingSource.Guid)) TeamForgeConnectionService.Reconnect("What was missing is here now. The shared Scene is brought up to date.");
+            else if (_hasRemains && !HasRemains())
+            {
+                _givenUpSource = _missingSource.Guid;
+                TeamForgeConnectionService.Reconnect("What was left of the missing Prefab is deleted. The shared Scene is brought up to date.");
+            }
+        }
+    }
+}
