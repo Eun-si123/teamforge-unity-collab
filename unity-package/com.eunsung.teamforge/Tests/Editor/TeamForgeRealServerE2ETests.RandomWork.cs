@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(107, 107, 107, 107, 107, 107, 107, 107)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(107, 107, 107, 107, 107, 107, 107, 107)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>

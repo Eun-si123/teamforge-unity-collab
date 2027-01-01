@@ -89,8 +89,23 @@ namespace EunSung.TeamForge
 
         internal bool IsKnown(Component component) => _baselines.ContainsKey(component);
 
+        private static bool DiagIs(Component c) => c != null && c.GetType().Name == "TeamForgeComponentEditProbe";
+        private void Diag(Component c, string what)
+        {
+            if (!DiagIs(c)) return;
+            var mods = "";
+            using (var s = new SerializedObject(c))
+                foreach (var p in new[] { "target", "anchor" })
+                {
+                    var one = s.FindProperty(p);
+                    mods += " " + p + "=" + (one.objectReferenceValue == null ? "none" : one.objectReferenceValue.name) + (one.prefabOverride ? " override" : "") + (one.isDefaultOverride ? " default" : "");
+                }
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG aim " + what + " " + c.gameObject.name + " " + (_sharedIdOf(c.gameObject) ?? "unshared") + " known " + _baselines.ContainsKey(c) + " queued " + (_queued.TryGetValue(c, out var q) ? q.ToString() : "no") + " local " + _withLocalValues.Contains(c) + " instance " + PrefabUtility.IsPartOfPrefabInstance(c) + mods);
+        }
+
         internal void NoteChanged(Component component)
         {
+            Diag(component, "note");
             if (!TeamForgeComponentProperties.IsShareable(component)) return;
             if (!IsChanged(component)) _changed.Add(component);
             _queued[component] = Change.LocalEdit;
@@ -108,6 +123,7 @@ namespace EunSung.TeamForge
 
         internal void ForgetChange(Component component)
         {
+            if (IsChanged(component)) Diag(component, "forgetchange");
             if (_queued.Remove(component)) _changed.Remove(component);
         }
 
@@ -122,6 +138,7 @@ namespace EunSung.TeamForge
         // Unity changed it, not the user: an updated Prefab asset, for example.
         internal void Forget(Component component)
         {
+            Diag(component, "forget");
             if (!IsChanged(component))
             {
                 _baselines.Remove(component);
@@ -193,6 +210,7 @@ namespace EunSung.TeamForge
             tooLarge = false;
             if (shared != null) shared = TeamForgeScriptFields.NowNamed(component.GetType(), shared);
             var wasChanged = _queued.TryGetValue(component, out var reason);
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG edit take " + component.gameObject.name + " " + component.GetType().Name + " whole " + whole + " known " + _baselines.ContainsKey(component));
             ForgetChange(component);
             _renamed.Remove(component, out var renamed);
             var current = Read(component, shared: shared);
@@ -289,6 +307,9 @@ namespace EunSung.TeamForge
                     if (!current.TryGetValue(path, out var value) || !value.IsLocal || value.Text == TeamForgeComponentProperties.Missing)
                         ForgetDeferredReference(component, path);
                     else remaining[path] = value;
+            if (DiagIs(component))
+                foreach (var path in new[] { "target", "anchor" })
+                    Diag(component, "taken " + path + " current " + (current.TryGetValue(path, out var cc) ? cc.Kind + ":" + cc.Text : "-") + " candidate " + candidates.ContainsKey(path) + " before " + (baseline.TryGetValue(path, out var bb) ? bb.Kind + ":" + bb.Text : "-") + " knew " + known + " sends " + values.Exists(v => v.path == path));
             _baselines[component] = current;
             if (values.Count == 0 && !whole) return null;
             TeamForgeComponentProperties.Place(component, out var index, out var count);
@@ -570,6 +591,7 @@ namespace EunSung.TeamForge
                 foreach (var path in current.Keys)
                     if (!baseline.ContainsKey(path) && !write.Exists(value => value.path == path) && objects?.IsMade(path) != true) after.Remove(path);
             _baselines[component] = after;
+            Diag(component, "applied");
             if (additions != null)
             {
                 additions.SetShared(after, written);

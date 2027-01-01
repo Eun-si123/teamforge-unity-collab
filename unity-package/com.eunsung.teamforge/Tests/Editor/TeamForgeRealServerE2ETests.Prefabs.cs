@@ -968,7 +968,7 @@ namespace EunSung.TeamForge.Tests
 
         // Everyone has the broken object in the file of the Scene, and the file of the Prefab reaches them all: each shared one of their own.
         [UnityTest]
-        public IEnumerator RealServer_ABrokenInstanceWhosePrefabIsBackIsThereOnceForEveryone([Values("here", "teammate", "both", "both", "both", "both", "both")] string first)
+        [Category("Trial")] public IEnumerator RealServer_ABrokenInstanceWhosePrefabIsBackIsThereOnceForEveryone([Values("here", "teammate", "both", "both", "both", "both", "both")] string first)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
