@@ -93,7 +93,11 @@ internal static partial class UnityLaunchTests
                 var child = Process.Start(info) ?? throw new InvalidOperationException("Actual owned fixture child did not start.");
                 try
                 {
-                    ownedChild = Process.GetProcessById(child.Id); // independent test observation handle
+                    ownedChild = Process.GetProcessById(child.Id);
+                    // Open the independent observation handle while the gated
+                    // child is alive. The production observer may dispose its
+                    // own handle before this test reads the exact exit code.
+                    _ = ownedChild.SafeHandle;
                     childOutput = child.StandardOutput;
                     childInput = child.StandardInput;
                     Require(ReadLine(childOutput) == "CHILD_READY", "A child did not verify actual local bytes and no join credentials.");
