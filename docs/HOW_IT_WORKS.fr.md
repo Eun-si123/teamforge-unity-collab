@@ -63,7 +63,7 @@ Un répertoire partiellement téléchargé ne devient pas arbitrairement le proj
 
 ### Reprise fondée sur la vérification
 
-Après interruption, le contenu déjà vérifié peut être réutilisé lorsque le contrat le permet. Ce n’est pas faire confiance à n’importe quel fichier présent : hashes et contrat d’activation restent déterminants.
+Après interruption, le contenu déjà vérifié peut être réutilisé lorsque le contrat le permet. Ce n’est pas faire confiance à n’importe quel fichier présent : hashes et contrat d’activation restent déterminants. Une copie correspondante du projet explicitement sélectionnée peut fournir des blocs vérifiés au cache géré distinct. Les gros fichiers sont lus en flux avec des tampons de taille bornée au lieu d’être ignorés parce qu’ils dépassent la taille du tampon. Seuls les octets correspondant aux données signées sont réutilisés ; la copie sélectionnée n’est jamais modifiée. Si un fichier local a grandi, seuls les blocs allant jusqu’à la longueur signée sont vérifiés. Les octets supplémentaires restent intacts et le fichier est toujours signalé comme modifié. Seuls les blocs signés manquants doivent être transférés. Si son cache complet reste vérifié, un projet précédemment activé peut préparer la réouverture de la même Baseline signée courante sans autre Seed. Cela exige le Coordinator actif correspondant et une invitation vérifiée ; ce n’est ni un accès hors ligne à la Session ni une preuve de participation de Unity Editor.
 
 ## Édition d’un objet Scene pris en charge
 

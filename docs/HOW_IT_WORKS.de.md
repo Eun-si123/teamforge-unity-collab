@@ -63,7 +63,7 @@ Ein beliebiges halb heruntergeladenes Verzeichnis gilt nicht als aktuelles Proje
 
 ### Verifizierungsbewusste Wiederaufnahme
 
-Nach Abbruch dürfen bereits verifizierte Inhalte dort wiederverwendet werden, wo der Transfervertrag es erlaubt. Das heißt nicht, beliebigen vorhandenen Dateien zu vertrauen: Hashes und Aktivierungsvertrag bleiben maßgeblich.
+Nach Abbruch dürfen bereits verifizierte Inhalte dort wiederverwendet werden, wo der Transfervertrag es erlaubt. Das heißt nicht, beliebigen vorhandenen Dateien zu vertrauen: Hashes und Aktivierungsvertrag bleiben maßgeblich. Eine ausdrücklich ausgewählte passende Projektkopie kann verifizierte Chunks zum separaten verwalteten Cache beitragen. Große Dateien werden mit begrenzten Puffern gestreamt statt allein wegen ihrer Größe übersprungen. Nur Bytes, die den signierten Daten entsprechen, werden wiederverwendet; die ausgewählte Kopie wird nie verändert. Ist die lokale Datei gewachsen, werden Chunks nur bis zur signierten Dateilänge geprüft. Zusätzliche Bytes bleiben unberührt, und die Datei wird weiterhin als geändert gemeldet. Nur fehlende signierte Chunks müssen übertragen werden. Ein zuvor aktiviertes Projekt kann bei weiterhin verifiziertem vollständigem Cache die Wiederöffnung derselben aktuellen signierten Baseline ohne weiteren Seed vorbereiten. Dazu sind der passende aktive Coordinator und eine verifizierte Einladung erforderlich; dies ist weder Offline-Zugriff auf die Session noch ein Nachweis des Unity-Editor-Beitritts.
 
 ## Unterstütztes Scene-Objekt bearbeiten
 

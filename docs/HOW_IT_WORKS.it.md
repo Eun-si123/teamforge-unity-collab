@@ -63,7 +63,7 @@ Una directory parzialmente scaricata non diventa il progetto corrente. L'Active 
 
 ### Ripresa consapevole della verifica
 
-Si riutilizzano solo contenuti già verificati dove il contratto lo permette. Non significa fidarsi di qualunque file sul disco: hash e contratto d'attivazione restano vincolanti.
+Si riutilizzano solo contenuti già verificati dove il contratto lo permette. Non significa fidarsi di qualunque file sul disco: hash e contratto d'attivazione restano vincolanti. Una copia corrispondente del progetto selezionata esplicitamente può fornire blocchi verificati alla cache gestita separata. I file grandi vengono letti in streaming con buffer limitati invece di essere ignorati solo perché superano la dimensione del buffer. Si riutilizzano solo i byte corrispondenti ai dati firmati; la copia selezionata non viene mai modificata. Se il file locale è cresciuto, si verificano i blocchi fino alla lunghezza firmata. I byte aggiuntivi restano intatti e il file risulta comunque modificato. Occorre trasferire solo i blocchi firmati mancanti. Se la cache completa rimane verificata, un progetto già attivato può preparare la riapertura della stessa Baseline firmata corrente senza un altro Seed. Sono necessari il Coordinator attivo corrispondente e un invito verificato; ciò non costituisce accesso offline alla Session né prova della partecipazione di Unity Editor.
 
 ## Modifica di un oggetto Scene supportato
 

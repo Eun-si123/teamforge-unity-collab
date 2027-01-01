@@ -63,7 +63,7 @@ Un directorio descargado parcialmente no se convierte arbitrariamente en proyect
 
 ### Reanudación consciente de verificación
 
-Tras una interrupción puede reutilizar contenido ya verificado donde el contrato lo permite. No equivale a confiar en cualquier archivo del disco: siguen mandando hashes y contrato de activación.
+Tras una interrupción puede reutilizar contenido ya verificado donde el contrato lo permite. No equivale a confiar en cualquier archivo del disco: siguen mandando hashes y contrato de activación. Una copia coincidente del proyecto elegida expresamente puede aportar fragmentos verificados a la caché administrada separada. Los archivos grandes se leen en flujo con búferes acotados, sin omitirlos solo por superar el tamaño del búfer. Solo se reutilizan bytes que coincidan con los datos firmados y nunca se modifica la copia elegida. Si el archivo local ha crecido, se comprueban los fragmentos hasta la longitud firmada; los bytes adicionales quedan intactos y el archivo sigue figurando como modificado. Solo se transfieren los fragmentos firmados que faltan. Un proyecto activado previamente puede prepararse para reabrir exactamente la misma Baseline firmada vigente sin otro Seed si su caché completa sigue verificada. Requiere el Coordinator activo correspondiente y una invitación verificada; no supone acceso a la Session sin conexión ni prueba que Unity Editor haya participado.
 
 ## Al editar un objeto Scene admitido
 

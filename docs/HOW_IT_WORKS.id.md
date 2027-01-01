@@ -63,7 +63,7 @@ Direktori yang baru terunduh sebagian tidak dianggap proyek aktif. Revisi Active
 
 ### Resume berdasarkan verifikasi
 
-Konten terverifikasi dapat dipakai ulang sesuai kontrak transfer. Ini bukan mempercayai sembarang file di disk: hash dan kontrak aktivasi tetap menentukan.
+Konten terverifikasi dapat dipakai ulang sesuai kontrak transfer. Ini bukan mempercayai sembarang file di disk: hash dan kontrak aktivasi tetap menentukan. Salinan proyek yang cocok dan dipilih secara eksplisit dapat menyumbang potongan terverifikasi ke cache terkelola yang terpisah. File besar dibaca secara streaming dengan buffer terbatas, bukan dilewati hanya karena melebihi ukuran buffer. Hanya byte yang cocok dengan data bertanda tangan yang digunakan ulang; salinan yang dipilih tidak pernah diubah. Jika file lokal bertambah panjang, potongan diperiksa hingga panjang file yang ditandatangani. Byte tambahan dibiarkan utuh dan file tetap dilaporkan telah berubah. Hanya potongan bertanda tangan yang hilang yang perlu ditransfer. Proyek yang sebelumnya diaktifkan dapat bersiap membuka kembali Baseline bertanda tangan aktif yang sama persis tanpa Seed lain jika cache lengkapnya masih terverifikasi. Hal ini membutuhkan Coordinator aktif yang cocok serta undangan terverifikasi; bukan akses Session offline atau bukti Unity Editor telah bergabung.
 
 ## Mengedit objek Scene yang didukung
 
