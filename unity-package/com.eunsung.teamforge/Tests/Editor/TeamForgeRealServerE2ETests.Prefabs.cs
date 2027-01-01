@@ -825,7 +825,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: sharing of objects stopped for good.
         [UnityTest]
-        public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneIsSharedOnceThatIsBack([Values] bool isSaved)
+        [Category("Trial")] public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneIsSharedOnceThatIsBack([Values] bool isSaved)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -911,7 +911,7 @@ namespace EunSung.TeamForge.Tests
 
         // Many a Project has one in an old Scene. It is no reason to stop, also not when other instances are deleted.
         [UnityTest]
-        public IEnumerator RealServer_AnInstanceThatWasBrokenBeforeTheSessionDisturbsNothing()
+        [Category("Trial")] public IEnumerator RealServer_AnInstanceThatWasBrokenBeforeTheSessionDisturbsNothing()
         {
             GameObject lost = null, kept = null;
             using (var live = new SavedSceneSession(() =>
