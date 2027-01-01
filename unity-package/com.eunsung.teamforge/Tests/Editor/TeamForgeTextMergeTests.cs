@@ -14,7 +14,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void WorkInDifferentPlacesIsPutTogether()
+        [Category("Trial")] public void WorkInDifferentPlacesIsPutTogether()
         {
             var mine = Before.Replace("speed = 1", "speed = 3 /* 빠르게 */");
             var theirs = Before.Replace("Move(speed);", "Move(speed);\n        Step();").Replace("using UnityEngine;", "using System;\nusing UnityEngine;");
@@ -27,14 +27,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ChangesOfTheSameLinesAreLeftToTheUser()
+        [Category("Trial")] public void ChangesOfTheSameLinesAreLeftToTheUser()
         {
             Assert.That(Merge(Before, Before.Replace("speed = 1", "speed = 2"), Before.Replace("speed = 1", "speed = 3")), Is.Null);
             Assert.That(Merge(Before, Before.Replace("    int speed = 1;\n", string.Empty), Before.Replace("speed = 1", "speed = 3")), Is.Null, "One deleted what the other changed.");
         }
 
         [Test]
-        public void WhatBothAddAtOnePlaceStaysUnlessItMayBeTheSameTwice()
+        [Category("Trial")] public void WhatBothAddAtOnePlaceStaysUnlessItMayBeTheSameTwice()
         {
             string With(string usings, string method) => Before.Replace("using UnityEngine;\n", "using UnityEngine;\n" + usings)
                 .Replace("    }\n}\n", "    }\n" + method + "}\n");
@@ -45,7 +45,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void LineEndsAndEncodingsStayAsTheyAre()
+        [Category("Trial")] public void LineEndsAndEncodingsStayAsTheyAre()
         {
             var mine = Before.Replace("speed = 1", "speed = 3");
             var theirs = "\uFEFF" + Before.Replace("Move(speed);", "Run(speed);").Replace("\n", "\r\n");
@@ -61,7 +61,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void OnlyTextWithLinesIsTaken()
+        [Category("Trial")] public void OnlyTextWithLinesIsTaken()
         {
             foreach (var path in new[] { "Assets/A.cs", "Assets/a.TXT", "Assets/a.json", "Assets/a.shader", "Assets/a.uxml" }) Assert.That(TeamForgeTextMerge.Takes(path), Is.True, path);
             foreach (var path in new[] { "Assets/a.png", "Assets/a.bytes", "Assets/a.shadergraph", "Assets/a.asmdef", "Assets/a" }) Assert.That(TeamForgeTextMerge.Takes(path), Is.False, path);

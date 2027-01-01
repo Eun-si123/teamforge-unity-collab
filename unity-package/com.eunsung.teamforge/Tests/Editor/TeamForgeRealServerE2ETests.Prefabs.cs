@@ -704,7 +704,7 @@ namespace EunSung.TeamForge.Tests
         // Deleted here while a shared Scene has an instance of it, or while a teammate places one. A model that
         // needs a package only teammates have is the same. It goes on by itself once the file is there.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "was there", "inside")] string kind)
+        [Category("Trial")] public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "was there", "inside")] string kind)
         {
             GameObject asset = null, outer = null;
             using (var live = new SavedSceneSession(() =>
