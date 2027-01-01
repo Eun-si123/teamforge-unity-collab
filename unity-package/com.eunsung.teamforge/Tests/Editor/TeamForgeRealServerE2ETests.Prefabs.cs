@@ -792,7 +792,9 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => GameObject.Find("Gone") == null && teammate.IsAnswered, "its deletion");
 
                 if (isAway) yield return live.Drop();
+                DescribeBroken(ground.scene);
                 var restore = TakeAway(AssetDatabase.GetAssetPath(asset));
+                DescribeBroken(ground.scene);
                 if (isAway) TeamForgeConnectionService.Connect();
                 // In a Scene that was not saved since, Unity leaves the objects and their IDs as they were.
                 var goesOn = isPlacedNow && !isAway;
@@ -929,6 +931,17 @@ namespace EunSung.TeamForge.Tests
                 putBack();
                 LogAssert.ignoreFailingMessages = false;
             };
+        }
+
+        private static void DescribeBroken(Scene scene)
+        {
+            foreach (var target in AllIn(scene))
+            {
+                var handle = PrefabUtility.GetPrefabInstanceHandle(target);
+                var source = handle == null ? null : new SerializedObject(handle).FindProperty("m_SourcePrefab");
+                Debug.Log($"DIAG broken '{target.name}' missing {PrefabUtility.IsPrefabAssetMissing(target)} {PrefabUtility.GetPrefabInstanceStatus(target)} id {GlobalObjectId.GetGlobalObjectIdSlow(target)} " +
+                    $"source {(source == null ? "none" : GlobalObjectId.GetGlobalObjectIdSlow(source.objectReferenceInstanceIDValue).ToString())} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(target)}'");
+            }
         }
 
         private static Action PutInTrash(string path)
