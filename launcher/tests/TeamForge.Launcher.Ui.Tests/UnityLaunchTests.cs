@@ -269,20 +269,30 @@ internal static partial class UnityLaunchTests
     public static void InviteAfterRefresh(Action pump)
     {
         using var f = new Fixture(pump);
-        var refreshed = UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(f.Project).GetAwaiter().GetResult();
-        f.Refreshed = refreshed;
-        var gate = f.Gate(refreshed);
-        f.ValidateActive = (_, _, _, _) => Task.FromResult(f.Project);
-        f.Refresh = (_, _) => gate.Task;
+        // Refresh must be reached by this operation. Pre-creating it would
+        // retire the source before the asynchronous current-project preflight.
+        TaskCompletionSource<VerifiedActiveProject>? gate = null;
+        f.Refresh = async (project, token) =>
+        {
+            var refreshed = await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(project, cancellationToken: token);
+            f.Refreshed = refreshed;
+            gate = f.Gate(refreshed);
+            return await gate.Task;
+        };
         f.Install();
         var task = f.OpenActive();
+        WaitUntil(() => gate is not null, pump, "Open did not reach an actual refreshed handoff.");
+        var refreshed = f.Refreshed!;
+        Require(f.Starts == 0 && File.Exists(refreshed.HandoffPath) && !File.Exists(f.Project.HandoffPath),
+            "Refresh must create its owned handoff and retire only its verified source before cancellation.");
         f.ChangeContext();
-        gate.SetResult(refreshed);
+        gate!.SetResult(refreshed);
         f.Wait(task);
         Require(f.Starts == 0 && !File.Exists(refreshed.HandoffPath),
             "Cancelled launch started or retained its unused refreshed handoff.");
         Require(File.Exists(f.UnrelatedHandoff) && Directory.Exists(f.Project.ActivePath),
             "Cancellation removed unrelated handoff or Active data.");
+        Require(f.Status.Text == "new public context", "Cancelled refresh overwrote the replacement context.");
     }
 
     public static void InviteDuringPathPreparation(Action pump)
