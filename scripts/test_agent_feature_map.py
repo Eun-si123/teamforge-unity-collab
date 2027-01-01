@@ -125,6 +125,60 @@ class FeatureMapTests(unittest.TestCase):
                 self.assertEqual(route["automatedEvidence"], "not-run")
                 self.assertEqual(route["fieldStatus"], "not-run")
 
+    def test_large_scene_edits_route_node_and_native_editor_regressions(self):
+        features = validate(self.real)
+        for source in ("server/src/hierarchy-model.mjs",
+                       "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchySyncService.Messages.cs",
+                       "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchyIdentityRegistry.cs"):
+            with self.subTest(source=source):
+                route, = summarize(features, [source])["affectedFeatures"]
+                self.assertEqual(route["feature"], "large-scene-paste-convergence")
+                selection = select_report(features, [source])
+                self.assertEqual(selection["regressions"], ["server/test/hierarchy-model.test.mjs"])
+                self.assertEqual(selection["advisoryRegressions"], [
+                    "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeRealServerE2ETests.LargeScenes.cs",
+                    "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeRealServerE2ETests.Pastes.cs",
+                ])
+                self.assertEqual(route["fieldStatus"], "not-run")
+                self.assertEqual(selection["advisoryExecution"], "not-run")
+
+    def test_loaded_guest_scene_routes_real_editor_regression_without_claiming_pass(self):
+        source = "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeBaselineFingerprint.cs"
+        reconnect = "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeVerifiedGuestReconnect.cs"
+        regression = "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeGuestHandoffRecoveryTests.cs"
+        features = validate(self.real)
+        for path in (source, reconnect):
+            with self.subTest(source=path):
+                route, = summarize(features, [path])["affectedFeatures"]
+                self.assertEqual(route["feature"], "guest-loaded-scene-activation")
+                self.assertEqual(route["existingRegressionTests"], [regression])
+                self.assertEqual(route["automatedEvidence"], "not-run")
+                self.assertEqual(route["fieldStatus"], "not-run")
+                selection = select_report(features, [path])
+                self.assertEqual(selection["regressions"], [])
+                self.assertEqual(selection["advisoryRegressions"], [regression])
+                self.assertEqual(selection["execution"], "not-run")
+
+    def test_component_edit_and_saved_guest_paths_route_native_regressions(self):
+        features = validate(self.real)
+        for name, source, regression in (
+            ("component-edit-convergence",
+             "unity-package/com.eunsung.teamforge/Editor/HierarchySync/TeamForgeHierarchySyncService.ComponentEdits.cs",
+             "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeRealServerE2ETests.RandomWork.cs"),
+            ("guest-saved-session-credential",
+             "unity-package/com.eunsung.teamforge/Editor/UX/TeamForgeHomeWindow.cs",
+             "unity-package/com.eunsung.teamforge/Tests/Editor/TeamForgeGuestCredentialLifecycleTests.cs"),
+        ):
+            with self.subTest(feature=name):
+                route, = summarize(features, [source])["affectedFeatures"]
+                self.assertEqual(route["feature"], name)
+                self.assertIn(regression, route["existingRegressionTests"])
+                self.assertEqual(route["automatedEvidence"], "not-run")
+                selection = select_report(features, [source])
+                self.assertEqual(selection["regressions"], [])
+                self.assertIn(regression, selection["advisoryRegressions"])
+                self.assertEqual(selection["advisoryExecution"], "not-run")
+
     def test_unmapped_production_file_remains_visible(self):
         report = summarize(validate(self.real), ["server/src/not-yet-mapped.mjs"])
         self.assertEqual(report["unmappedSourceFiles"], ["server/src/not-yet-mapped.mjs"])
