@@ -321,7 +321,7 @@ namespace EunSung.TeamForge.Tests
         // The teammate moves an object and deletes the group it is being put in,
         // and selects the Prefab instance another one is being taken out of.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMovedWhileATeammateChangesItsParentEndsWithTheSameScene()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsMovedWhileATeammateChangesItsParentEndsWithTheSameScene()
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>

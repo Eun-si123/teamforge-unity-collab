@@ -64,7 +64,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void NavigationSelectionRequestsALockOnlyAfterAnActualTransformEdit()
+        [Category("Trial")] public void NavigationSelectionRequestsALockOnlyAfterAnActualTransformEdit()
         {
             using (var scenario = new ReadinessScenario())
             {
@@ -104,7 +104,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("newer")]
         [TestCase("after-newer")]
         [TestCase("from-multi")]
-        public void FramedSelectionKeepsTheMoveBeforeItsFirstLock(string action)
+        [Category("Trial")] public void FramedSelectionKeepsTheMoveBeforeItsFirstLock(string action)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 Assert.Ignore("The disposable navigation fixture requires an idle Editor.");
@@ -236,7 +236,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void ReconnectDropsOnlyTheOldSelectionTickAndStillWaitsForAdmissionAndLock(bool duringSend)
+        [Category("Trial")] public void ReconnectDropsOnlyTheOldSelectionTickAndStillWaitsForAdmissionAndLock(bool duringSend)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 Assert.Ignore("The reconnect fixture requires an idle Editor.");
@@ -335,7 +335,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("session_lock_limit", false)]
         [TestCase("connection_lock_limit", true)]
         [TestCase("session_lock_limit", true)]
-        public void LeavingSelectionBeforeUpdateCannotConfirmALimitRefusedDrag(string code, bool durable)
+        [Category("Trial")] public void LeavingSelectionBeforeUpdateCannotConfirmALimitRefusedDrag(string code, bool durable)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 Assert.Ignore("The disposable lock fixture requires an idle Editor.");
@@ -541,7 +541,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, true)]
         [TestCase(true, false)]
         [TestCase(true, true)]
-        public void SwitchingAwayFromPeerLockedPreviewKeepsEarlierRecovery(bool priorDraft, bool updateFirst)
+        [Category("Trial")] public void SwitchingAwayFromPeerLockedPreviewKeepsEarlierRecovery(bool priorDraft, bool updateFirst)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 Assert.Ignore("The disposable recovery fixture requires an idle Editor.");
@@ -823,7 +823,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("matching")]
         [TestCase("after-deselect")]
         [TestCase("reparent")]
-        public void ReviewedTransformReceiptFollowsItsObjectNotTheActiveSelection(string action)
+        [Category("Trial")] public void ReviewedTransformReceiptFollowsItsObjectNotTheActiveSelection(string action)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected)
                 Assert.Ignore("The disposable recovery fixture requires an idle Editor.");
@@ -930,7 +930,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("undo")]
         [TestCase("redo")]
         [TestCase("ready-before-change")]
-        public void SelectionChangeBeforeSceneAdmissionKeepsOnlyContinuousFirstDrags(string action)
+        [Category("Trial")] public void SelectionChangeBeforeSceneAdmissionKeepsOnlyContinuousFirstDrags(string action)
         {
             using (var scenario = new ReadinessScenario(includeOther: true))
             {
@@ -1037,7 +1037,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(64)]
         [TestCase(128)] // The server's default per-connection lock budget.
         [TestCase(256)]
-        public void ChangingOneMemberOfALargeNativeSelectionTouchesOnlyThatMembersLease(int capacity)
+        [Category("Trial")] public void ChangingOneMemberOfALargeNativeSelectionTouchesOnlyThatMembersLease(int capacity)
         {
             using var scenario = new ReadinessScenario(includeOther: true, extraCount: capacity - 2);
             scenario.KnownSource();
@@ -1096,7 +1096,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void NativeGroupSelectionKeepsOnlyUnchangedOwnedLocks(bool editBeforeRegroup)
+        [Category("Trial")] public void NativeGroupSelectionKeepsOnlyUnchangedOwnedLocks(bool editBeforeRegroup)
         {
             using var scenario = new ReadinessScenario(includeOther: true);
             scenario.KnownSource();
@@ -1166,7 +1166,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("notify-replace")]
         [TestCase("wire-navigate")]
         [TestCase("notify-remote")]
-        public void ShrinkingSelectionDuringRenameEndsOnlyTheRemovedTargets(string timing)
+        [Category("Trial")] public void ShrinkingSelectionDuringRenameEndsOnlyTheRemovedTargets(string timing)
         {
             var navigate = timing == "wire-navigate";
             var remote = timing == "notify-remote";
@@ -1348,7 +1348,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("granted-stable-review")]
         [TestCase("granted-stable-parent")]
         [TestCase("granted-stable-epoch")]
-        public void AddingToSelectionDuringRenameDoesNotConfirmTheFirstDrag(string action)
+        [Category("Trial")] public void AddingToSelectionDuringRenameDoesNotConfirmTheFirstDrag(string action)
         {
             var granted = action.StartsWith("granted", StringComparison.Ordinal);
             var navigate = action == "granted-navigation";
@@ -1682,7 +1682,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("remove")]
         [TestCase("undo")]
         [TestCase("redo")]
-        public void ChangingSelectionDuringFirstLockDoesNotConfirmTheUnsentDrag(string action)
+        [Category("Trial")] public void ChangingSelectionDuringFirstLockDoesNotConfirmTheUnsentDrag(string action)
         {
             using (var scenario = new ReadinessScenario(includeOther: true))
             {
@@ -1909,7 +1909,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("extend")]
         [TestCase("wrong-request")]
         [TestCase("lease-expired")]
-        public void PreviousSelectionReceiptCannotStrandANewDrag(string timing)
+        [Category("Trial")] public void PreviousSelectionReceiptCannotStrandANewDrag(string timing)
         {
             var extend = timing == "extend";
             using (var scenario = new ReadinessScenario(includeOther: extend))

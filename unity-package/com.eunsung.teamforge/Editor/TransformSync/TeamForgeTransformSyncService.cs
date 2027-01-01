@@ -1380,6 +1380,7 @@ namespace EunSung.TeamForge
                 // keeps today's localPosition-only behavior (#1143).
                 hasRectLayout = current.HasRectLayout && TeamForgeConnectionService.RectTransformLayoutAvailable,
             };
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "DIAG {0} {1} {2} {3}", "send pose", _selectedObject.name, _selectedObjectId, current.LocalRotation);
             if (update.hasRectLayout)
             {
                 update.rectLayout = current.RectLayoutDto();

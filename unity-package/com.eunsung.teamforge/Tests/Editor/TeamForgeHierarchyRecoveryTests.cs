@@ -958,7 +958,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ReconnectSnapshotKeepsAnUnsharedLocalRename()
+        [Category("Trial")] public void ReconnectSnapshotKeepsAnUnsharedLocalRename()
         {
             using (var scenario = new RecoveryScene())
             {
