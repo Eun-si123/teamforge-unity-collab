@@ -1125,7 +1125,8 @@ namespace EunSung.TeamForge
                 idsByEntity[gameObject.GetEntityId()] = objectId;
             }
             using (TeamForgeObjectIdentity.LookForAll(added.ConvertAll(one => one.FileId), true))
-                foreach (var one in added) idsByEntity[one.Target.GetEntityId()] = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(one.Target);
+                foreach (var one in added)
+                    idsByEntity[one.Target.GetEntityId()] = TakeNameInFile(sceneId, one.Target, one.FileId) ?? TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(one.Target);
 
             PrefabLinks.Renewed.UnionWith(renewed);
             foreach (var gameObject in gameObjects)
