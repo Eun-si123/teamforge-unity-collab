@@ -336,7 +336,8 @@ namespace EunSung.TeamForge
                 foreach (var guid in new List<string>(InSession))
                 {
                     var path = AssetDatabase.GUIDToAssetPath(guid);
-                    if (!TeamForgeMediaFiles.NamesOthers(path) || !TeamForgeNewAssets.IsHere(guid) || new FileInfo(path).Length > MaximumNamingBytes) continue;
+                    if (!TeamForgeMediaFiles.NamesOthers(path) || !TeamForgeNewAssets.IsHere(guid) || new FileInfo(path).Length > MaximumNamingBytes ||
+                        (AssetImporter.GetAtPath(path) is { } importer && EditorUtility.IsDirty(importer))) continue;
                     var model = File.ReadAllBytes(path);
                     if (!names.Exists(name => model.AsSpan().IndexOf(name) >= 0)) continue;
                     Importing.Add(guid);
