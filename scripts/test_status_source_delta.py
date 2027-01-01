@@ -162,6 +162,151 @@ class LiveStatusTests(unittest.TestCase):
                 self.assertEqual(evidence["byArea"]["server"], 2)
                 self.assertEqual(evidence["byArea"]["launcher"], 1)
 
+    def test_shallow_status_boundary_unknown_and_sufficient_history_known(self):
+        with tempfile.TemporaryDirectory(prefix="tf-live-status-shallow-") as tmp:
+            parent = Path(tmp)
+            source = parent / "source"
+            source.mkdir()
+            git(source, "init", "-q", "-b", "main")
+            git(source, "config", "user.name", "Fixture Agent")
+            git(source, "config", "user.email", "fixture@example.invalid")
+            (source / "README.md").write_text("first commit\n")
+            commit(source, "root")
+            (source / "README.md").write_text("before status\n")
+            commit(source, "known earlier commit")
+            (source / "docs").mkdir()
+            (source / "server").mkdir()
+            (source / "docs/STATUS.md").write_text("evidence snapshot\n")
+            (source / "server/index.mjs").write_text("initial\n")
+            commit(source, "status")
+            (source / "server/index.mjs").write_text("changed\n")
+            commit(source, "source change")
+
+            path = source.resolve().as_uri()
+            shallow = parent / "shallow"
+            git(parent, "clone", "-q", "--depth=1", path, str(shallow))
+            with self.assertRaisesRegex(ValueError, "source freshness is UNKNOWN"):
+                module.report(shallow)
+            result = subprocess.run(
+                ["python3", str(SCRIPT), "--repo-root", str(shallow), "--json"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("source freshness is UNKNOWN", result.stderr)
+            self.assertNotIn("NO_TRACKED_SOURCE_COMMITS", result.stdout)
+
+            # Depth 2 still treats the actual STATUS commit as a synthetic root.
+            shallow2 = parent / "shallow2"
+            git(parent, "clone", "-q", "--depth=2", path, str(shallow2))
+            with self.assertRaisesRegex(ValueError, "source freshness is UNKNOWN"):
+                module.report(shallow2)
+            shallow3 = parent / "shallow3"
+            git(parent, "clone", "-q", "--depth=3", path, str(shallow3))
+            self.assertEqual(module.git(shallow3, "rev-parse", "--is-shallow-repository"), "true")
+            self.assertEqual(module.report(shallow3), module.report(source))
+            self.assertEqual(module.report(shallow3)["sourceCommits"], 1)
+
+    def test_shallow_earlier_ancestor_visible_only_through_other_merge_parent(self):
+        with tempfile.TemporaryDirectory(prefix="tf-live-status-asymmetric-") as tmp:
+            parent = Path(tmp)
+            source = parent / "source"
+            source.mkdir()
+            git(source, "init", "-q", "-b", "main")
+            git(source, "config", "user.name", "Fixture Agent")
+            git(source, "config", "user.email", "fixture@example.invalid")
+            (source / "README.md").write_text("initial")
+            commit(source, "root")
+            (source / "server").mkdir()
+            (source / "server/parent.mjs").write_text("parent before STATUS")
+            commit(source, "P")
+            git(source, "branch", "side")
+            (source / "server/b.mjs").write_text("before STATUS")
+            commit(source, "B")
+            (source / "docs").mkdir()
+            (source / "docs/STATUS.md").write_text("reviewed source")
+            commit(source, "S")
+            git(source, "branch", "before-merge")
+            git(source, "switch", "-q", "side")
+            (source / "server/x.mjs").write_text("other parent")
+            commit(source, "X")
+            git(source, "switch", "-q", "main")
+            git(source, "merge", "--no-ff", "side", "-m", "H")
+            expected = module.report(source)
+            shallow = parent / "shallow"
+            git(parent, "clone", "-q", "--depth=2", "--branch", "before-merge", source.as_uri(), str(shallow))
+            git(shallow, "fetch", "--no-tags", "origin", "side:refs/heads/side")
+            git(shallow, "fetch", "--no-tags", "origin", "main:refs/heads/merged")
+            git(shallow, "switch", "-q", "merged")
+            self.assertEqual(module.git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+            # The old guard accepted B even though P was reachable through X,
+            # inflating the real source-commit count (2 -> 3).
+            with self.assertRaisesRegex(ValueError, "source freshness is UNKNOWN"):
+                module.report(shallow)
+            git(shallow, "fetch", "--unshallow", "origin", "main")
+            self.assertEqual(module.report(shallow), expected)
+
+    def test_sufficient_shallow_history_with_merge_after_status(self):
+        with tempfile.TemporaryDirectory(prefix="tf-live-status-merge-known-") as tmp:
+            parent = Path(tmp)
+            source = parent / "source"
+            source.mkdir()
+            git(source, "init", "-q", "-b", "main")
+            git(source, "config", "user.name", "Fixture Agent")
+            git(source, "config", "user.email", "fixture@example.invalid")
+            (source / "README.md").write_text("root")
+            commit(source, "root")
+            (source / "README.md").write_text("earlier")
+            commit(source, "boundary")
+            (source / "docs").mkdir()
+            (source / "docs/STATUS.md").write_text("reviewed")
+            (source / "server").mkdir()
+            (source / "server/initial.mjs").write_text("initial")
+            commit(source, "STATUS")
+            git(source, "branch", "side")
+            (source / "server/main.mjs").write_text("main")
+            commit(source, "main work")
+            git(source, "switch", "-q", "side")
+            (source / "server/side.mjs").write_text("side")
+            commit(source, "side work")
+            git(source, "switch", "-q", "main")
+            git(source, "merge", "--no-ff", "side", "-m", "merge")
+            shallow = parent / "shallow"
+            git(parent, "clone", "-q", "--depth=4", source.as_uri(), str(shallow))
+            self.assertEqual(module.git(shallow, "rev-parse", "--is-shallow-repository"), "true")
+            self.assertEqual(module.report(shallow), module.report(source))
+
+    def test_shallow_side_branch_can_hide_later_source_changes(self):
+        with tempfile.TemporaryDirectory(prefix="tf-live-status-shallow-merge-") as tmp:
+            parent = Path(tmp)
+            source = parent / "source"
+            source.mkdir()
+            git(source, "init", "-q", "-b", "main")
+            git(source, "config", "user.name", "Fixture Agent")
+            git(source, "config", "user.email", "fixture@example.invalid")
+            (source / "docs").mkdir()
+            (source / "server").mkdir()
+            (source / "docs/STATUS.md").write_text("old evidence\n")
+            (source / "server/index.mjs").write_text("initial\n")
+            commit(source, "root")
+            git(source, "branch", "side")
+            (source / "docs/STATUS.md").write_text("new evidence\n")
+            commit(source, "status")
+            git(source, "checkout", "-q", "side")
+            for index in range(4):
+                (source / "server/index.mjs").write_text(f"changed {index}\n")
+                commit(source, f"source {index}")
+            git(source, "checkout", "-q", "main")
+            git(source, "merge", "--no-ff", "side", "-m", "merge side")
+            shallow = parent / "shallow"
+            git(parent, "clone", "-q", "--depth=3", "--single-branch", "--branch", "main",
+                source.resolve().as_uri(), str(shallow))
+            with self.assertRaisesRegex(ValueError, "source freshness is UNKNOWN"):
+                module.report(shallow)
+            full = parent / "full"
+            git(parent, "clone", "-q", source.resolve().as_uri(), str(full))
+            self.assertEqual(module.report(full), module.report(source))
+            self.assertGreater(module.report(full)["sourceCommits"], 0)
+
     def test_missing_status_revision_is_unknown_not_success(self):
         with tempfile.TemporaryDirectory(prefix="tf-live-status-missing-") as tmp:
             root = Path(tmp)

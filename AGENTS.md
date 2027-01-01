@@ -62,7 +62,7 @@ Before meaningful GitHub metadata writes, read `docs/AGENT_GOVERNANCE.md`. Befor
 
 ## Validation routing
 
-- Live source drift: `npm run status:live`
+- Live source drift: `npm run status:live`; UNKNOWN is not clean. Deepen history and retry.
 - Changed-path advice: `npm run classify:change -- <paths...>`
 - Scenario plan (not evidence): `npm run testlab -- plan <scenario>`
 - Engineering / documentation / workflow checks: `npm run validate:engineering`, `npm run validate:docs`, `npm run validate:workflows`
