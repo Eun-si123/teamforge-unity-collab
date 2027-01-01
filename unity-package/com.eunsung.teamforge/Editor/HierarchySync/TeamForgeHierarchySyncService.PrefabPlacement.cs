@@ -641,6 +641,7 @@ namespace EunSung.TeamForge
         private static bool TryValidatePrefabRows(List<TeamForgeHierarchyState> rows, out string error)
         {
             error = string.Empty;
+            _missingSource = default;
             PrefabParts.Sources.Clear();
             PrefabParts.Built.Clear();
             Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
@@ -699,6 +700,11 @@ namespace EunSung.TeamForge
                     // Unpacked here, or given another Prefab, without a connection:
                     // it is shared anew as soon as the Scene is merged.
                     if (RejoinsScene(root.SceneId) && PrefabLinkOf(existing) is { } link && IsAnotherPrefab(root, link)) continue;
+                    if (!IsSourceHere(root.PrefabAssetGuid) && (string.IsNullOrEmpty(existingPath) || PrefabUtility.IsPrefabAssetMissing(existing)))
+                    {
+                        error = MissesSource(root);
+                        return false;
+                    }
                     if (string.IsNullOrEmpty(existingPath) ||
                         !string.Equals(AssetDatabase.AssetPathToGUID(existingPath), root.PrefabAssetGuid, StringComparison.Ordinal))
                     {
@@ -738,8 +744,7 @@ namespace EunSung.TeamForge
                 if (asset == null || PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.NotAPrefab ||
                     PrefabUtility.GetPrefabAssetType(asset) == PrefabAssetType.MissingAsset)
                 {
-                    error = $"A teammate placed a Prefab ({ShortId(root.PrefabAssetGuid)}) that is not in this Project. " +
-                        "Update the Project to the Session's version before rejoining.";
+                    error = MissesSource(root);
                     return false;
                 }
                 if (!PrefabShapeMatches(asset.transform, root.ObjectId, partsByParent, root.PrefabRemoved, string.Empty) ||

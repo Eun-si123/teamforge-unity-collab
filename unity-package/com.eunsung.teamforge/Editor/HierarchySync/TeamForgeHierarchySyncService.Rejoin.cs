@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -112,6 +113,30 @@ namespace EunSung.TeamForge
         // What is in the Scene is then no edit of it.
         private static bool _isPauseFinal;
 
+        // The Prefab or model of a shared object, and the name of that object: it was deleted here, or
+        // needs a package that only teammates have. Joining again is of no use before it is there.
+        private static (string Guid, string Name) _missingSource;
+        private static double _nextSourceCheckAt;
+
+        private static string MissesSource(TeamForgeHierarchyState root)
+        {
+            _missingSource = (root.PrefabAssetGuid, root.Name);
+            return WhatIsMissing(false);
+        }
+
+        private static bool IsSourceHere(string guid) => AssetDatabase.GUIDToAssetPath(guid) is { Length: > 0 } path && AssetDatabase.LoadAssetAtPath<GameObject>(path) != null;
+
+        private static string WhatIsMissing(bool isKorean)
+        {
+            var path = AssetDatabase.GUIDToAssetPath(_missingSource.Guid);
+            return !string.IsNullOrEmpty(path) && File.Exists(path) ? isKorean
+                ? $"이 프로젝트가 '{path}'을(를) 열지 못합니다. 팀원이 그것으로 만든 '{_missingSource.Name}'이(가) Scene에 있습니다. 팀원에게만 있는 패키지가 필요할 수 있습니다. 이 창에 '나도 맞추기'가 있으면 누르세요."
+                : $"This Project cannot read '{path}', and a shared Scene has '{_missingSource.Name}' made from it. It may need a package that only your teammates have: press 'Do the same here' in the TeamForge window if it is there."
+                : isKorean
+                ? $"공유 Scene에 있는 '{_missingSource.Name}'의 Prefab이나 모델 파일이 이 프로젝트에 없습니다. 지웠다면 휴지통에서 되살리세요. 아니면 팀원이 그 파일을 다시 저장하거나 Host가 Project를 다시 올리면 받을 수 있습니다."
+                : $"The Prefab or model of '{_missingSource.Name}' in a shared Scene is not in this Project. If you deleted it, take it out of the trash again. Otherwise you get it when a teammate saves it again or the Host uploads the Project again.";
+        }
+
         // Something did not fit together, so nothing more is shared of the Hierarchy.
         // What was shared until then is known, and joining again merges with that,
         // as after a drop. When it only comes up again, the user has to know.
@@ -121,13 +146,21 @@ namespace EunSung.TeamForge
             if (_recoveryBlocked && canRejoin) return;
             var now = EditorApplication.timeSinceStartup;
             while (RejoinsAfterPause.Count != 0 && now - RejoinsAfterPause.Peek() > ForgetPauseSeconds) RejoinsAfterPause.Dequeue();
-            var isOver = _isPauseFinal || RejoinsAfterPause.Count >= MaximumRejoinsAfterPause;
+            var isOver = _isPauseFinal || _missingSource.Guid != null || RejoinsAfterPause.Count >= MaximumRejoinsAfterPause;
             _rejoinAfterPauseAt = isOver ? 0 : now + RejoinAfterPauseSeconds;
             SetStopped(isOver);
         }
 
         private static void RejoinAfterPause()
         {
+            if (IsStopped && _missingSource.Guid != null)
+            {
+                var now = EditorApplication.timeSinceStartup;
+                if (now < _nextSourceCheckAt || IsPlayScene || EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+                _nextSourceCheckAt = now + 1d;
+                if (IsSourceHere(_missingSource.Guid)) TeamForgeConnectionService.Reconnect("What was missing is here now. The shared Scene is brought up to date.");
+                return;
+            }
             if (!_recoveryBlocked || _rejoinAfterPauseAt == 0 || IsPlayScene || EditorApplication.timeSinceStartup < _rejoinAfterPauseAt) return;
             _rejoinAfterPauseAt = 0;
             RejoinsAfterPause.Enqueue(EditorApplication.timeSinceStartup);
@@ -156,7 +189,10 @@ namespace EunSung.TeamForge
             StoppedChanged?.Invoke();
         }
 
-        internal static string WhyStopped(bool isKorean) => isKorean
+        internal static string WhyStopped(bool isKorean) => _missingSource.Guid != null ? WhatIsMissing(isKorean) + (isKorean
+                ? " 그때까지 오브젝트 공유가 멈추고, 파일이 생기면 저절로 이어집니다. 지금 Scene에서 바꾸는 것은 그때 팀원에게 갑니다."
+                : " Sharing of objects stops until then, and goes on by itself once the file is there. What you change in the Scene now goes to teammates then.")
+            : isKorean
             ? "오브젝트 공유가 멈췄습니다. 지금 Scene에서 바꾸는 것은 팀원에게 가지 않습니다. TeamForge 창에서 '다시 연결'을 누르세요. " +
               "그래도 멈추면 저장하지 않은 작업을 따로 남겨 둔 뒤 Scene을 다시 열고 한 번 더 누르세요. 자세한 이유는 Console에 있습니다."
             : "Sharing of objects has stopped. What you change in the Scene now does not go to teammates. Press 'Connect again' in the TeamForge window. " +
@@ -166,6 +202,7 @@ namespace EunSung.TeamForge
         {
             _missesChange = false;
             _rejoinAfterPauseAt = 0;
+            _missingSource = default;
             SetStopped(false);
             if (connected)
             {

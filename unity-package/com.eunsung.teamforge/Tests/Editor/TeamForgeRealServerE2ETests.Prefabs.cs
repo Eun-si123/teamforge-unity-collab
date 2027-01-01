@@ -701,6 +701,63 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Deleted here while a shared Scene has an instance of it, or while a teammate places one. A model that
+        // needs a package only teammates have is the same. It goes on by itself once the file is there.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "was there")] string kind)
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                new GameObject("Ground");
+                if (kind == "was there") PrefabUtility.InstantiatePrefab(asset).name = "Theirs";
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-missing");
+                yield return Until(() => SharedRow(GameObject.Find("Ground")) != null && TeamForgeAssetEditService.IsReady, "the Session");
+                var ground = GameObject.Find("Ground");
+                var groundId = SharedRow(ground).ObjectId;
+                teammate.SceneId = SharedRow(ground).SceneId;
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+
+                var path = AssetDatabase.GetAssetPath(asset);
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                var (bytes, meta) = (File.ReadAllBytes(path), File.ReadAllText(path + ".meta"));
+                var rows = teammate.Rows.Count;
+                if (kind == "placed") yield return live.Drop();
+                if (kind != "was there") teammate.Place("Theirs", asset);
+                Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
+                if (kind == "was there")
+                {
+                    // What is made from it stays as it is, and so does the work on everything else.
+                    yield return Until(() => teammate.Deletes.ContainsKey(guid), "the teammate to hear of it");
+                    Undo.RecordObject(ground, "Rename");
+                    ground.name = "Ground of mine";
+                    yield return Until(() => teammate.Rows[groundId].name == "Ground of mine", "what is changed beside it");
+                    yield return live.Drop();
+                }
+                else yield return Until(() => teammate.IsAnswered && teammate.Rows.Count > rows, "the teammate's instance");
+                if (kind != "placed live") TeamForgeConnectionService.Connect();
+                yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that something is missing");
+                Assert.That(TeamForgeHierarchySyncService.WhyStopped(false), Does.Contain("'Theirs'").And.Contain("trash"));
+                Assert.That(TeamForgeHierarchySyncService.WhyStopped(true), Does.Contain("'Theirs'").And.Contain("휴지통"));
+                Undo.RecordObject(ground, "Rename");
+                ground.name = "Ground at last";
+
+                File.WriteAllText(path + ".meta", meta);
+                File.WriteAllBytes(path, bytes);
+                AssetDatabase.ImportAsset(path);
+                yield return Until(() => !TeamForgeHierarchySyncService.IsStopped && TeamForgeHierarchySyncService.SnapshotReady &&
+                    teammate.Rows[groundId].name == "Ground at last" && GameObject.Find("Theirs") is { } theirs && SharedRow(theirs)?.PrefabAssetGuid == guid, "the Editor to go on by itself");
+                yield return live.UntilSameAsServer(ground.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         // Found by two Editors at work: it was taken for another copy of the Prefab, and sharing stopped.
         [UnityTest]
         public IEnumerator RealServer_AnInstanceUnpackedHereMakesRoomForWhatATeammateMadeBeforeIt([Values] bool isDeleted)
