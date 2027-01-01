@@ -57,9 +57,10 @@ namespace EunSung.TeamForge
                 if (!isWhole && Offered.ContainsKey(guid)) continue;
                 var isNews = !Shared.TryGetValue(guid, out var before) || before != hash;
                 Offered[guid] = file.asset;
-                // Deleted here while the connection was away, and it is still what it was then.
-                if (!IsHere(guid) && TeamForgeSharedDeletes.IsGone(guid) && !(isWhole && isNews))
+                // Deleted here while the connection was away, and it is still what it was then. Or deleted by a teammate as well.
+                if (!IsHere(guid) && TeamForgeSharedDeletes.IsGone(guid) && (!(isWhole && isNews) || TeamForgeSharedDeletes.IsGoneForBoth(guid)))
                 {
+                    if (isWhole) Shared[guid] = hash;
                     if (!ToTakeBack.Contains(guid)) ToTakeBack.Add(guid);
                     continue;
                 }
@@ -105,7 +106,7 @@ namespace EunSung.TeamForge
                         continue;
                     }
                     // Changed by a teammate since it was deleted here, and nobody is to delete that.
-                    if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid);
+                    if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid, true);
                     if (!isWhole) TeamForgeAssetEditService.Forget(guid);
                     // Moved since. A new name comes after that: Unity writes it into the file.
                     var place = TeamForgeAssetMoves.PathOf(guid, file.path);

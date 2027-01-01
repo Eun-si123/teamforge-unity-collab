@@ -69,6 +69,7 @@ namespace EunSung.TeamForge
             { ".uxml", new[] { Scripted, "  script: {fileID: 13804, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".uss", new[] { Scripted, "  script: {fileID: 12385, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".tss", new[] { Scripted, "  script: {fileID: 12388, guid: 0000000000000000e000000000000000, type: 0}" } },
+            { ".svg", new[] { Scripted, "  script: {fileID: 12408, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".aseprite", new[] { Scripted, Aseprite } },
             { ".ase", new[] { Scripted, Aseprite } },
             { ".psb", new[] { Scripted, "  script: {fileID: 11500000, guid: b2a9591990af98743ba3ff7cf1000886, type: 3}" } },

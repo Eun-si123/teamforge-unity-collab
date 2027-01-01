@@ -210,6 +210,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Intro.mp4", "\0\0\0\u0018ftypmp42\0\0\0\0mp42isom")]
         [TestCase("Chair.dae", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\"/>\n")]
         [TestCase("Tint.compute", "#pragma kernel Main\n[numthreads(1,1,1)] void Main() {}\n")]
+        [TestCase("Star.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\"><rect width=\"16\" height=\"16\" fill=\"#ff0000\"/></svg>\n")]
         [TestCase("Theme.tss", "@import url(\"unity-theme://default\");\nVisualElement {}\n")]
         [TestCase("Look.uss", "VisualElement { color: red; }\n")]
         [TestCase("Panel.uxml", "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Hi\" /></ui:UXML>\n")]
@@ -353,6 +354,9 @@ namespace EunSung.TeamForge.Tests
             foreach (var path in new[] { "Assets/a.dll", "Assets/a.blend", "Assets/a.preset" }) Assert.That(TeamForgeMediaFiles.IsMedia(path), Is.False, path);
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", true), Does.StartWith("'Assets/a.dll'").And.Contain("팀원"));
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", false), Does.Contain("not sent to teammates"));
+            Assert.That(TeamForgeNewAssets.OtherPlace("Packages/com.mine/a.mat", true), Does.StartWith("'Packages/com.mine/a.mat'").And.Contain("Packages 폴더"));
+            // One from Unity's server, which nobody edits.
+            Assert.That(TeamForgeSharedPackages.PackageOf("Packages/com.unity.ugui/package.json", DateTime.MinValue), Is.Null);
         }
 
         [Test]

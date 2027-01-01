@@ -381,6 +381,27 @@ namespace EunSung.TeamForge.Tests
                 using (var text = new SerializedObject(GameObject.Find("Canvas/Button/Label").GetComponent(Ui("Text"))))
                     Assert.That(text.FindProperty("m_Text").stringValue, Is.EqualTo("시작"));
                 Assert.That(canvas.GetComponentsInChildren<CanvasRenderer>().Length, Is.EqualTo(2), "one for each graphic");
+
+                // Into the world, without being selected: it keeps the size of what it was shown on, and so has everyone.
+                // That is a camera with a picture of its own here, since a test Editor can be without a Game view.
+                var film = new RenderTexture(320, 200, 0);
+                var view = new GameObject("View", typeof(Camera)).GetComponent<Camera>();
+                view.targetTexture = film;
+                var shown = canvas.GetComponent<Canvas>();
+                (shown.renderMode, shown.worldCamera) = (RenderMode.ScreenSpaceCamera, view);
+                var frame = (RectTransform)canvas.transform;
+                yield return Until(() =>
+                {
+                    Canvas.ForceUpdateCanvases();
+                    return frame.sizeDelta == new Vector2(320f, 200f);
+                }, "the size of the picture");
+                Selection.activeObject = null;
+                Edit(shown, "m_RenderMode", property => property.intValue = (int)RenderMode.WorldSpace);
+                Assert.That(frame.sizeDelta, Is.EqualTo(new Vector2(320f, 200f)));
+                yield return Until(() => SharedRow(canvas).Transform is { HasRectLayout: true } place && place.SizeDelta == frame.sizeDelta &&
+                    place.AnchoredPosition == frame.anchoredPosition3D, "the size and place of the Canvas in the world");
+                view.targetTexture = null;
+                UnityEngine.Object.DestroyImmediate(film);
             }
         }
 

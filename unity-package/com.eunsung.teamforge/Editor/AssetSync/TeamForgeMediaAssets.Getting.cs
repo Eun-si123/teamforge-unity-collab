@@ -185,6 +185,7 @@ namespace EunSung.TeamForge
             ToGet[file.asset] = new Wanted { File = file, Meta = meta, Hash = hash };
             // It may be here already, or have been changed here too.
             if (TeamForgeNewAssets.IsHere(file.asset)) ToRead.Insert(0, file.asset);
+            else if (TeamForgeSharedDeletes.IsGoneForBoth(file.asset)) StopGetting(file.asset);
         }
 
         private static void Take(AssetMediaChunkMessage chunk)
@@ -272,7 +273,7 @@ namespace EunSung.TeamForge
                 Shared[guid] = new SharedFile { Hash = wanted.Hash, Here = wanted.Hash, IsInStep = true };
                 Back.Remove(guid);
                 // Newer than the one that was deleted here, and nobody is to delete it.
-                if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid);
+                if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid, true);
                 TeamForgeNewAssets.SetOnlyHere(guid, false);
                 TeamForgeDifferences.Remove(guid);
                 if (wanted.Renamed is { } other) TeamForgeNewAssets.NoteOtherName(guid, other.Place, other.Path);
@@ -315,13 +316,16 @@ namespace EunSung.TeamForge
             if (TeamForgeMediaFiles.IsModel(wanted.File.path) || !TeamForgeNewAssets.IsHere(wanted.File.asset)) return false;
             var here = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
             return (AssetImporter.GetAtPath(here) is { } importer && EditorUtility.IsDirty(importer)) ||
-                (TeamForgeMediaFiles.IsData(here) && Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part)));
+                // What is unsaved in a font are values that teammates have, or letters it drew itself.
+                (TeamForgeMediaFiles.IsData(here) && !TeamForgeFontAssets.Is(AssetDatabase.LoadMainAssetAtPath(here)) && Array.Exists(AssetDatabase.LoadAllAssetsAtPath(here), part => part != null && EditorUtility.IsDirty(part)));
         }
 
         // False when it has to wait or cannot be. Adds to `paths` what Unity has to import.
         private static bool TryWrite(Wanted wanted, string here, List<string> paths)
         {
             var file = wanted.File;
+            // Baked by a teammate, whatever it was here.
+            var isFont = here != null && TeamForgeMediaFiles.IsData(here) && TeamForgeFontAssets.Is(AssetDatabase.LoadMainAssetAtPath(here));
             if (here == null)
             {
                 if (wanted.Own != null)
@@ -333,9 +337,9 @@ namespace EunSung.TeamForge
                 }
             }
             // One whose values are shared one by one is here already.
-            else if (TeamForgeMediaFiles.IsData(file.path) && TeamForgeAssetEdits.IsShareable(AssetDatabase.LoadMainAssetAtPath(here))) return true;
+            else if (TeamForgeMediaFiles.IsData(file.path) && !isFont && TeamForgeAssetEdits.IsShareable(AssetDatabase.LoadMainAssetAtPath(here))) return true;
             else if (!here.StartsWith("Assets/", StringComparison.Ordinal) ||
-                !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase) || !IsMedia(here))
+                !string.Equals(Path.GetExtension(here), Path.GetExtension(file.path), StringComparison.OrdinalIgnoreCase) || !(isFont || IsMedia(here)))
             {
                 GiveUp(wanted, $"'{here}' has the same GUID and is another kind of asset");
                 return false;
@@ -378,7 +382,8 @@ namespace EunSung.TeamForge
             // A class is found by the name of its file, which changes with it. Its folder stays as it is here.
             var renamed = here.Substring(0, here.LastIndexOf('/')) + place.Substring(place.LastIndexOf('/'));
             if (isCode && here != renamed && !IsPlaceTaken(renamed) && TeamForgeAssetMoves.MoveHere(file.asset, here, renamed).Length == 0) here = renamed;
-            if (wanted.SafeStamp != own.Stamp && IsChangedHere(wanted))
+            // A dynamic font has no work of this user that teammates do not have, only letters it drew.
+            if (wanted.SafeStamp != own.Stamp && !(isFont && !TeamForgeFontAssets.IsBaked(here)) && IsChangedHere(wanted))
             {
                 // Only from the version that the teammate began with. Another one was different here before the Session.
                 wanted.Painted = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase &&

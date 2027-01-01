@@ -21,6 +21,8 @@ namespace EunSung.TeamForge
             internal Color Color;
             // The object itself, and not only something in it.
             internal bool IsEdited;
+
+            internal bool IsSameAs(Mark other) => Names == other.Names && Color == other.Color && IsEdited == other.IsEdited;
         }
 
         private static Dictionary<GameObject, Mark> _marks = new Dictionary<GameObject, Mark>();
@@ -63,8 +65,7 @@ namespace EunSung.TeamForge
             // Leases are renewed all the time.
             var isSame = next.Count == _marks.Count;
             foreach (var pair in next)
-                isSame = isSame && _marks.TryGetValue(pair.Key, out var before) && before.Names == pair.Value.Names &&
-                    before.Color == pair.Value.Color && before.IsEdited == pair.Value.IsEdited;
+                isSame = isSame && _marks.TryGetValue(pair.Key, out var before) && before.IsSameAs(pair.Value);
             _marks = next;
             if (!isSame) EditorApplication.RepaintHierarchyWindow();
         }
@@ -95,16 +96,27 @@ namespace EunSung.TeamForge
         private static void Draw(GameObject target, Rect row)
         {
             if (_marks.Count == 0 || target == null || Event.current?.type != EventType.Repaint || !_marks.TryGetValue(target, out var mark)) return;
-            var dot = new Rect(row.xMax - ArrowWidth - DotSize, row.y + (row.height - DotSize) / 2f, DotSize, DotSize);
+            DrawInRow(row, ArrowWidth, mark, target.name);
+        }
+
+        internal static void DrawDot(Rect dot, Mark mark)
+        {
             GUI.DrawTexture(dot, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0f, mark.Color, mark.IsEdited ? 0f : 1.5f, DotSize / 2f);
             GUI.Label(dot, new GUIContent(string.Empty, mark.Names));
+        }
+
+        // `kept` is the room at the end of the row that Unity uses itself.
+        internal static void DrawInRow(Rect row, float kept, Mark mark, string ownName)
+        {
+            var dot = new Rect(row.xMax - kept - DotSize, row.y + (row.height - DotSize) / 2f, DotSize, DotSize);
+            DrawDot(dot, mark);
             if (!mark.IsEdited) return;
 
-            // Only beside the object's own name.
+            // Only beside the row's own name.
             _nameStyle ??= new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleRight };
             var name = new GUIContent(mark.Names);
             var width = _nameStyle.CalcSize(name).x;
-            var used = row.height + EditorStyles.label.CalcSize(new GUIContent(target.name)).x;
+            var used = row.height + EditorStyles.label.CalcSize(new GUIContent(ownName)).x;
             if (dot.x - row.x - used < width + DotSize) return;
             _nameStyle.normal.textColor = mark.Color;
             GUI.Label(new Rect(dot.x - width - 2f, row.y, width, row.height), name, _nameStyle);

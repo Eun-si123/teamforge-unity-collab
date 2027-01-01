@@ -270,6 +270,12 @@ namespace EunSung.TeamForge
                     ? "이 Editor의 저장된 Scene이 세션이 시작된 것과 다릅니다. TeamForge Launcher에서 호스트의 Project를 다시 받은 뒤 참가하세요."
                     : "This Editor is not on the same saved Scene baseline as the session. Use the host Project copy/sync before joining.";
             }
+            if (value.StartsWith(TeamForgeConnectionService.UnusableMessage, StringComparison.Ordinal))
+            {
+                return korean
+                    ? "팀원이 바꾼 것을 여기에 넣다가 오류가 되풀이되어 연결을 끊었습니다. Scene을 저장한 뒤 다시 연결하세요. 초대로 참가했다면 이 Unity를 닫고 TeamForge Launcher에서 초대를 다시 여세요. 자세한 내용은 Console에 있습니다."
+                    : "Something went wrong again and again with what teammates did, so this Editor left the Session. Save your Scene, then connect again. If you joined with an invitation, close this Unity and open it again in the TeamForge Launcher. The Console says more.";
+            }
             if (IsUnauthorized(value))
             {
                 return korean

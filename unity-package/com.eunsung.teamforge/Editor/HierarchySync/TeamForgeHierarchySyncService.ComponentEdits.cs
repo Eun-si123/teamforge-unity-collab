@@ -172,6 +172,8 @@ namespace EunSung.TeamForge
                         break;
                     case ObjectChangeKind.CreateGameObjectHierarchy:
                         RetryWaitingComponentEdits();
+                        // Undo of a deletion that nobody was told of: a value refers to it again, and that is no change of its Component.
+                        ComponentEdits.Tracker.RetryLocalValues();
                         break;
                 }
             }

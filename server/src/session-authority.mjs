@@ -1,5 +1,5 @@
 import { assetEditLists, commitAssetEdit, listsOf, restoreAssetEdits, validateAssetEdit } from "./asset-edits.mjs";
-import { assetMediaOutcome, isCode, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
+import { ASSET_GUID, assetMediaOutcome, isCode, isCodePath, restoreAssetMedia, validateAssetMedia } from "./asset-media.mjs";
 import { commitAssetDeletes, forgetAssetDelete, restoreAssetDeletes, validateAssetDeletes } from "./asset-deletes.mjs";
 import { commitAssetPackages, restoreAssetPackages, validateAssetPackages } from "./asset-packages.mjs";
 import { commitAssetMoves, hasMovedCode, restoreAssetMoves, validateAssetMoves } from "./asset-moves.mjs";
@@ -98,6 +98,8 @@ export function createSessionState() {
     // By GUID: where one is that was moved.
     assetMoves: new Map(),
     assetMoveBytes: 0,
+    // By GUID: the versions that a withdrawn file had. Not stored with the Session.
+    withdrawnVersions: new Map(),
     // By GUID: what someone deleted and others may still have.
     assetDeletes: new Map(),
     assetDeleteBytes: 0,
@@ -245,6 +247,9 @@ function validatePresenceUpdate(message) {
     validateTextOrEmpty(message.sceneName, "sceneName", 128) ??
     validateTextOrEmpty(message.selectedObjectId, "selectedObjectId", 512) ??
     validateTextOrEmpty(message.selectedObjectName, "selectedObjectName", 128) ??
+    // The GUID of the file they have open (#1143).
+    (!message.selectedAsset || (typeof message.selectedAsset === "string" && ASSET_GUID.test(message.selectedAsset))
+      ? null : "selectedAsset must be the GUID of a Project asset.") ??
     (typeof message.hasSceneView === "boolean" ? null : "hasSceneView must be a boolean.") ??
     validateVector3(message.cameraPosition, "cameraPosition") ??
     validateQuaternion(message.cameraRotation, "cameraRotation") ??
@@ -267,6 +272,7 @@ function presenceFromUpdate(connection, message, timestamp) {
     sceneName: message.sceneName.trim(),
     selectedObjectId: message.selectedObjectId.trim(),
     selectedObjectName: message.selectedObjectName.trim(),
+    ...(message.selectedAsset ? { selectedAsset: message.selectedAsset } : {}),
     hasSceneView: message.hasSceneView,
     cameraPosition: copyVector3(message.cameraPosition),
     cameraRotation: copyQuaternion(message.cameraRotation),
