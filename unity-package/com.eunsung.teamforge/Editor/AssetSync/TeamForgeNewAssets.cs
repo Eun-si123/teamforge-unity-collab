@@ -499,6 +499,15 @@ namespace EunSung.TeamForge
 
         // A Prefab or model inside this Prefab. Without a texture or script it
         // still builds the same objects.
+        internal static string DescribeOnlyHere(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "-";
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            var nested = NestedOnlyHere(path);
+            return $"own {OnlyHere.Contains(guid)} nested '{nested}' send {ToSend.Contains(guid)} sent {SentByRequest.Count} back {Back.Contains(guid)} shared {(Shared.TryGetValue(guid, out var one) ? one == VersionOf(guid, path) ? "same" : "other" : "no")} " +
+                (nested == null ? "" : $"nested send {ToSend.Contains(AssetDatabase.AssetPathToGUID(nested))} shared {(Shared.TryGetValue(AssetDatabase.AssetPathToGUID(nested), out var two) ? two == VersionOf(AssetDatabase.AssetPathToGUID(nested), nested) ? "same" : "other" : "no")}");
+        }
+
         private static string NestedOnlyHere(string path) => Array.Find(AssetDatabase.GetDependencies(path, true), other => other != path &&
             OnlyHere.Contains(AssetDatabase.AssetPathToGUID(other)) && AssetDatabase.GetMainAssetTypeAtPath(other) == typeof(GameObject));
 

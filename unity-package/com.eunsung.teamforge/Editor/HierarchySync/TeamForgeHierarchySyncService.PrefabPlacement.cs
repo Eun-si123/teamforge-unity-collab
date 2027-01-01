@@ -50,7 +50,7 @@ namespace EunSung.TeamForge
                 var assetPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance);
                 TeamForgeSharedDeletes.NoteUseOf(assetPath);
                 if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal) ||
-                    TeamForgeNewAssets.IsPrefabOnlyHere(assetPath)) { UnityEngine.Debug.Log($"DIAG noplace 2 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
+                    TeamForgeNewAssets.IsPrefabOnlyHere(assetPath)) { UnityEngine.Debug.Log($"DIAG noplace 2 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}' {TeamForgeNewAssets.DescribeOnlyHere(assetPath)}"); continue; }
                 var guid = AssetDatabase.AssetPathToGUID(assetPath);
                 if (!TeamForgeHierarchyState.IsPrefabAssetGuid(guid)) { UnityEngine.Debug.Log($"DIAG noplace 3 {instance.name} path '{PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(instance)}'"); continue; }
                 var asset = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
