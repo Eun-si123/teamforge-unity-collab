@@ -114,9 +114,12 @@ namespace EunSung.TeamForge
             var broken = new List<GameObject>();
             foreach (var root in scene.GetRootGameObjects())
                 foreach (var node in root.GetComponentsInChildren<Transform>(true))
-                    if (PrefabUtility.IsPrefabAssetMissing(node.gameObject)) broken.Add(node.gameObject);
+                    if (PrefabUtility.IsPrefabAssetMissing(node.gameObject) || IsLeftOfNested(node.gameObject)) broken.Add(node.gameObject);
             return broken;
         }
+
+        // For a Prefab that was in another one, Unity puts a plain object into the one that is still here, and only its name says so.
+        private static bool IsLeftOfNested(GameObject target) => PrefabUtility.IsPartOfPrefabInstance(target) && target.name.Contains("(Missing Prefab with guid: ");
 
         // Nothing of the shared Scenes is missing. What is broken in them was so before.
         private static void NoteNothingMissing()

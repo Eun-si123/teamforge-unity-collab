@@ -59,6 +59,8 @@ namespace EunSung.TeamForge
         // Every asset under Assets this Project had, or got since. Null outside a Session.
         private static HashSet<string> _known;
         private static DateTime _startedUtc;
+        // Those that came in this Session, whether teammates have them yet or not.
+        private static readonly HashSet<string> Made = new HashSet<string>(StringComparer.Ordinal);
         // One that is made here right now for this user alone.
         private static string _copy;
         // By GUID: such copies, as they were made. One that its user changes or renames is a new asset like any other.
@@ -139,6 +141,7 @@ namespace EunSung.TeamForge
         private static void Forget()
         {
             _known = null;
+            Made.Clear();
             Copies.Clear();
             OnlyHere.Clear();
             DeferredText.Clear();
@@ -200,6 +203,7 @@ namespace EunSung.TeamForge
         {
             public long startedUtcTicks;
             public List<string> known = new List<string>();
+            public List<string> made = new List<string>();
             public List<string> onlyHere = new List<string>();
             public List<string> copies = new List<string>();
             public List<string> copiesAsMade = new List<string>();
@@ -233,6 +237,7 @@ namespace EunSung.TeamForge
             if (_known == null) return kept;
             kept.startedUtcTicks = _startedUtc.Ticks;
             kept.known.AddRange(_known);
+            kept.made.AddRange(Made);
             kept.onlyHere.AddRange(OnlyHere);
             kept.copies.AddRange(Copies.Keys);
             kept.copiesAsMade.AddRange(Copies.Values);
@@ -277,6 +282,7 @@ namespace EunSung.TeamForge
             if (kept == null || kept.known.Count == 0) return;
             _known = new HashSet<string>(kept.known, StringComparer.Ordinal);
             _startedUtc = new DateTime(kept.startedUtcTicks, DateTimeKind.Utc);
+            if (kept.made != null) Made.UnionWith(kept.made);
             OnlyHere.UnionWith(kept.onlyHere);
             for (var index = 0; index < kept.copies.Count; index++) Copies[kept.copies[index]] = kept.copiesAsMade[index];
             if (kept.deferredText != null) DeferredText.UnionWith(kept.deferredText);
@@ -566,6 +572,7 @@ namespace EunSung.TeamForge
                 }
                 if (isNew)
                 {
+                    Made.Add(guid);
                     OnlyHere.Add(guid);
                     if (Patterns.Values.IsMatch(path) || IsWhole(path)) made.Add(guid);
                     else if (!IsScene(path) && !TeamForgeMediaFiles.IsMedia(path)) NoteOtherKind(path);
@@ -605,10 +612,21 @@ namespace EunSung.TeamForge
                     ForgetDeferred(guid);
                     TeamForgeDifferences.Remove(guid);
                     TeamForgeMediaAssets.StopGetting(guid);
+                    ForgetUnshared(guid);
                 }
                 TeamForgeMediaAssets.NoteDeleted();
             }
             if (deleted.Length != 0) TakeBackDeleted();
+        }
+
+        // Deleted before teammates got it. Out of the trash again, it is a new one like any other.
+        private static void ForgetUnshared(string guid)
+        {
+            var isText = Made.Contains(guid) && !Shared.ContainsKey(guid) && !Offered.ContainsKey(guid) &&
+                !new List<(string Guid, string Text, string Contents)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
+            if (!isText && !TeamForgeMediaAssets.IsUnshared(guid)) return;
+            _known.Remove(guid);
+            OnlyHere.Remove(guid);
         }
 
         // Teammates keep theirs; who joins later does not get it any more. Again

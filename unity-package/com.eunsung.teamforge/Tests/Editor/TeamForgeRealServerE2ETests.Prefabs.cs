@@ -935,6 +935,7 @@ namespace EunSung.TeamForge.Tests
         private static Action PutInTrash(string path)
         {
             var (bytes, meta) = (File.ReadAllBytes(path), File.ReadAllText(path + ".meta"));
+            var (written, metaWritten) = (File.GetLastWriteTimeUtc(path), File.GetLastWriteTimeUtc(path + ".meta"));
             Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
             return () =>
             {
@@ -943,6 +944,8 @@ namespace EunSung.TeamForge.Tests
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 File.WriteAllText(path + ".meta", meta);
                 File.WriteAllBytes(path, bytes);
+                File.SetLastWriteTimeUtc(path, written);
+                File.SetLastWriteTimeUtc(path + ".meta", metaWritten);
                 AssetDatabase.ImportAsset(path);
             };
         }
