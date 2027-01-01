@@ -53,8 +53,8 @@ namespace EunSung.TeamForge
         }
 
         // When the file of a Prefab goes, Unity takes what its instances had and leaves one broken object
-        // for each. Nobody deleted those instances, so they stay for teammates. Says it when one of `missing` is of these.
-        private static bool LostSource(string sceneId, IEnumerable<TeamForgeHierarchyState> missing, out string error)
+        // for each. Nobody deleted those instances, so they stay for teammates. Says it when one of the `shared` rows is of these.
+        private static bool LostSource(string sceneId, List<TeamForgeHierarchyState> shared, Predicate<TeamForgeHierarchyState> isHere, out string error)
         {
             error = null;
             if (!TryFindLoadedScene(sceneId, out var scene)) return false;
@@ -64,20 +64,32 @@ namespace EunSung.TeamForge
                     if (PrefabUtility.IsPrefabAssetMissing(node.gameObject))
                         (remains ??= new HashSet<ulong>()).Add(GlobalObjectId.GetGlobalObjectIdSlow(node.gameObject).targetPrefabId);
             if (remains == null) return false;
-            foreach (var row in missing)
+            Dictionary<string, TeamForgeHierarchyState> rows = null;
+            foreach (var row in shared)
             {
+                if (isHere(row)) continue;
+                rows ??= ToDictionary(shared);
+                var instance = InstanceInFile(row);
+                // That of the whole instance, which is what the user knows by name.
                 var top = row;
-                while (top.PrefabPart && Authoritative.TryPeekByKey(Key(sceneId, top.ParentObjectId), out var parent)) top = parent;
+                while (rows.TryGetValue(top.ParentObjectId, out var parent) && (top.PrefabPart || (instance != 0 && InstanceInFile(parent) == instance))) top = parent;
                 var guid = !string.IsNullOrEmpty(top.PrefabAssetGuid) ? top.PrefabAssetGuid
-                    : PrefabLinks.ByKey.TryGetValue(Key(sceneId, row.ObjectId), out var link) && link.Length >= GuidLength ? link.Substring(0, GuidLength) : string.Empty;
+                    : PrefabLinks.ByKey.TryGetValue(Key(sceneId, top.ObjectId), out var link) && link.Length >= GuidLength ? link.Substring(0, GuidLength) : string.Empty;
                 // The link is not known when the file went before this Session.
-                var isInFile = GlobalObjectId.TryParse(row.ObjectId, out var id) && id.targetPrefabId != 0 && remains.Contains(id.targetPrefabId);
-                if (guid.Length != 0 ? IsSourceHere(guid) : !isInFile) continue;
-                error = MissesSource(row, guid.Length != 0 ? guid : SourceInFile(scene.path, id.targetPrefabId));
+                var isInFile = instance != 0 && remains.Contains(instance);
+                if (guid.Length == 0 && !isInFile) continue;
+                if (guid.Length == 0) guid = SourceInFile(scene.path, instance);
+                // It can also be one that is nested in the Prefab.
+                var lacking = guid.Length == 0 ? guid : MissingSourceIn(guid);
+                if (lacking == null) continue;
+                error = MissesSource(top, lacking);
                 return true;
             }
             return false;
         }
+
+        // The number of the Prefab instance that a saved object is of, in the file of its Scene. 0 for any other.
+        private static ulong InstanceInFile(TeamForgeHierarchyState row) => GlobalObjectId.TryParse(row.ObjectId, out var id) ? id.targetPrefabId : 0;
 
         // By the number of the instance in the file of its Scene. Empty when it does not say.
         private static string SourceInFile(string path, ulong instance)
@@ -92,7 +104,8 @@ namespace EunSung.TeamForge
         }
 
         // The user deleted what was left of it, so it is about to be deleted for everyone.
-        private static bool IsGivenUp(TeamForgeHierarchyState row) => !string.IsNullOrEmpty(row.PrefabAssetGuid) && row.PrefabAssetGuid == _givenUpSource &&
+        private static bool IsGivenUp(TeamForgeHierarchyState row) => _givenUpSource != null && !string.IsNullOrEmpty(row.PrefabAssetGuid) &&
+            MissingSourceIn(row.PrefabAssetGuid) == _givenUpSource &&
             LastShared.Rows.ContainsKey(Key(row.SceneId, row.ObjectId)) && !TeamForgeObjectIdentity.TryResolveGameObject(row.ObjectId, out _);
 
         private static bool HasRemains()

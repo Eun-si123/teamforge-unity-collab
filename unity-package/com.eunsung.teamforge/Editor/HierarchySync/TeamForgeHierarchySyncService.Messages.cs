@@ -104,15 +104,10 @@ namespace EunSung.TeamForge
                 return;
             }
 
-            IEnumerable<TeamForgeHierarchyState> NotHere(string sceneId)
-            {
-                foreach (var state in states)
-                    if (state.SceneId == sceneId && !TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out _)) yield return state;
-            }
             if (!_receivedSnapshot)
                 foreach (var sceneId in snapshotSceneIds)
                 {
-                    if (!LostSource(sceneId, NotHere(sceneId), out var lost)) continue;
+                    if (!LostSource(sceneId, states.FindAll(state => state.SceneId == sceneId), state => TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out _), out var lost)) continue;
                     RejectSnapshot(lost);
                     return;
                 }

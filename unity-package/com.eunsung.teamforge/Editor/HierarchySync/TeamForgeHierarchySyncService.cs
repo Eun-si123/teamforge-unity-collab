@@ -582,7 +582,7 @@ namespace EunSung.TeamForge
                 var previous = Authoritative.SceneSnapshot(sceneId);
                 var previousById = ToDictionary(previous);
                 var currentById = ToDictionary(current);
-                if (_sourcesChanged && LostSource(sceneId, previous.FindAll(row => !currentById.ContainsKey(row.ObjectId)), out var lost))
+                if (_sourcesChanged && LostSource(sceneId, previous, row => currentById.ContainsKey(row.ObjectId), out var lost))
                 {
                     PauseHierarchyRecovery(lost);
                     return;

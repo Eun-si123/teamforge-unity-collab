@@ -753,14 +753,21 @@ namespace EunSung.TeamForge.Tests
 
         // Unity leaves one broken object for each. Teammates lost their instances with that, and everything in them.
         [UnityTest]
-        public IEnumerator RealServer_WhoDeletesAPrefabInUseDoesNotDeleteItsInstances([Values] bool isPlacedNow, [Values] bool isAway, [Values] bool isMeant)
+        public IEnumerator RealServer_WhoDeletesAPrefabInUseDoesNotDeleteItsInstances([Values] bool isNested, [Values] bool isPlacedNow, [Values] bool isAway, [Values] bool isMeant)
         {
-            GameObject asset = null;
+            GameObject asset = null, placedAsset = null;
             using (var live = new SavedSceneSession(() =>
             {
-                asset = SaveTower();
+                asset = placedAsset = SaveTower();
+                if (isNested)
+                {
+                    var yard = new GameObject("Yard");
+                    ((GameObject)PrefabUtility.InstantiatePrefab(asset)).transform.SetParent(yard.transform);
+                    placedAsset = PrefabUtility.SaveAsPrefabAsset(yard, $"{TemporaryFolder}/{Guid.NewGuid():N}.prefab");
+                    UnityEngine.Object.DestroyImmediate(yard);
+                }
                 new GameObject("Ground");
-                if (!isPlacedNow) PrefabUtility.InstantiatePrefab(asset).name = "Mine";
+                if (!isPlacedNow) PrefabUtility.InstantiatePrefab(placedAsset).name = "Mine";
             }, delayMilliseconds: 60))
             {
                 var teammate = live.Teammate;
@@ -771,7 +778,7 @@ namespace EunSung.TeamForge.Tests
                 var groundId = SharedRow(ground).ObjectId;
                 if (isPlacedNow)
                 {
-                    var placed = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+                    var placed = (GameObject)PrefabUtility.InstantiatePrefab(placedAsset);
                     placed.name = "Mine";
                     Undo.RegisterCreatedObjectUndo(placed, "Place");
                 }
