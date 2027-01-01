@@ -931,6 +931,142 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SavedDeletionCapacityRefusalStopsWithoutAutomaticReconnectOrUnrelatedUndo(bool protocolError)
+        {
+            using (var scenario = new RecoveryScene())
+            {
+                var service = typeof(TeamForgeHierarchySyncService);
+                const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+                var names = new[] { "_isPauseFinal", "_pausePreservesKnownBaseline", "_rejoinAfterPauseAt", "<IsStopped>k__BackingField", "_recoveryBlocked", "_receivedSnapshot" };
+                var oldValues = Array.ConvertAll(names, name => service.GetField(name, flags).GetValue(null));
+                var shared = service.GetNestedType("LastShared", BindingFlags.NonPublic);
+                var baselineRows = (Dictionary<string, TeamForgeHierarchyState>)shared.GetField("Rows", flags).GetValue(null);
+                var baselineScenes = (HashSet<string>)shared.GetField("SceneIds", flags).GetValue(null);
+                var baselineDeleting = (HashSet<string>)shared.GetField("OwnDeletions", flags).GetValue(null);
+                var baselineCreating = (HashSet<string>)shared.GetField("OwnCreation", flags).GetValue(null);
+                var baselineEditing = (Dictionary<string, HierarchyOperationMessage>)shared.GetField("OwnEdits", flags).GetValue(null);
+                var oldRows = new Dictionary<string, TeamForgeHierarchyState>(baselineRows);
+                var oldScenes = new HashSet<string>(baselineScenes);
+                var oldDeleting = new HashSet<string>(baselineDeleting);
+                var oldCreating = new HashSet<string>(baselineCreating);
+                var oldEditing = new Dictionary<string, HierarchyOperationMessage>(baselineEditing);
+                var holds = (System.Collections.IDictionary)service.GetField("DeletionHistoryHolds", flags).GetValue(null);
+                var oldHolds = new List<System.Collections.DictionaryEntry>();
+                foreach (System.Collections.DictionaryEntry entry in holds) oldHolds.Add(entry);
+                try
+                {
+                    holds.Clear();
+                    baselineRows.Clear(); baselineScenes.Clear();
+                    baselineDeleting.Clear(); baselineCreating.Clear(); baselineEditing.Clear();
+                    SetField("_isPauseFinal", false);
+                    SetField("_pausePreservesKnownBaseline", false);
+                    SetField("_recoveryBlocked", false);
+                    SetField("_receivedSnapshot", true);
+                    SetField("_rejoinAfterPauseAt", 0d);
+                    Invoke("SetStopped", false);
+                    var child = new GameObject("Saved child");
+                    child.transform.SetParent(scenario.Target.transform, false);
+                    Assert.That(EditorSceneManager.SaveScene(scenario.Target.scene), Is.True);
+                    var childRow = scenario.RegisterExtraObject(child);
+                    childRow.ParentObjectId = scenario.TargetId;
+                    scenario.Registry.Upsert(childRow);
+                    var incoming = new List<TeamForgeHierarchyState> { scenario.Original, childRow };
+                    var match = service.GetMethod("DeletionHistoryHoldsMatchSnapshot", flags);
+                    Undo.IncrementCurrentGroup();
+                    Undo.DestroyObjectImmediate(scenario.Target);
+                    scenario.SetPending("delete_object");
+                    scenario.MakeUnrelatedEdit();
+                    scenario.RejectPending(protocolError, "hierarchy_tombstone_limit");
+
+                    Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.False);
+                    Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.True);
+                    Assert.That((double)service.GetField("_rejoinAfterPauseAt", flags).GetValue(null), Is.Zero);
+                    Assert.That(TeamForgeHierarchySyncService.WhyStopped(false), Does.Contain("not committed"));
+                    Assert.That(TeamForgeHierarchySyncService.WhyStopped(true), Does.Contain("반영되지 않았습니다"));
+                    Assert.That(scenario.Registry.Contains(scenario.SceneId, scenario.TargetId), Is.True);
+                    Assert.That(scenario.Target == null, Is.True);
+                    Assert.That(holds.Count, Is.EqualTo(2), "The rejected shared subtree must be retained.");
+                    Assert.That((bool)service.GetField("_pausePreservesKnownBaseline", flags).GetValue(null), Is.True);
+                    Invoke("NoteLastShared");
+                    var heldKey = scenario.SceneId + "\n" + scenario.TargetId;
+                    Assert.That(baselineScenes.Contains(scenario.SceneId), Is.True);
+                    Assert.That(baselineRows.ContainsKey(heldKey), Is.True, "Keep the last shared object despite its local deletion.");
+                    Assert.That(baselineRows.ContainsKey(scenario.SceneId + "\n" + childRow.ObjectId), Is.True);
+                    Assert.That(baselineDeleting.Contains(heldKey), Is.False, "A known rejection is not an outstanding delete.");
+                    Assert.That((bool)match.Invoke(null, new object[] { incoming, Array.Empty<TeamForgeHierarchyTombstoneRecord>() }), Is.False);
+                    scenario.AssertUnrelatedEditPreserved();
+
+                    // A late repeated reply must not schedule a reconnect or touch local work.
+                    var heldStatus = TeamForgeHierarchySyncService.Status;
+                    scenario.RejectPending(protocolError, "hierarchy_tombstone_limit");
+                    Invoke("RejoinAfterPause");
+                    Assert.That(TeamForgeHierarchySyncService.Status, Is.EqualTo(heldStatus));
+                    Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.True);
+                    Assert.That(TeamForgeHierarchySyncService.HasPendingOperation, Is.False);
+                    scenario.AssertUnrelatedEditPreserved();
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                    Assert.That(scenario.Decoy.transform.localPosition, Is.EqualTo(Vector3.zero));
+                    Assert.That(scenario.Target == null, Is.True);
+
+                    // Transport transition by itself neither restores nor forgets.
+                    Invoke("SetStopped", false);
+                    Invoke("ForgetDeletionHistoryHoldsOfAnotherSession", TeamForgeConnectionService.SessionIdentity);
+                    Assert.That(holds.Count, Is.EqualTo(2));
+                    Assert.That((bool)match.Invoke(null, new object[] { incoming, Array.Empty<TeamForgeHierarchyTombstoneRecord>() }), Is.False);
+                    // An affirmative match may follow verified tombstones; the
+                    // hold itself remains until the normal snapshot applies.
+                    var deleted = new[] {
+                        new TeamForgeHierarchyTombstoneRecord { sceneId = scenario.SceneId, objectId = scenario.TargetId },
+                        new TeamForgeHierarchyTombstoneRecord { sceneId = scenario.SceneId, objectId = childRow.ObjectId },
+                    };
+                    Assert.That((bool)match.Invoke(null, new object[] { new List<TeamForgeHierarchyState>(), deleted }), Is.True);
+                    Assert.That(holds.Count, Is.EqualTo(2));
+
+                    // The user's own Undo restores both exact saved identities.
+                    // An unrelated local edit made afterwards must not prevent
+                    // the hold's identity check, or be undone by that check.
+                    using (TeamForgeRemoteApplyScope.Enter()) Undo.PerformUndo();
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(scenario.TargetId, out var restored), Is.True);
+                    Assert.That(restored, Is.Not.Null);
+                    Assert.That(TeamForgeObjectIdentity.TryResolveGameObject(childRow.ObjectId, out var restoredChild), Is.True);
+                    Assert.That(restoredChild.transform.parent, Is.SameAs(restored.transform));
+                    scenario.MakeUnrelatedEdit();
+                    Assert.That((bool)match.Invoke(null, new object[] { incoming, Array.Empty<TeamForgeHierarchyTombstoneRecord>() }), Is.True);
+                    scenario.AssertUnrelatedEditPreserved();
+                    Assert.That(holds.Count, Is.EqualTo(2), "Only successful snapshot application clears the hold.");
+
+                    // An unrelated final recovery failure must still invalidate
+                    // baseline preservation. A later capacity reply cannot retrofit it.
+                    Invoke("PauseHierarchyRecovery", "Unrelated final recovery failure", false);
+                    Assert.That((bool)service.GetField("_pausePreservesKnownBaseline", flags).GetValue(null), Is.False);
+                    baselineRows.Clear(); baselineScenes.Clear();
+                    Invoke("NoteLastShared");
+                    Assert.That(baselineScenes.Contains(scenario.SceneId), Is.False);
+                    Invoke("PauseHierarchyRecoveryCore", "Specific refusal while already paused", false, true);
+                    Assert.That((bool)service.GetField("_pausePreservesKnownBaseline", flags).GetValue(null), Is.False);
+                    SetField("_recoveryBlocked", false);
+                    SetField("_receivedSnapshot", false);
+                    Invoke("PauseHierarchyRecoveryCore", "Specific refusal before the first snapshot", false, true);
+                    Assert.That((bool)service.GetField("_pausePreservesKnownBaseline", flags).GetValue(null), Is.False);
+                    Invoke("ForgetDeletionHistoryHoldsOfAnotherSession", "fixture different session");
+                    Assert.That(holds.Count, Is.Zero);
+                }
+                finally
+                {
+                    holds.Clear();
+                    foreach (var entry in oldHolds) holds.Add(entry.Key, entry.Value);
+                    baselineRows.Clear(); foreach (var pair in oldRows) baselineRows.Add(pair.Key, pair.Value);
+                    baselineScenes.Clear(); baselineScenes.UnionWith(oldScenes);
+                    baselineDeleting.Clear(); baselineDeleting.UnionWith(oldDeleting);
+                    baselineCreating.Clear(); baselineCreating.UnionWith(oldCreating);
+                    baselineEditing.Clear(); foreach (var pair in oldEditing) baselineEditing.Add(pair.Key, pair.Value);
+                    for (var index = 0; index < names.Length; index++) SetField(names[index], oldValues[index]);
+                }
+            }
+        }
+
         [Test]
         public void MissingAuthoritativeParentPausesWithoutFabricatingObjectsOrUndoingNeighbors()
         {
@@ -1167,13 +1303,13 @@ namespace EunSung.TeamForge.Tests
                 return state;
             }
 
-            internal void RejectPending(bool protocolError)
+            internal void RejectPending(bool protocolError, string reason = "fixture_rejection")
             {
-                if (protocolError) Invoke("OnProtocolErrorReceived", new ProtocolErrorMessage { requestId = _requestId, code = "fixture_rejection" });
+                if (protocolError) Invoke("OnProtocolErrorReceived", new ProtocolErrorMessage { requestId = _requestId, code = reason });
                 else Invoke("HandleHierarchyConflict", new HierarchyConflictMessage
                 {
                     requestId = _requestId, operationId = _operationId, serverRevision = 2,
-                    reason = "fixture_rejection", detail = "Deterministic delayed conflict fixture",
+                    reason = reason, detail = "Deterministic delayed conflict fixture",
                 });
             }
 

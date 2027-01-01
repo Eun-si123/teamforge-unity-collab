@@ -652,7 +652,7 @@ test("a removed Light or Camera takes its own values off the row (#1143)", () =>
     ...restoreHierarchyCheckpoint(checkpoint, state.revision, wideConfig), revision: state.revision }))), checkpoint);
 });
 
-test("a restart cannot change which subtree tombstone survives the next eviction (#1143)", () => {
+test("a restart preserves saved deletion records even when the next subtree would overflow (#1143)", () => {
   const limits = { ...wideConfig, maxHierarchyTombstones: 3 };
   const live = session();
   const rows = [
@@ -664,19 +664,26 @@ test("a restart cannot change which subtree tombstone survives the next eviction
   function remove(state, objectId) {
     const message = operation("delete_object", { objectId, baseRevision: state.revision, operationId: objectId });
     const prepared = prepareHierarchyOperation(state, message, { userId: "editor-a" }, limits, false, 1000 + state.revision);
-    return commitPrepared(state, prepared).deletedObjectIds;
+    return prepared;
   }
-  remove(live, "z-old");
-  assert.deepEqual(remove(live, "parent"), ["parent", "child"], "publish the parent first");
+  commitPrepared(live, remove(live, "z-old"));
+  assert.deepEqual(commitPrepared(live, remove(live, "parent")).deletedObjectIds, ["parent", "child"], "publish the parent first");
   const checkpoint = durableHierarchySnapshot(live);
   const restored = { ...restoreHierarchyCheckpoint(checkpoint, live.revision, limits), revision: live.revision };
   assert.deepEqual(durableHierarchySnapshot(restored), checkpoint);
 
-  // Evict the oldest revision and just one member of the next revision.
+  // The next saved subtree would require two more records. Neither the
+  // live nor recovered Coordinator may acknowledge a partial deletion.
   for (const state of [live, restored]) {
-    assert.deepEqual(remove(state, "next"), ["next", "leaf"]);
+    const refused = remove(state, "next");
+    assert.equal(refused.conflict, "hierarchy_tombstone_limit");
+    assert.match(refused.reason, /5 saved deletion records.*3-record limit/u);
+    assert.equal(refused.authoritativeObject.objectId, "next");
+    assert.deepEqual(durableHierarchySnapshot(state), checkpoint);
     assert.equal(state.hierarchyTombstones.size, 3);
-    assert.equal(state.hierarchyTombstones.has(JSON.stringify(["scene-ops", "z-old"])), false);
+    assert.equal(state.hierarchyTombstones.has(JSON.stringify(["scene-ops", "z-old"])), true);
+    const rename = operation("rename_object", { objectId: "next", name: "Still shared", baseRevision: state.revision });
+    commitPrepared(state, prepareHierarchyOperation(state, rename, { userId: "editor-a" }, limits, false, 2000));
   }
   assert.deepEqual(hierarchySnapshotMessage(live, "", 0), hierarchySnapshotMessage(restored, "", 0));
 });

@@ -111,6 +111,101 @@ namespace EunSung.TeamForge
         private static double _rejoinAfterPauseAt;
         // What is in the Scene is then no edit of it.
         private static bool _isPauseFinal;
+        // A specifically rejected deletion did not change the last known
+        // authority baseline; unrelated recovery failures still invalidate it.
+        private static bool _pausePreservesKnownBaseline;
+        // Editor-session recovery evidence. A transport reconnect is not
+        // proof that a rejected local deletion has been reconciled.
+        private sealed class DeletionHistoryHold
+        {
+            internal readonly string Session, SceneId, ObjectId, Description;
+            internal DeletionHistoryHold(string session, string sceneId, string objectId, string description)
+            {
+                Session = session;
+                SceneId = sceneId;
+                ObjectId = objectId;
+                Description = description;
+            }
+        }
+
+        private static readonly Dictionary<string, DeletionHistoryHold> DeletionHistoryHolds =
+            new Dictionary<string, DeletionHistoryHold>(StringComparer.Ordinal);
+
+        private static void RememberDeletionHistoryHold(TeamForgePendingHierarchyOperation pending)
+        {
+            var session = SessionOfSettings();
+            var sceneName = TryFindLoadedScene(pending.SceneId, out var scene) ? scene.name : ShortId(pending.SceneId);
+            // Capture the known shared subtree, not just its root. Restoring
+            // only a parent must not permit an implicit replay of child deletes.
+            var children = new Dictionary<string, List<TeamForgeHierarchyState>>(StringComparer.Ordinal);
+            var rows = Authoritative.SceneSnapshot(pending.SceneId);
+            foreach (var row in rows)
+            {
+                if (!children.TryGetValue(row.ParentObjectId, out var group))
+                    children.Add(row.ParentObjectId, group = new List<TeamForgeHierarchyState>());
+                group.Add(row);
+            }
+            var queue = new Queue<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            queue.Enqueue(pending.ObjectId);
+            while (queue.Count != 0)
+            {
+                var id = queue.Dequeue();
+                if (!seen.Add(id)) continue;
+                var name = Authoritative.TryPeekByKey(Key(pending.SceneId, id), out var row) ? row.Name : ShortId(id);
+                DeletionHistoryHolds[Key(pending.SceneId, id)] =
+                    new DeletionHistoryHold(session, pending.SceneId, id, $"{sceneName} / {name} ({ShortId(id)})");
+                if (children.TryGetValue(id, out var descendants))
+                    foreach (var descendant in descendants) queue.Enqueue(descendant.ObjectId);
+            }
+        }
+
+        private static void ForgetDeletionHistoryHoldsOfAnotherSession(string session)
+        {
+            foreach (var key in new List<string>(DeletionHistoryHolds.Keys))
+                if (!TeamForgeConnectionService.IsSameSession(DeletionHistoryHolds[key].Session, session))
+                    DeletionHistoryHolds.Remove(key);
+        }
+
+        // Use the incoming validated authoritative snapshot, not cached
+        // tombstones or merely a live connection. Do not clear the holds here:
+        // the normal snapshot validation and application must also succeed.
+        private static bool DeletionHistoryHoldsMatchSnapshot(List<TeamForgeHierarchyState> states,
+            TeamForgeHierarchyTombstoneRecord[] tombstones)
+        {
+            if (DeletionHistoryHolds.Count == 0) return true;
+            var live = new HashSet<string>(StringComparer.Ordinal);
+            var deleted = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in states) live.Add(Key(row.SceneId, row.ObjectId));
+            foreach (var row in tombstones) deleted.Add(Key(row.sceneId, row.objectId));
+            var toResolve = new List<string>();
+            foreach (var pair in DeletionHistoryHolds)
+            {
+                if (deleted.Contains(pair.Key)) continue;
+                if (!live.Contains(pair.Key)) return false;
+                toResolve.Add(pair.Value.ObjectId);
+            }
+            using (TeamForgeObjectIdentity.LookForAll(toResolve))
+                foreach (var pair in DeletionHistoryHolds)
+                {
+                    var hold = pair.Value;
+                    if (deleted.Contains(pair.Key)) continue;
+                    if (!TeamForgeObjectIdentity.TryResolveGameObject(hold.ObjectId, out var target) || target == null ||
+                        !TryGetSceneId(target.scene, out var localSceneId) || localSceneId != hold.SceneId)
+                        return false;
+                }
+            return true;
+        }
+
+        private static string DeletionHistoryHoldDescription(bool isKorean)
+        {
+            foreach (var hold in DeletionHistoryHolds.Values)
+                return (isKorean ? " 대상: " : " Target: ") + hold.Description +
+                    (DeletionHistoryHolds.Count > 1
+                        ? (isKorean ? $" 외 {DeletionHistoryHolds.Count - 1}개." : $" and {DeletionHistoryHolds.Count - 1} more.")
+                        : ".");
+            return string.Empty;
+        }
 
         // Something did not fit together, so nothing more is shared of the Hierarchy.
         // What was shared until then is known, and joining again merges with that,
@@ -156,7 +251,15 @@ namespace EunSung.TeamForge
             StoppedChanged?.Invoke();
         }
 
-        internal static string WhyStopped(bool isKorean) => isKorean
+        internal static string WhyStopped(bool isKorean) => DeletionHistoryHolds.Count != 0
+            ? (isKorean
+                ? "삭제 요청이 팀에 반영되지 않았습니다. 기존 삭제 기록을 보존하기 위해 공유가 멈췄습니다. " +
+                  "다른 로컬 작업을 보존하고 삭제된 오브젝트를 확인하세요. 가능하면 직접 Undo로 복구한 뒤 다시 연결하세요. " +
+                  "같은 삭제가 계속 거부되면 호스트와 새 프로젝트 기준 상태를 검토하세요." + DeletionHistoryHoldDescription(true)
+                : "Your deletion was not committed. Sharing stopped to preserve earlier deletion records. " +
+                  "Keep other local work and review the deleted object. If appropriate, restore it with Undo before connecting again. " +
+                  "If deletion is still refused, review a new Project baseline with the Host." + DeletionHistoryHoldDescription(false))
+            : isKorean
             ? "오브젝트 공유가 멈췄습니다. 지금 Scene에서 바꾸는 것은 팀원에게 가지 않습니다. TeamForge 창에서 '다시 연결'을 누르세요. " +
               "그래도 멈추면 저장하지 않은 작업을 따로 남겨 둔 뒤 Scene을 다시 열고 한 번 더 누르세요. 자세한 이유는 Console에 있습니다."
             : "Sharing of objects has stopped. What you change in the Scene now does not go to teammates. Press 'Connect again' in the TeamForge window. " +
@@ -170,8 +273,10 @@ namespace EunSung.TeamForge
             if (connected)
             {
                 _isPauseFinal = false;
+                _pausePreservesKnownBaseline = false;
                 RestoreKeptScenes();
                 var session = SessionOfSettings();
+                ForgetDeletionHistoryHoldsOfAnotherSession(session);
                 if (!TeamForgeConnectionService.IsSameSession(session, LastShared.Session))
                 {
                     LastShared.Clear();
@@ -200,7 +305,7 @@ namespace EunSung.TeamForge
         private static void NoteLastShared()
         {
             // Differences that wait for review are not all changes someone made here.
-            if (_recoveryBlocked && _isPauseFinal) return;
+            if (_recoveryBlocked && _isPauseFinal && !_pausePreservesKnownBaseline) return;
             foreach (var sceneId in AuthoritativeSceneIds)
             {
                 if (ReopenedSceneIds.Contains(sceneId) || !TryFindLoadedScene(sceneId, out _)) continue;
