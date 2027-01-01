@@ -823,9 +823,9 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // Found by two Editors at work: sharing of objects stopped for good. Teammates keep the instance as it was.
+        // Found by two Editors at work: sharing of objects stopped for good.
         [UnityTest]
-        public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneStaysForTeammates([Values] bool isSaved)
+        public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneIsSharedOnceThatIsBack([Values] bool isSaved)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -851,13 +851,12 @@ namespace EunSung.TeamForge.Tests
                 Undo.RecordObject(ground, "Rename");
                 ground.name = "Ground at last";
                 TeamForgeConnectionService.Connect();
-                for (var end = EditorApplication.timeSinceStartup + 4.0; EditorApplication.timeSinceStartup < end;) yield return null;
-                Assert.That(teammate.Rows.Count, Is.EqualTo(rows), "Nobody deleted it.");
-                Assert.That(TeamForgeHierarchySyncService.IsStopped ? TeamForgeHierarchySyncService.WhyStopped(false) : "trash", Does.Contain("trash"));
+                yield return Until(() => teammate.Rows[groundId].name == "Ground at last", "the rest to be shared");
+                Assert.That(TeamForgeHierarchySyncService.IsStopped, Is.False);
 
                 restore();
-                yield return Until(() => !TeamForgeHierarchySyncService.IsStopped && TeamForgeHierarchySyncService.SnapshotReady && teammate.Rows[groundId].name == "Ground at last" &&
-                    teammate.Rows.Count == rows && teammate.Rows.Values.Any(row => row.name == "Mine" && row.prefabAssetGuid == variant), "the instance of the Variant");
+                yield return Until(() => !TeamForgeHierarchySyncService.IsStopped && TeamForgeHierarchySyncService.SnapshotReady && teammate.Rows.Count == rows &&
+                    teammate.Rows.Values.Any(row => row.name == "Mine" && row.prefabAssetGuid == variant), "the instance of the Variant");
                 yield return live.UntilSameAsServer(ground.scene);
                 Assert.That(GameObject.Find("Mine").GetComponentInChildren<Light>(), Is.Not.Null);
                 Assert.That(teammate.Refusals, Is.Empty);
