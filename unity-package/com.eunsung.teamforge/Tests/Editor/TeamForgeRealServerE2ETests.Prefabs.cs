@@ -746,8 +746,9 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(ground.scene);
                 Assert.That(GameObject.Find("Theirs").GetComponentInChildren<Light>(), Is.Not.Null);
                 Assert.That(teammate.Refusals, Is.Empty);
-                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+                // Without what is in it, Unity 6000.6 says that it is broken.
                 if (outer != null) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(outer));
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
         }
 
@@ -817,6 +818,7 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(ground.scene);
                 Assert.That(GameObject.Find("Mine") != null && GameObject.Find("Mine").GetComponentInChildren<Light>() != null, Is.EqualTo(!isMeant));
                 Assert.That(teammate.Refusals, Is.Empty);
+                if (isNested) AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(placedAsset));
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
         }
