@@ -393,7 +393,9 @@ namespace EunSung.TeamForge
         private static bool TryRecoveryTarget(string key, out TeamForgeTransformRecoveryRow row, out GameObject target,
             out TeamForgeTransformState shared, out long revision, out string error)
         {
-            target = null; shared = null; revision = 0; error = "Wait for the current durable Session, approved Project source and full Scene snapshots. A different source or Session requires separate review.";
+            target = null; shared = null; revision = 0; error = TeamForgeEditorLanguage.T(
+                "Wait for the current durable Session, approved Project source and full Scene snapshots. A different source or Session requires separate review.",
+                "같은 Session에 접속하고 그 Scene을 연 다음, 공유 준비가 끝나면 다시 눌러 주세요.");
             if (!_transformRecovery.TryGet(key, out row) || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
                 !TeamForgeConnectionService.DurableSessionRecoveryAvailable || !TeamForgeHierarchySyncService.SnapshotReady ||
                 !TryRecoveryShared(key, out shared, out revision) ||
@@ -451,9 +453,15 @@ namespace EunSung.TeamForge
                 return false;
             }
             if (ProtectedConflictKeys.Contains(ObjectKey(row.sceneId, row.objectId)))
-            { error = "A teammate moved it too. Choose between the two in the TeamForge window."; return false; }
+            {
+                error = TeamForgeEditorLanguage.T("A teammate moved it too. Choose between the two in the TeamForge window.", "팀원도 이 오브젝트를 옮겼어요. TeamForge 창에서 둘 중 하나를 골라 주세요.");
+                return false;
+            }
             if (row.desired.HasRectLayout != target.transform is RectTransform)
-            { error = "It is no longer the same kind of object."; return false; }
+            {
+                error = TeamForgeEditorLanguage.T("It is no longer the same kind of object.", "이제 다른 종류의 오브젝트예요. 이 기록은 버려 주세요.");
+                return false;
+            }
             if (!DiscardRecovery(key, out error)) return false;
             Undo.RecordObject(target.transform, "Move to Preserved Pose");
             row.desired.WritePose(target.transform);
