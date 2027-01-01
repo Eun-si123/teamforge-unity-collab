@@ -12,8 +12,9 @@ namespace EunSung.TeamForge.Tests
     {
         // Now and then the second move was lost: it was noted just when the answer to the first one came.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMovedAgainBeforeTheAnswerToItsLastMoveIsSharedToo()
+        public IEnumerator RealServer_WhatIsMovedAgainBeforeTheAnswerToItsLastMoveIsSharedToo([Values(false, true)] bool asBefore)
         {
+            TeamForgeTransformSyncService.DiagAsBefore = asBefore;
             const int count = 12;
             using (var live = new SavedSceneSession(() => { for (var index = 0; index < count; index++) new GameObject("Stone " + index); }, delayMilliseconds: 60))
             {

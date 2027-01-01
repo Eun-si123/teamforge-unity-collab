@@ -39,6 +39,8 @@ namespace EunSung.TeamForge
             internal static bool IsIdle => Waiting.Count == 0 && Moved.Count == 0 && !Array.Exists(Sending, target => target.Object != null);
         }
 
+        internal static bool DiagAsBefore;
+
         internal static bool HasMovesToSend => !KeptPoses.IsIdle;
 
         private static bool IsSendingKeptPose => Array.IndexOf(KeptPoses.Sending, _focus) >= 0;
@@ -296,7 +298,7 @@ namespace EunSung.TeamForge
             if (TargetFor(target) is { } tracked)
             {
                 // That one lets go after the pose before this.
-                if (Array.IndexOf(KeptPoses.Sending, tracked) >= 0) return false;
+                if (!DiagAsBefore && Array.IndexOf(KeptPoses.Sending, tracked) >= 0) return false;
                 // Moved and selected in one step, so tracking took it for the shared pose.
                 using (FocusOn(tracked))
                     if (!_syncBlocked && _lastObservedState != null && _lastObservedState.ApproximatelyEquals(pose) &&
