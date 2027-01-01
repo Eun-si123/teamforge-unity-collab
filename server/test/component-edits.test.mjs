@@ -25,7 +25,7 @@ test("each kind of value accepts only its own text", () => {
   const good = { boolean: ["0", "1"], integer: ["-5", "18446744073709551615"], number: ["1.5", "-3E-05", "Infinity", "NaN"],
     text: ["", "안녕 \u0000 {}"], curve: ["{}"], gradient: ["{}"],
     reference: ["", asset, "object:tf:0123", `component:GlobalObjectId_V1-2-a-1-0|3|${PLAYER}`] };
-  const bad = { boolean: ["true"], integer: ["1.5", ""], number: ["1,5", "1e", "0x10"], text: ["x".repeat(16_385)], curve: ["1"],
+  const bad = { boolean: ["true"], integer: ["1.5", ""], number: ["1,5", "1e", "0x10"], text: ["x".repeat(131_073)], curve: ["1"],
     gradient: [""], reference: ["Assets/Door.prefab", "asset:1", "object:", "component:a|b"], code: ["class"], ["__proto__"]: [""] };
   for (const [kind, values] of Object.entries(good))
     for (const text of values) assert.equal(errorOf({}, value("p", text, kind)), null, `${kind} ${text}`);

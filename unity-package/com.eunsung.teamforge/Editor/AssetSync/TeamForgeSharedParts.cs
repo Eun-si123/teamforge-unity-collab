@@ -149,7 +149,11 @@ namespace EunSung.TeamForge
             private static string[] OnWillSaveAssets(string[] paths)
             {
                 if (TeamForgeNewAssets.IsFollowing) foreach (var path in paths)
-                    if (IsFile(path) && AssetDatabase.AssetPathToGUID(path) is { Length: 32 } guid && !Unread.Contains(guid)) ToCompare[guid] = true;
+                    if (IsFile(path) && AssetDatabase.AssetPathToGUID(path) is { Length: 32 } guid)
+                    {
+                        Learn(guid);
+                        ToCompare[guid] = true;
+                    }
                 return paths;
             }
         }

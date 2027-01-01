@@ -146,6 +146,79 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Whatever it is that no one thought of. One change that cannot be made here does not end the work together.
+        [UnityTest]
+        public IEnumerator RealServer_AnErrorWhileATeammatesChangeIsMadeDoesNotEndTheSession()
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var received = typeof(TeamForgeConnectionService).GetField("HierarchyMessageReceived", flags);
+            var recoveries = (Queue<double>)typeof(TeamForgeConnectionService).GetField("Recoveries", flags).GetValue(null);
+            var before = (Action<string, string>)received.GetValue(null);
+            var fails = false;
+            Action<string, string> failing = (type, _) =>
+            {
+                if (!fails || type != "hierarchy_applied") return;
+                fails = false;
+                throw new InvalidOperationException("This is a test.");
+            };
+            using (var live = new SavedSceneSession(() =>
+            {
+                foreach (var name in new[] { "Shelf", "Crate" }) new GameObject(name);
+            }))
+            {
+                try
+                {
+                    recoveries.Clear();
+                    received.SetValue(null, failing + before);
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-error");
+                    var (shelf, crate) = (GameObject.Find("Shelf"), GameObject.Find("Crate"));
+                    yield return Until(() => SharedRow(crate) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                    teammate.SceneId = SharedRow(shelf).SceneId;
+                    var (shelfId, crateId) = (SharedRow(shelf).ObjectId, SharedRow(crate).ObjectId);
+                    for (var time = 1; time <= 3; time++)
+                    {
+                        var connection = TeamForgeConnectionService.ConnectionId;
+                        LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("InvalidOperationException"));
+                        fails = true;
+                        teammate.Rename(shelfId, $"Shelf {time}");
+                        yield return Until(() => !fails, "the error");
+                        crate.name = $"Crate {time}";
+                        yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && TeamForgeConnectionService.ConnectionId != connection &&
+                            shelf.name == $"Shelf {time}" && teammate.Rows[crateId].name == crate.name, $"what both did, time {time}");
+                    }
+                    Assert.That(teammate.Rows.Count, Is.EqualTo(2));
+                    Assert.That(teammate.Refusals, Is.Empty);
+
+                    // Nor does one in what is done for this user all the time.
+                    var last = TeamForgeConnectionService.ConnectionId;
+                    var service = typeof(TeamForgeHierarchySyncService);
+                    var kept = (System.Collections.IDictionary)service.GetField("KeptValuesByKey", flags).GetValue(null);
+                    LogAssert.Expect(LogType.Exception, new System.Text.RegularExpressions.Regex("NullReferenceException"));
+                    kept.Add("a test", null);
+                    service.GetField("_projectAssetsChanged", flags).SetValue(null, true);
+                    yield return Until(() => !TeamForgeHierarchySyncService.SnapshotReady, "the other error");
+                    kept.Remove("a test");
+                    crate.name = "Crate of mine";
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && TeamForgeConnectionService.ConnectionId != last &&
+                        teammate.Rows[crateId].name == crate.name, "the Editor to go on");
+
+                    // When it only comes up again, the user is told.
+                    LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("InvalidOperationException"));
+                    fails = true;
+                    teammate.Rename(shelfId, "Shelf again");
+                    yield return Until(() => TeamForgeConnectionService.State == TeamForgeConnectionState.Faulted, "the Editor to stop");
+                    Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(TeamForgeConnectionService.LastError, true), Does.Contain("다시 연결"));
+                }
+                finally
+                {
+                    received.SetValue(null, before);
+                    recoveries.Clear();
+                }
+            }
+        }
+
         // Its file is older than what was shared, which is no deletion made here.
         [UnityTest]
         public IEnumerator RealServer_AStoppedSceneOpenedAgainTakesNothingFromTeammates()

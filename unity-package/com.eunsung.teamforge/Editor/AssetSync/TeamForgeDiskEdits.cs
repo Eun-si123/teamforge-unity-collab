@@ -74,7 +74,13 @@ namespace EunSung.TeamForge
         {
             private static string[] OnWillSaveAssets(string[] paths)
             {
-                if (TeamForgeNewAssets.IsFollowing) foreach (var path in paths) NoteWritten(AssetDatabase.AssetPathToGUID(path));
+                if (TeamForgeNewAssets.IsFollowing)
+                    foreach (var path in paths)
+                    {
+                        var guid = AssetDatabase.AssetPathToGUID(path);
+                        NoteWritten(guid);
+                        if (path.StartsWith("Assets/", StringComparison.Ordinal)) TeamForgeNewAssets.ReadBeforeSave(guid, path);
+                    }
                 return paths;
             }
         }

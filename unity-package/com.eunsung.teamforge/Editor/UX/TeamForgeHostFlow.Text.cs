@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using UnityEditor;
 
 namespace EunSung.TeamForge
@@ -66,6 +67,33 @@ namespace EunSung.TeamForge
             : EditorUtility.DisplayDialog("Your scripts have compile errors",
                 "A teammate's Unity offers Safe Mode when it opens such a Project for the first time. TeamForge does not run there, so they cannot join. " +
                 "Fix the errors in the Console first.", "Start Anyway", "Cancel");
+
+        // Guests could not get these files, and the Project would not be shared because of them.
+        private static bool FixesFileNamesInteractive(out string error)
+        {
+            error = string.Empty;
+            var names = TeamForgeFileNames.Find();
+            if (names.Count == 0) return true;
+            var some = string.Join("\n", names.GetRange(0, Math.Min(5, names.Count)));
+            if (!EditorUtility.DisplayDialog(T("File names made on a Mac", "Mac에서 만든 파일 이름이 있습니다"),
+                T($"{names.Count} file(s) or folder(s) have names that are written another way on a Mac, and could not be shared:\n\n{some}\n\n" +
+                    "TeamForge can write them the usual way. They look the same afterwards, and nothing that uses them is lost.",
+                    $"파일이나 폴더 {names.Count}개의 이름이 Mac 방식으로 저장되어 있어서 이대로는 공유할 수 없습니다.\n\n{some}\n\n" +
+                    "TeamForge가 보통 방식으로 고칠 수 있습니다. 보이는 이름은 그대로이고, 이 파일을 쓰는 곳도 끊어지지 않습니다."),
+                T("Fix Names", "이름 고치기"), T("Cancel", "취소")))
+            {
+                error = T("Fix the file names made on a Mac, then start again.", "Mac에서 만든 파일 이름을 고친 뒤 다시 시작하세요.");
+                return false;
+            }
+            var (_, failed) = TeamForgeFileNames.Fix();
+            foreach (var pair in failed)
+            {
+                error = T($"'{pair.Key}' could not get another name: {pair.Value} Rename it in the Project window, then start again.",
+                    $"'{pair.Key}'의 이름을 고치지 못했습니다. Project 창에서 이름을 바꾸고 다시 시작하세요. ({pair.Value})");
+                return false;
+            }
+            return true;
+        }
 
         internal static string PublishReviewText(Review review)
         {

@@ -643,12 +643,19 @@ namespace EunSung.TeamForge
             error = string.Empty;
             PrefabParts.Sources.Clear();
             PrefabParts.Built.Clear();
-            foreach (var row in rows)
-                if (!string.IsNullOrEmpty(row.PrefabSourceOrderHash) &&
-                    PrefabSourceOrderHash(AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid))) != row.PrefabSourceOrderHash &&
-                    TeamForgeNewAssets.TakeWaiting(row.PrefabAssetGuid)) break;
-            if (!TryValidateMarkedPrefabOverrides(rows, out error)) return false;
             Dictionary<string, List<TeamForgeHierarchyState>> partsByParent = null;
+            // A Prefab without parts has no order to tell. Someone may have put some into it since.
+            bool HasNewParts(TeamForgeHierarchyState root, GameObject asset) => string.IsNullOrEmpty(root.PrefabSourceOrderHash) &&
+                TeamForgeConnectionService.PrefabSourceOrderAvailable && asset != null && asset.transform.childCount != 0 &&
+                !(partsByParent ??= PartsByParent(rows)).ContainsKey(root.ObjectId);
+            foreach (var row in rows)
+            {
+                if (string.IsNullOrEmpty(row.PrefabAssetGuid)) continue;
+                var asset = AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid));
+                if ((string.IsNullOrEmpty(row.PrefabSourceOrderHash) ? HasNewParts(row, asset) : PrefabSourceOrderHash(asset) != row.PrefabSourceOrderHash) &&
+                    TeamForgeNewAssets.TakeWaiting(row.PrefabAssetGuid)) break;
+            }
+            if (!TryValidateMarkedPrefabOverrides(rows, out error)) return false;
             // Before any materialization or sibling mutation, refuse unknown
             // tags or static bits among the Prefab rows. Do not reinterpret a
             // serialized layer index as a named layer on a divergent Project.
@@ -701,8 +708,12 @@ namespace EunSung.TeamForge
                     }
                     // Modern rows additionally retain the source-order witness
                     // from placement, so a same-GUID reorder still fails closed.
-                    if (string.IsNullOrEmpty(root.PrefabSourceOrderHash)) continue;
                     var existingAsset = AssetDatabase.LoadAssetAtPath<GameObject>(existingPath);
+                    if (string.IsNullOrEmpty(root.PrefabSourceOrderHash))
+                    {
+                        if (HasNewParts(root, existingAsset) && TeamForgeNewAssets.IsChangedInSession(existingPath)) NoteOutdated(root, partsByParent, null);
+                        continue;
+                    }
                     if (existingAsset != null && PrefabSourceOrderHash(existingAsset) == root.PrefabSourceOrderHash)
                     {
                         // The file of the Scene may not know yet which of its parts is which.
@@ -737,7 +748,7 @@ namespace EunSung.TeamForge
                 {
                     // Someone changed the Prefab while a teammate placed it. What is
                     // built from it here is renewed for everyone, as the others are.
-                    if (!string.IsNullOrEmpty(root.PrefabSourceOrderHash) && TeamForgeNewAssets.IsChangedInSession(path))
+                    if ((!string.IsNullOrEmpty(root.PrefabSourceOrderHash) || HasNewParts(root, asset)) && TeamForgeNewAssets.IsChangedInSession(path))
                     {
                         NoteOutdated(root, partsByParent, asset.transform);
                         continue;

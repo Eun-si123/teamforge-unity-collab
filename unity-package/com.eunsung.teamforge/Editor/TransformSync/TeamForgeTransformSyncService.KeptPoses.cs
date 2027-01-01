@@ -214,7 +214,8 @@ namespace EunSung.TeamForge
                 {
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-                        if (TeamForgeHierarchySyncService.ObjectOf(change) is Transform moved) KeptPoses.Moved.Add(moved.gameObject);
+                        // A Canvas that goes into the world keeps the size and place that this Editor's Game view gave it.
+                        if (TeamForgeHierarchySyncService.ObjectOf(change) is Component moved && (moved is Transform || moved is Canvas)) KeptPoses.Moved.Add(moved.gameObject);
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         // Its first UI Component gives it a layout, and not always the same one:
