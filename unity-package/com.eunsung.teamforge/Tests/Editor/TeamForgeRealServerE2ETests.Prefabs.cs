@@ -753,7 +753,7 @@ namespace EunSung.TeamForge.Tests
 
         // Unity leaves one broken object for each. Teammates lost their instances with that, and everything in them.
         [UnityTest]
-        public IEnumerator RealServer_WhoDeletesAPrefabInUseDoesNotDeleteItsInstances([Values] bool isNested, [Values] bool isPlacedNow, [Values] bool isAway, [Values] bool isMeant)
+        [Category("Trial")] public IEnumerator RealServer_WhoDeletesAPrefabInUseDoesNotDeleteItsInstances([Values] bool isNested, [Values] bool isPlacedNow, [Values] bool isAway, [Values] bool isMeant)
         {
             GameObject asset = null, placedAsset = null;
             using (var live = new SavedSceneSession(() =>
@@ -825,7 +825,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work: sharing of objects stopped for good. Teammates keep the instance as it was.
         [UnityTest]
-        public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneStaysForTeammates([Values] bool isSaved)
+        [Category("Trial")] public IEnumerator RealServer_AnInstanceThatWasMadeIntoAVariantWhichIsGoneStaysForTeammates([Values] bool isSaved)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
@@ -868,7 +868,7 @@ namespace EunSung.TeamForge.Tests
 
         // The instances are found broken only when the Scene is opened again.
         [UnityTest]
-        public IEnumerator RealServer_WhoDeletesAPrefabOfAClosedSceneDoesNotDeleteItsInstances()
+        [Category("Trial")] public IEnumerator RealServer_WhoDeletesAPrefabOfAClosedSceneDoesNotDeleteItsInstances()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
@@ -912,7 +912,7 @@ namespace EunSung.TeamForge.Tests
 
         // Many a Project has one in an old Scene. It is no reason to stop, also not when other instances are deleted.
         [UnityTest]
-        public IEnumerator RealServer_AnInstanceThatWasBrokenBeforeTheSessionDisturbsNothing()
+        [Category("Trial")] public IEnumerator RealServer_AnInstanceThatWasBrokenBeforeTheSessionDisturbsNothing()
         {
             GameObject lost = null, kept = null;
             using (var live = new SavedSceneSession(() =>
