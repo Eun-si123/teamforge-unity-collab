@@ -381,6 +381,8 @@ namespace EunSung.TeamForge
             {
                 if (!TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
                 {
+                    var diagKey = Key(state.SceneId, state.ObjectId);
+                    UnityEngine.Debug.Log("[TeamForge] DIAG missing '" + state.Name + "' " + state.ObjectId + " created " + state.CreatedRevision + " rejoins " + RejoinsScene(state.SceneId) + " before " + (LastShared.Rows.TryGetValue(diagKey, out var diagRow) ? diagRow.Name + " " + diagRow.HierarchyRevision : "none") + " missed " + (Held.Missed.TryGetValue(diagKey, out var diagNever) ? diagNever.ToString() : "no") + " elsewhere " + (Held.InOtherScene.TryGetValue(diagKey, out var diagThere) ? diagThere?.name + " in " + diagThere?.scene.name : "no") + " deleted " + (LastShared.Plan?.DeletedKeys.Contains(diagKey)) + " planned " + (LastShared.Plan?.Rows.Exists(row => row.ObjectId == state.ObjectId)) + " reused " + TeamForgeSavedIdentityOwners.IsReused(state.ObjectId) + " file " + LastShared.FromFile.Contains(state.SceneId) + " snapshot " + _receivedSnapshot + "\n" + TeamForgeSavedIdentityOwners.Diag(state.ObjectId, state.Name));
                     error = $"Saved baseline object {ShortId(state.ObjectId)} is missing locally ('{state.Name}'); refusing to fabricate a GlobalObjectId.";
                     return false;
                 }
