@@ -360,9 +360,20 @@ export async function buildManifest({
   const lfsCandidates = checkGitLfsSource ? new Map() : null;
   const files = await hashFiles(discovery.files, chunkSize, store, path.resolve(projectRoot), canonicalRoot, signal, lfsCandidates);
   const lfs = lfsCandidates ? await inspectLfsSources(path.resolve(projectRoot), lfsCandidates, signal) : null;
+  // Repository attributes can live outside Assets/Packages/ProjectSettings.
+  // Keep the actual reviewed result, not an assumption that the tree's
+  // file-identity recheck covers those external inputs.
+  const assertLfsSourceUnchanged = async signal => {
+    if (!lfsCandidates?.size) return;
+    const current = await inspectLfsSources(path.resolve(projectRoot), lfsCandidates, signal);
+    if (canonicalJson(current) !== canonicalJson(lfs)) {
+      fail("source_changed", "Git LFS source attributes changed after review. Review saved Project files again.");
+    }
+  };
   files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
   await assertEmbeddedPackageCoverage(projectRoot, files, signal);
   await assertProjectContentUnchanged(projectRoot, discovery, signal);
+  await assertLfsSourceUnchanged(signal);
   signal?.throwIfAborted();
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   const totalChunks = files.reduce((sum, file) => sum + file.chunks.length, 0);
@@ -412,7 +423,11 @@ export async function buildManifest({
   return { manifest: { ...base, manifestHash }, manifestHash, embeddedPackages, omitted: discovery.omitted,
     ...(lfs?.missing.length ? { lfsMissing: lfs.missing } : {}),
     ...(lfs?.unverified.length ? { lfsUnverifiedPaths: lfs.unverified } : {}),
-    ...(retainSourceCheck ? { assertSourceUnchanged: signal => assertProjectContentUnchanged(projectRoot, discovery, signal) } : {}),
+    ...(lfsCandidates?.size ? { assertLfsSourceUnchanged } : {}),
+    ...(retainSourceCheck ? { assertSourceUnchanged: async signal => {
+      await assertLfsSourceUnchanged(signal);
+      await assertProjectContentUnchanged(projectRoot, discovery, signal);
+    } } : {}),
   };
 }
 

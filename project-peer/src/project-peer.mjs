@@ -829,7 +829,7 @@ export class ProjectPeerEngine {
     const metadataRoot = this.metadataRoot(project.projectUuid);
     const store = new ChunkStore(path.join(metadataRoot, "chunks"));
     const unityVersion = source.unityVersion;
-    const { manifest, manifestHash, embeddedPackages, omitted, lfsMissing, lfsUnverifiedPaths, assertSourceUnchanged } = await buildManifest({
+    const { manifest, manifestHash, embeddedPackages, omitted, lfsMissing, lfsUnverifiedPaths, assertLfsSourceUnchanged, assertSourceUnchanged } = await buildManifest({
       projectRoot,
       projectUuid: project.projectUuid,
       baselineRevision,
@@ -887,6 +887,7 @@ export class ProjectPeerEngine {
       store,
       sourceProjectRoot: source.projectRoot,
       sourceDescriptorState: source.sourceDescriptorState,
+      ...(assertLfsSourceUnchanged ? { assertLfsSourceUnchanged } : {}),
       ...(retainSourceCheck ? { assertSourceUnchanged } : {}),
     };
   }
@@ -914,6 +915,10 @@ export class ProjectPeerEngine {
     maxBytesPerSecond = LEGACY_TRANSFER_DEFAULTS.maxBytesPerSecond,
   }) {
     assertHydratedLfsSources(publication?.lfsMissing);
+    // A fresh reviewed publication must still have the same LFS classification
+    // before a listener registers or advertises it. An already-approved
+    // immutable Baseline is not reinterpreted from today's working tree.
+    if (publish) await publication.assertLfsSourceUnchanged?.();
     const { project, manifest, descriptor, store } = publication;
     assertPublicationMetadataFits({ manifest, descriptor });
     const effectiveSessionId = sessionId ?? coordinatorOptions?.sessionId;
@@ -966,7 +971,13 @@ export class ProjectPeerEngine {
             expectedDigest: publication.sourceDescriptorState.digest,
           } : undefined;
           await this.#markPublished(publication, {
-            descriptorSource, approve: () => client.publishBaseline(descriptor),
+            descriptorSource, approve: async () => {
+              // The earlier gate precedes potentially long verification.
+              // Recheck the reviewed classification at actual approval too.
+              await publication.assertLfsSourceUnchanged?.();
+              if (!isCurrent()) fail("coordinator_closed", "Coordinator closed during publication review.");
+              return client.publishBaseline(descriptor);
+            },
           });
         }
         const ownerIdentity = publication.ownerIdentity ??

@@ -21,6 +21,9 @@ export function gitLfsPointerSize(buffer) {
   let oid = null, size = null;
   const priorities = new Set();
   for (const line of lines) {
+    // Git LFS 3.7.1 decodeKVData uses a single-digit
+    // extension key recognizer before integer parsing; multi-digit keys are
+    // not valid input to that client (checked with git lfs pointer --check).
     const ext = /^ext-([0-9])-([a-zA-Z0-9_.-]+) sha256:[0-9a-f]{64}$/.exec(line);
     if (ext && size === null && !priorities.has(ext[1])) {
       priorities.add(ext[1]);
@@ -40,13 +43,18 @@ export function gitLfsPointerSize(buffer) {
 // Resolve the user's installed Git, not a program in a shared project or an
 // implicit current-directory/relative PATH entry.
 async function installedGit(projectRoot, env) {
+  const lexicalRoot = path.resolve(projectRoot);
   const root = await realpath(projectRoot);
   const search = Object.entries(env).find(([key]) => key.toLowerCase() === "path")?.[1] ?? "";
   for (const directory of search.split(path.delimiter)) {
     const absolute = directory.replace(/^"(.*)"$/, "$1");
     if (!path.isAbsolute(absolute)) continue;
     try {
-      const executable = await realpath(path.join(absolute, process.platform === "win32" ? "git.exe" : "git"));
+      const entry = path.resolve(absolute, process.platform === "win32" ? "git.exe" : "git");
+      if (isPathInsideOrEqual(lexicalRoot, entry) || isPathInsideOrEqual(root, entry)) continue;
+      const resolvedDirectory = await realpath(absolute);
+      if (isPathInsideOrEqual(root, resolvedDirectory)) continue;
+      const executable = await realpath(entry);
       if (isPathInsideOrEqual(root, executable) || !(await lstat(executable)).isFile()) continue;
       await access(executable, constants.X_OK);
       return executable;
@@ -65,7 +73,8 @@ export async function inspectLfsSources(projectRoot, candidates, signal) {
   const unavailable = { missing: [], unverified: [...candidates.keys()].sort() };
   signal?.throwIfAborted();
   const env = { ...process.env };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete env[key];
+  const inheritedScope = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_ATTR_SOURCE"]);
+  for (const key of Object.keys(env)) if (inheritedScope.has(key.toUpperCase())) delete env[key];
   const executable = await installedGit(projectRoot, env);
   signal?.throwIfAborted();
   if (!executable) return unavailable;

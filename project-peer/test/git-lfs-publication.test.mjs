@@ -16,6 +16,12 @@ test("recognize only complete Git LFS pointer content", () => {
   assert.equal(gitLfsPointerSize(pointer), "12345");
   assert.equal(gitLfsPointerSize(Buffer.from(pointer.toString().replace("git-lfs.github.com", "hawser.github.com"))), "12345");
   assert.equal(gitLfsPointerSize(Buffer.from(pointer.toString().replace("oid ", "ext-0-test sha256:" + "b".repeat(64) + "\noid "))), "12345");
+  // Match the actual reference client's extension-key recognizer, not
+  // merely its subsequent integer parser.
+  const extended = priority => Buffer.from(pointer.toString().replace("oid ", "ext-"+priority+"-test sha256:"+"b".repeat(64)+"\noid "));
+  assert.equal(gitLfsPointerSize(extended("9")), "12345");
+  assert.equal(gitLfsPointerSize(extended("10")), null);
+  assert.equal(gitLfsPointerSize(extended("012")), null);
   for (const value of [pointer.subarray(0,-1), Buffer.from(pointer.toString().replaceAll("\n","\r\n")),
     Buffer.from(pointer.toString().replace("12345","012345")), Buffer.from(" "+pointer.toString().trim()+"  "),
     Buffer.from(pointer.toString().replace("12345","+12345")),
@@ -60,6 +66,13 @@ test("Host publication refuses only confirmed LFS pointers and preserves source/
   const hydrated = Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 1]);
   await writeFile(path.join(project, "Assets", "terrain.png"), hydrated);
   const good = await engine.preparePublication(options);
+  assert.equal(typeof good.assertLfsSourceUnchanged,"function");
+  await good.assertLfsSourceUnchanged();
+  // A refusal from the last review gate cannot start or register a Seed.
+  await assert.rejects(engine.startSeed({publication:{...good,assertLfsSourceUnchanged:async()=>{
+    throw Object.assign(new Error("review changed"),{code:"source_changed"});
+  }},publish:true}),{code:"source_changed"});
+  assert.equal(await engine.publishedBaseline(options.projectUuid),null);
   const file = good.manifest.files.find(f => f.path === "Assets/terrain.png");
   const assembled = Buffer.concat(await Promise.all(file.chunks.map(c => good.store.read(c.hash, c.size))));
   assert.deepEqual(assembled, hydrated);
@@ -85,6 +98,30 @@ test("nested Git repository attributes apply to its assets rather than the surro
   const good=await engine.preparePublication(options);
   assert.equal(good.manifest.files.find(f=>f.path==="Assets/Independent/terrain.wav").size,pointer.length);
   assert.equal(good.lfsUnverifiedPaths,undefined);
+});
+
+test("saved Git attribute review is pinned to the inspected working tree", async t => {
+  try { execFileSync("git", ["--version"], {stdio:"ignore"}); }
+  catch { t.skip("Git is optional and unavailable"); return; }
+  const root = await temporaryRoot("teamforge-lfs-review-");
+  t.after(()=>cleanup(root));
+  const project=path.join(root,"project");
+  await createUnityProject(project,{assetFiles:{"Assets/terrain.png":pointer}});
+  execFileSync("git",["init","--quiet",root]);
+  const attributes=path.join(root,".gitattributes");
+  await writeFile(attributes,"*.png filter=lfs\n");
+  const options={projectRoot:project,projectUuid:randomUUID(),baselineRevision:1,
+    store:{put(){}},checkGitLfsSource:true,retainSourceCheck:true};
+  const result=await buildManifest(options);
+  assert.deepEqual(result.lfsMissing,[{path:"Assets/terrain.png",expectedSize:"12345"}]);
+  await result.assertSourceUnchanged();
+  // Legitimate change to tracking settings: a fresh review is required.
+  await writeFile(attributes,"*.png -filter\n");
+  await assert.rejects(result.assertSourceUnchanged(),{code:"source_changed"});
+  const refreshed=await buildManifest(options);
+  await refreshed.assertSourceUnchanged();
+  assert.equal(refreshed.lfsMissing,undefined);
+  assert.deepEqual(await readFile(path.join(project,"Assets/terrain.png")),pointer);
 });
 
 test("non-Git project does not reject a literal pointer", async t => {
@@ -128,6 +165,20 @@ test("failed LFS successor preserves the published baseline and a later hydrated
   const cfg = { projectId, sessionId, userId: "publisher", userName: "Publisher", serverAddress: "http://127.0.0.1:" + endpoint.port, realtimePath: endpoint.wsPath };
   const first = await host.preparePublication({ projectRoot, projectId, baselineRevision: 1 });
   const projectUuid = first.project.projectUuid;
+  // A safe synthetic late refusal from the review gate is still honored
+  // after chunk verification, before a new approved baseline is recorded.
+  let gates = 0;
+  await assert.rejects(host.startSeed({
+    publication:{...first,assertLfsSourceUnchanged:async()=>{
+      if (++gates === 2) throw Object.assign(new Error("review became stale"),{code:"source_changed"});
+    }},publish:true,coordinatorOptions:cfg,host:"127.0.0.1",port:0,
+  }),{code:"source_changed"});
+  assert.equal(gates,2);
+  assert.equal(await host.publishedBaseline(projectUuid),null);
+  const reviewObserver = new CoordinatorClient({...cfg,userId:"review-observer"});
+  try { assert.equal((await reviewObserver.connect()).baseline,null); }
+  finally { reviewObserver.close(); }
+
   seed = await host.startSeed({ publication: first, publish: true, coordinatorOptions: cfg, host: "127.0.0.1", port: 0 });
   observer = new CoordinatorClient({ ...cfg, userId: "observer" });
   assert.equal((await observer.connect()).baseline.descriptorHash, first.descriptor.descriptorHash);
@@ -189,10 +240,14 @@ test("real Git LFS clean and checkout keep a skipped-smudge project intact until
       Buffer.from(trackedPointer.toString().replaceAll("\n","\r\n")),
       Buffer.from(trackedPointer.toString().replace("size ","size 0")),
       Buffer.from(" "+trackedPointer.toString().trim()+" "),
-      Buffer.from(trackedPointer.toString().replace("size ","size +"))]) {
+      Buffer.from(trackedPointer.toString().replace("size ","size +")),
+      Buffer.from(trackedPointer.toString().replace("oid ","ext-9-example sha256:"+"b".repeat(64)+"\noid "))]) {
     execFileSync("git",["lfs","pointer","--check","--stdin"],{input:value,env,stdio:["pipe","pipe","pipe"]});
     assert.equal(gitLfsPointerSize(value),String(body.length));
   }
+  const multiDigit = Buffer.from(trackedPointer.toString().replace("oid ","ext-10-example sha256:"+"b".repeat(64)+"\noid "));
+  assert.throws(()=>execFileSync("git",["lfs","pointer","--check","--stdin"],{input:multiDigit,env,stdio:["pipe","pipe","pipe"]}),{status:1});
+  assert.equal(gitLfsPointerSize(multiDigit),null);
   git(root,["clone","--quiet","--no-local",origin,project],{GIT_LFS_SKIP_SMUDGE:"1"});
   git(project,["lfs","install","--local","--skip-repo"]);
   assert.deepEqual(await readFile(path.join(project,asset)),trackedPointer);
