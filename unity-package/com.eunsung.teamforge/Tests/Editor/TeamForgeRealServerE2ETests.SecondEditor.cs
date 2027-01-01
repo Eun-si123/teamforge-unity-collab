@@ -661,11 +661,12 @@ namespace EunSung.TeamForge.Tests
         private static string PictureOf(Scene scene, Round round)
         {
             // Each is asked before a file goes that a teammate deleted. Here both agree.
-            if (TeamForgeSharedDeletes.Offers.Count != 0)
+            // A Prefab was only in the trash for a while, and is on its way back.
+            if (TeamForgeSharedDeletes.Offers.Where(offer => !round.LosesPrefabs || !offer.Path.EndsWith(".prefab")).ToArray() is { Length: > 0 } offers)
             {
                 // One with unsaved changes stays.
                 AssetDatabase.SaveAssets();
-                TeamForgeSharedDeletes.DeleteHere(TeamForgeSharedDeletes.Offers.ToArray(), isToTrash: false);
+                TeamForgeSharedDeletes.DeleteHere(offers, isToTrash: false);
             }
             if (round.HasUi) LayOutAgain(round.HasTwoScenes ? AllIn(scene).Concat(AllIn(CaveOf(round))) : AllIn(scene));
             var text = new StringBuilder();
