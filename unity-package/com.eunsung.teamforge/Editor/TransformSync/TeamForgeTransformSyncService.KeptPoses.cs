@@ -295,8 +295,6 @@ namespace EunSung.TeamForge
                 RecoverableTransformConflicts.IsKeepingLocal(shared.SceneId, shared.ObjectId) || HasRecoveryReview(shared.SceneId, shared.ObjectId)) return true;
             if (TargetFor(target) is { } tracked)
             {
-                // That one lets go after the pose before this.
-                if (Array.IndexOf(KeptPoses.Sending, tracked) >= 0) return false;
                 // Moved and selected in one step, so tracking took it for the shared pose.
                 using (FocusOn(tracked))
                     if (!_syncBlocked && _lastObservedState != null && _lastObservedState.ApproximatelyEquals(pose) &&
