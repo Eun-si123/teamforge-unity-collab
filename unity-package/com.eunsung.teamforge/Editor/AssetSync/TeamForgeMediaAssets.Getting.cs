@@ -466,6 +466,7 @@ namespace EunSung.TeamForge
                 var isText = TeamForgeTextMerge.Takes(here);
                 wanted.Merged = hasBase && isText && own.Sha256 != file.sha256
                     ? TeamForgeTextMerge.Merge(File.ReadAllBytes(BaseOf(file.asset)), File.ReadAllBytes(here), File.ReadAllBytes(PartOf(wanted))) : null;
+                if (wanted.Merged != null) wanted.MergedMeta = OnlyMineHasOtherSettings(wanted, shared) ? own.Meta : wanted.Meta;
                 wanted.Painted = hasBase && !isText ? TeamForgeTerrainMerge.Find(BaseOf(file.asset), AssetDatabase.LoadMainAssetAtPath(here), PartOf(wanted)) : null;
                 if (wanted.Merged == null && (wanted.Painted == null || wanted.Painted.HasOverlap)) TeamForgeNewAssets.KeepCopy(here, copy =>
                 {
@@ -479,9 +480,18 @@ namespace EunSung.TeamForge
             wanted.SafeStamp = own.Stamp;
             if (wanted.Merged != null) Put(temporary => File.WriteAllBytes(temporary, wanted.Merged), here);
             else if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
-            if (own.Meta != wanted.Meta) File.WriteAllText(here + ".meta", wanted.Meta);
+            var meta = wanted.Merged != null ? wanted.MergedMeta : wanted.Meta;
+            if (own.Meta != meta) File.WriteAllText(here + ".meta", meta);
             paths.Add(here);
             return true;
+        }
+
+        // Such as when a script runs before others, or a label. With both, theirs count, as they do without a merge.
+        private static bool OnlyMineHasOtherSettings(Wanted wanted, SharedFile shared)
+        {
+            using var before = File.OpenRead(BaseOf(wanted.File.asset));
+            var sha256 = TeamForgeMediaFiles.Sha256Of(before);
+            return TeamForgeMediaFiles.HashOf(sha256, wanted.Meta) == shared.Hash && TeamForgeMediaFiles.HashOf(sha256, wanted.Own.Meta) != shared.Here;
         }
 
         // Nobody is left with half of a file when the disk is full. Unity does not look at a .tmp file.

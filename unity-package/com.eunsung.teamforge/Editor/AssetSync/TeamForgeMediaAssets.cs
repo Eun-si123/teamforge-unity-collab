@@ -82,6 +82,7 @@ namespace EunSung.TeamForge
             internal TeamForgeTerrainMerge.Work Painted;
             // This one with what was written in the one here.
             internal byte[] Merged;
+            internal string MergedMeta;
             internal int Tries;
             internal bool IsToldOfPackage;
             // The place it should have, where another file is, and the one it got.

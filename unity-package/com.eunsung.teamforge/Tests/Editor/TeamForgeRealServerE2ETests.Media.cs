@@ -626,10 +626,16 @@ namespace EunSung.TeamForge.Tests
                     yield return Until(() => AssetDatabase.AssetPathToGUID(path) == guid && Has(Player("1f", "2f")), "the file");
                     yield return Until(() => teammate.IsAnswered, "the teammate's answer");
 
+                    // Only mine has other settings, and the teammate's still has those of before.
+                    var settings = meta.Replace("userData: ", "userData: mine");
+                    File.WriteAllText(path + ".meta", settings);
                     yield return WriteBoth(Player("1f", "2f"), Player("5f", "2f"), Player("1f", "7f"));
                     yield return Until(() => teammate.ContentsOf(guid) is { } shared && shared.SequenceEqual(Player("5f", "7f")), "the work of both to be shared");
                     Assert.That(Has(Player("5f", "7f")), Is.True);
                     Assert.That(Directory.GetFiles(folder, "*(mine)*"), Is.Empty, "Nothing of mine is missing.");
+                    Assert.That(TeamForgeNewAssets.Unpack(teammate.Media[guid].meta), Is.EqualTo(settings));
+                    Assert.That(File.ReadAllText(path + ".meta"), Is.EqualTo(settings));
+                    meta = settings;
 
                     // And again from there. Both change one line now: nobody can tell what is meant.
                     yield return WriteBoth(Player("5f", "7f"), Player("6f", "7f"), Player("8f", "7f"));
