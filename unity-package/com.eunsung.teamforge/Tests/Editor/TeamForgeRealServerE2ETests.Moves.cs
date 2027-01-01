@@ -13,7 +13,7 @@ namespace EunSung.TeamForge.Tests
     {
         // Put in a new group while this Editor was away, and moved again while that is being shared.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMovedWhileItsNewPlaceIsBeingSharedEndsWhereItWasPut([Values(false, true)] bool selects)
+        [Category("Trial")] public IEnumerator RealServer_WhatIsMovedWhileItsNewPlaceIsBeingSharedEndsWhereItWasPut([Values(false, true)] bool selects)
         {
             const int count = 12;
             using (var live = new SavedSceneSession(() =>
@@ -66,7 +66,7 @@ namespace EunSung.TeamForge.Tests
 
         // Undone while this Editor was away, or taken to another object before its lock came.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsUndoneWhileAwayOrDeselectedAtOnceCanBeMovedAfterwards()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsUndoneWhileAwayOrDeselectedAtOnceCanBeMovedAfterwards()
         {
             using (var live = new SavedSceneSession(() => { new GameObject("Marble"); new GameObject("Shell"); }, delayMilliseconds: 60))
             {
@@ -117,7 +117,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Scene was opened again without saving, so only the draft still knows of the move.
         [UnityTest]
-        public IEnumerator RealServer_AMoveThatOnlyADraftKnowsOfIsSharedWithOneStep([Values(false, true)] bool takesIt)
+        [Category("Trial")] public IEnumerator RealServer_AMoveThatOnlyADraftKnowsOfIsSharedWithOneStep([Values(false, true)] bool takesIt)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Marble"), delayMilliseconds: 60))
             {
