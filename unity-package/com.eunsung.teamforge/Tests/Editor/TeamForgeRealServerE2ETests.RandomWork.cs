@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107, 202, 210)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107, 202, 210, 301)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -395,6 +395,9 @@ namespace EunSung.TeamForge.Tests
             var kind = all.Length == 0 ? 0 : random.Next(seed > 100 ? 25 : 24);
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
+            // What is selected is also dragged, and often deselected before that is shared.
+            var hasDrags = seed > 300 && seed < 1000;
+            if (hasDrags && step % 2 == 0) Selection.activeObject = null;
             done++;
             if (seed > 1000 && random.Next(12) == 0 && tower != null)
             {
@@ -465,7 +468,12 @@ namespace EunSung.TeamForge.Tests
                 case 17:
                     done--;
                     Selection.activeGameObject = random.Next(3) == 0 ? null : target;
-                    return $"select '{Selection.activeGameObject?.name}'";
+                    if (!hasDrags || Selection.activeGameObject == null) return $"select '{Selection.activeGameObject?.name}'";
+                    done++;
+                    Undo.RecordObject(target.transform, "Drag");
+                    target.transform.localPosition = new Vector3(step, 5f, 0f);
+                    KeepOnInstance(target.transform);
+                    return $"select '{target.name}' and drag it to {step}";
                 case 20:
                     var cube = ObjectFactory.CreatePrimitive(PrimitiveType.Cube);
                     cube.name = "Cube " + step;
