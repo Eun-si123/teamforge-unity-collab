@@ -82,7 +82,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest, Timeout(1200000)]
-        public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(5, 1001, 6202)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_TwoEditorsAtWorkEndWithTheSameProject([Values(40001106, 40001106, 40001106, 40001114, 40001115, 50107109, 60107112)] int seed)
         {
             // The plain Coordinator has no Session that is still the same one after that.
             if (!IsPackagedHost && seed % 10000000 >= 1000000) Assert.Ignore("Loading the scripts again needs the packaged Host.");
@@ -105,7 +105,7 @@ namespace EunSung.TeamForge.Tests
                 if (seed % 2000 <= 200) return;
                 tower = SaveTower();
                 PrefabUtility.InstantiatePrefab(tower).name = "Tower 0";
-            }, delayMilliseconds: 60))
+            }, delayMilliseconds: 100))
             {
                 var scene = SceneManager.GetActiveScene();
                 var cave = new Round { seed = seed }.HasTwoScenes ? BuildCaveOfTwo(scene, live.Folder + "/Cave.unity") : string.Empty;
@@ -241,6 +241,17 @@ namespace EunSung.TeamForge.Tests
             return $"put '{target.name}' of '{from.name}' in '{above?.name}' of '{to.name}'";
         }
 
+        private static void Diag(Scene scene, string what)
+        {
+            var roots = scene.GetRootGameObjects();
+            var (undo, redo) = (new System.Collections.Generic.List<string>(), new System.Collections.Generic.List<string>());
+            try { typeof(Undo).GetMethod("GetRecords", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic, null, new[] { undo.GetType(), redo.GetType() }, null)?.Invoke(null, new object[] { undo, redo }); } catch (Exception problem) { undo.Add(problem.Message); }
+            var text = "DIAG after " + what + ": undo " + undo.Count + " " + string.Join(" | ", undo.Skip(undo.Count - 4)) + " redo " + redo.Count;
+            if (roots.Any(root => root == null) || Resources.FindObjectsOfTypeAll<GameObject>().Any(one => one.scene == scene && one.transform == null))
+                text += " BROKEN " + string.Join(", ", roots.Select(root => root == null ? "null" : root.name)) + " all " + string.Join(", ", Resources.FindObjectsOfTypeAll<GameObject>().Where(one => one.scene == scene || !one.scene.IsValid() && one.hideFlags == 0).Select(one => one.name + (one.transform == null ? " NONE" : " " + one.transform.GetType().Name + " in " + one.transform.parent?.name)));
+            Debug.LogFormat(LogType.Log, LogOption.NoStacktrace, null, "{0}", text.Replace("\n", " "));
+        }
+
         private static IEnumerator WorkOfOne(Round round, Scene scene, Func<IEnumerator> drop, Func<IEnumerator> connect, Reloaded reloaded = null)
         {
             if (reloaded == null) Undo.ClearAll();
@@ -331,6 +342,7 @@ namespace EunSung.TeamForge.Tests
                         foreach (var root in open.GetRootGameObjects())
                             foreach (var rect in root.GetComponentsInChildren<RectTransform>(true)) _ = rect.anchoredPosition;
                 Undo.FlushUndoRecordObjects();
+                Diag(scene, what);
                 // Unity tells of a changed file at the end of the frame.
                 if (isFile) yield return null;
                 Debug.Log($"~ {round.seed}.{step}: {(_isSecondEditor ? "they" : "I")} {what}");
@@ -889,8 +901,8 @@ namespace EunSung.TeamForge.Tests
                 var lines = Array.Empty<string>();
                 foreach (var path in _logs.Where(File.Exists))
                     using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) lines = lines.Concat(reader.ReadToEnd().Split('\n')).ToArray();
-                var told = lines.Where(line => line.StartsWith("~ ") || line.StartsWith("[TeamForge]") || line.Contains("Exception") || line.Contains("error CS")).ToArray();
-                return "SECOND\n" + string.Join("\n", told.Skip(told.Length - 150)) + "\nIts last lines\n" + string.Join("\n", lines.Skip(lines.Length - 40));
+                var told = lines.Where(line => line.StartsWith("~ ") || line.StartsWith("[TeamForge]") || line.StartsWith("DIAG") || line.Contains("Exception") || line.Contains("error CS")).ToArray();
+                return "SECOND\n" + string.Join("\n", told.Skip(told.Length - 1500)) + "\nIts last lines\n" + string.Join("\n", lines.Skip(lines.Length - 40));
             }
 
             public void Dispose()

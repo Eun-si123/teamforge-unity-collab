@@ -300,7 +300,7 @@ namespace EunSung.TeamForge.Tests
 
         // Found by two Editors at work. Nobody else had it yet, and then it was never shared.
         [UnityTest]
-        public IEnumerator RealServer_ANewFileThatIsOutOfTheTrashAgainIsShared([Values(".prefab", ".mat", ".txt")] string kind)
+        [Category("Trial")] public IEnumerator RealServer_ANewFileThatIsOutOfTheTrashAgainIsShared([Values(".prefab", ".mat", ".txt")] string kind)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
