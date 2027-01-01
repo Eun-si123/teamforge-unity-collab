@@ -10,6 +10,35 @@ namespace EunSung.TeamForge.Tests
     // Moves that the selection does not tell about, or that are too many to lock together (#1143).
     public sealed partial class TeamForgeRealServerE2ETests
     {
+        // Now and then the second move was lost: it was noted just when the answer to the first one came.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsMovedAgainBeforeTheAnswerToItsLastMoveIsSharedToo()
+        {
+            const int count = 12;
+            using (var live = new SavedSceneSession(() => { for (var index = 0; index < count; index++) new GameObject("Stone " + index); }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-moved-again");
+                yield return Until(() => teammate.Rows.Count == count && SharedRow(GameObject.Find("Stone 0")) != null, "the saved Scene to be shared");
+                var stones = new GameObject[count];
+                for (var index = 0; index < count; index++) stones[index] = GameObject.Find("Stone " + index);
+                var ids = Array.ConvertAll(stones, stone => SharedRow(stone).ObjectId);
+                for (var round = 1; round <= 10; round++)
+                {
+                    foreach (var height in new[] { 0.5f, 0f })
+                        foreach (var stone in stones)
+                        {
+                            Undo.RecordObject(stone.transform, "Snap");
+                            stone.transform.localPosition = new Vector3(round, height, 0f);
+                            for (var end = EditorApplication.timeSinceStartup + 0.02; EditorApplication.timeSinceStartup < end;) yield return null;
+                        }
+                    yield return Until(() => Array.TrueForAll(ids, id => teammate.Rows[id].localPosition.x == round && teammate.Rows[id].localPosition.y == 0f), "the last move, round " + round);
+                }
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
         {
