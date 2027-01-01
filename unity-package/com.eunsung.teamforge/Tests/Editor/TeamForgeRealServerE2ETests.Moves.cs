@@ -12,7 +12,7 @@ namespace EunSung.TeamForge.Tests
     {
         // Now and then the second move was lost: it was noted just when the answer to the first one came.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMovedAgainBeforeTheAnswerToItsLastMoveIsSharedToo([Values(false, true)] bool asBefore)
+        [Category("Trial")] public IEnumerator RealServer_WhatIsMovedAgainBeforeTheAnswerToItsLastMoveIsSharedToo([Values(false, true)] bool asBefore)
         {
             TeamForgeTransformSyncService.DiagAsBefore = asBefore;
             const int count = 12;
@@ -41,7 +41,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
+        [Category("Trial")] public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
         {
             const int count = 150;
             using (var live = new SavedSceneSession(() =>

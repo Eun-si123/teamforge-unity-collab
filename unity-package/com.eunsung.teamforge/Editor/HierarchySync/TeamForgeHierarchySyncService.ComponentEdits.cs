@@ -498,6 +498,7 @@ namespace EunSung.TeamForge
                 return true;
             }
             ComponentEdits.InFlight[message.requestId] = sent;
+            UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "{0}", "DIAG edit sent " + target.name + " " + state.ObjectId + " " + string.Join("; ", Array.ConvertAll(message.componentEdits ?? Array.Empty<TeamForgeComponentEditDto>(), one => one.type.Split(',')[0] + (one.whole ? " whole" : "") + " x" + one.count + " " + string.Join(",", Array.ConvertAll(Array.FindAll(one.values ?? Array.Empty<TeamForgeComponentValueDto>(), value => !one.whole || value.path == "title" || value.path == "m_CullingMask" || value.path.StartsWith("<Health>")), value => value.path + "=" + (value.value != null && value.value.Length > 20 ? value.value.Substring(0, 20) : value.value))))));
             // Someone paints on: a large Tilemap takes a while to read, and that must not be all this Editor does.
             ComponentEdits.NotBefore[key] = now + Math.Max(SameObjectIntervalSeconds, 5 * (EditorApplication.timeSinceStartup - now));
             ComponentEdits.NextSend = now + EditIntervalSeconds;
