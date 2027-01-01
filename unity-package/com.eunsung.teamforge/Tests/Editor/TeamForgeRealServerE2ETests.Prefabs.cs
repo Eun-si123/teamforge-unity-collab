@@ -776,6 +776,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => SharedRow(GameObject.Find("Ground")) != null && TeamForgeAssetEditService.IsReady, "the Session");
                 var ground = GameObject.Find("Ground");
                 var groundId = SharedRow(ground).ObjectId;
+                teammate.SceneId = SharedRow(ground).SceneId;
                 if (isPlacedNow)
                 {
                     var placed = (GameObject)PrefabUtility.InstantiatePrefab(placedAsset);
