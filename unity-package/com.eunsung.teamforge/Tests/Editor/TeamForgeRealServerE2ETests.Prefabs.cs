@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -807,6 +808,50 @@ namespace EunSung.TeamForge.Tests
                 yield return live.UntilSameAsServer(ground.scene);
                 Assert.That(GameObject.Find("Mine") != null && GameObject.Find("Mine").GetComponentInChildren<Light>() != null, Is.EqualTo(!isMeant));
                 Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
+            }
+        }
+
+        // The instances are found broken only when the Scene is opened again.
+        [UnityTest]
+        public IEnumerator RealServer_WhoDeletesAPrefabOfAClosedSceneDoesNotDeleteItsInstances()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-closed");
+                yield return Until(() => SharedRow(GameObject.Find("Ground")) != null && TeamForgeAssetEditService.IsReady, "the Session");
+                var asset = SaveTower();
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                PrefabUtility.InstantiatePrefab(asset, cave).name = "Mine";
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Mine")) != null && teammate.IsAnswered, "the second Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Mine")).SceneId;
+                int Shared() => teammate.Rows.Values.Count(row => row.sceneId == teammate.SceneId);
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                var rows = Shared();
+                Assert.That(rows, Is.GreaterThan(1));
+                Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                EditorSceneManager.CloseScene(cave, true);
+                yield return null;
+
+                var restore = TakeAway(AssetDatabase.GetAssetPath(asset));
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that something is missing");
+                Assert.That(TeamForgeHierarchySyncService.WhyStopped(true), Does.Contain("휴지통"));
+                Assert.That(Shared(), Is.EqualTo(rows), "Nobody deleted it.");
+
+                restore();
+                yield return Until(() => !TeamForgeHierarchySyncService.IsStopped && TeamForgeHierarchySyncService.SnapshotReady && teammate.IsAnswered, "the Editor to go on by itself");
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(Shared(), Is.EqualTo(rows));
+                Assert.That(GameObject.Find("Mine").GetComponentInChildren<Light>(), Is.Not.Null);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset(cavePath);
                 AssetDatabase.DeleteAsset(AssetDatabase.GetAssetPath(asset));
             }
         }
