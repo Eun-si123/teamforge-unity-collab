@@ -418,6 +418,8 @@ namespace EunSung.TeamForge
         // The Scene has it, or gets it once it can be written. It is what everyone has now.
         private static void AcceptApplied(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed, bool ownPending, bool playEdit, bool isWritten)
         {
+            foreach (var diag in changed) if (diag.ObjectId == message.objectId) UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "DIAG {0} {1} {2} {3}", (ownPending ? "own " : "their ") + message.kind + " " + message.serverRevision, diag.Name, diag.ObjectId, diag.Transform?.LocalRotation + " here " + (TeamForgeObjectIdentity.TryResolveGameObject(diag.ObjectId, out var there) ? there.name + there.transform.localRotation : "-"));
+            foreach (var goneDiag in message.deletedObjectIds) UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log, UnityEngine.LogOption.NoStacktrace, null, "DIAG {0} {1} {2} {3}", (ownPending ? "own" : "their"), "deleted", goneDiag, message.serverRevision);
             var isRenewal = ownPending && message.kind == "delete_object" && IsRetired(message.sceneId, message.objectId);
             var placed = changed.FindAll(row => !Authoritative.TryPeekByKey(Key(row.SceneId, row.ObjectId), out var known) ||
                 known.ParentObjectId != row.ParentObjectId || known.SiblingIndex != row.SiblingIndex);
