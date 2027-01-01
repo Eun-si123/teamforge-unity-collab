@@ -159,8 +159,8 @@ public partial class MainWindow
             or InvalidOperationException or TimeoutException or Win32Exception or ArgumentException)
         {
             if (!IsCurrentUnityOperation(operation)) return;
-            LastOpenedProjectMessage.Text = T("Couldn't safely open that local copy. Show its folder to find your work, or receive the current project with a fresh invite.",
-                "이 로컬 사본을 안전하게 열 수 없습니다. 폴더에서 작업을 확인하거나 새 초대로 현재 프로젝트를 받으세요.");
+            LastOpenedProjectMessage.Text = T("Couldn't safely open that local copy. Show the remembered folder if it still exists, find the moved folder yourself, or receive the current project with a fresh invite.",
+                "이 로컬 사본을 안전하게 열 수 없습니다. 기억된 폴더가 남아 있다면 확인하고, 옮겼다면 직접 찾거나 새 초대로 현재 프로젝트를 받으세요.");
             AppendDiagnostic("remembered_local_open_failed");
         }
         finally { FinishUnityOperation(operation); }

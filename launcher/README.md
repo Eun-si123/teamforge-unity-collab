@@ -11,8 +11,9 @@ when you want to work on the current copy without receiving it again. No invite,
 access code or running Seed is needed. The Launcher checks the stored approval,
 signed current revision, local project identity and exact Editor version. It
 does not restore a session, hand credentials to Unity, change the current
-revision, or replace your edited assets. **Show project folder** remains useful
-if the project has moved or its identity cannot be verified.
+revision, or replace your edited assets. **Show project folder** lets you inspect
+the remembered location if it still exists. If you moved the folder, find it
+at its new location yourself; the Launcher does not search for moved copies.
 
 This is a local launch, not a guarantee that the Editor will make no network
 requests. The Launcher leaves Unity's existing project and user settings alone;

@@ -7,7 +7,7 @@ using TeamForge.Launcher.Core;
 
 internal static partial class UnityLaunchTests
 {
-    private static void CheckRememberedOpen(Fixture f, Action pump, string active, string earlier, JsonElement approved)
+    private static BridgeClient StartRememberedBridge()
     {
         var info = new ProcessStartInfo("node") { UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -17,6 +17,12 @@ internal static partial class UnityLaunchTests
         var runtime = Process.Start(info) ?? throw new InvalidOperationException("Test Guest bridge did not start.");
         var bridge = (BridgeClient)typeof(BridgeClient).GetConstructor(Private, null, new[] { typeof(Process) }, null)!
             .Invoke(new object[] { runtime });
+        return bridge;
+    }
+
+    private static void CheckRememberedOpen(Fixture f, Action pump, string active, string earlier, JsonElement approved)
+    {
+        var bridge = StartRememberedBridge();
         Set(f.Window, "_bridge", bridge);
         Set(f.Window, "_runtimeReady", true);
         Set(f.Window, "_existingVerifiedProject", null);
@@ -61,5 +67,57 @@ internal static partial class UnityLaunchTests
         Click();
         Require(f.Starts == before + 1 && message.Text.Contains(LauncherLanguage.T("No session invitation", "세션 참가 초대")),
             "The remembered signed B must start exactly once, without any Guest credentials.");
+
+        // A new Launcher must recover the preference itself and become ready
+        // through the ordinary bridge health handshake, not injected UI state.
+        f.Wait(bridge.DisposeAsync().AsTask());
+        Set(f.Window, "_bridge", null);
+        var paths = (LauncherUserPaths)Get(f.Window, "_userPaths")!;
+        Require(new LauncherStateStore(paths).Load().LastOpenedProjectPath == active,
+            "The real receive must persist the last opened path to the next Launcher state file.");
+        var scene = Path.Combine(active, "Assets", "Main.unity");
+        File.AppendAllText(scene, "\n# Guest-only edit after last launch\n");
+        var edit = File.ReadAllBytes(scene);
+        var meta = File.ReadAllBytes(scene + ".meta");
+        var proof = System.Text.Json.Nodes.JsonNode.Parse(approved.GetRawText())!.AsObject();
+        proof["sceneHash"] = Hash(edit);
+        var reopened = new TeamForge.Launcher.MainWindow(paths);
+        var closed = false;
+        reopened.Closed += (_, _) => closed = true;
+        var freshOpen = (Button)reopened.FindName("OpenRememberedProjectButton");
+        try
+        {
+            Require(((TextBox)reopened.FindName("LastOpenedProjectPath")).Text == active &&
+                !freshOpen.IsEnabled && Get(reopened, "_pendingAccessCode") is null &&
+                Get(reopened, "_readyProject") is null,
+                "The fresh window must remember only the folder, not a stale launch or credentials.");
+            f.Install(start =>
+            {
+                start.Environment[ExpectedProject] = start.ArgumentList[1];
+                start.Environment[ExpectedOfflineFiles] = proof.ToJsonString();
+                return StartGuestTestChild(start, OfflineFilesVerified);
+            }, reopened);
+            // As in the runtime lifecycle tests, replace only the packaged
+            // verifier seam. Start a fresh real Node bridge and await its health.
+            var initialize = (Task)typeof(TeamForge.Launcher.MainWindow).GetMethod("InitializeRuntimeAsync", Private)!
+                .Invoke(reopened, new object[] { (Func<Task<VerifiedRuntimeLayout>>)(() => Task.FromResult<VerifiedRuntimeLayout>(null!)),
+                    (Func<VerifiedRuntimeLayout, BridgeClient>)(_ => StartRememberedBridge()) })!;
+            f.Wait(initialize);
+            Require(freshOpen.IsEnabled && !((Button)reopened.FindName("OpenUnityButton")).IsEnabled,
+                "The local-open action must become ready without a new invite after startup.");
+            var starts = f.Starts;
+            freshOpen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitUntil(() => Get(reopened, "_unityOperation") is null, pump, "Fresh Launcher local open did not finish.");
+            Require(f.Starts == starts + 1 && !f.TokenSeen && File.ReadAllBytes(scene).SequenceEqual(edit) &&
+                File.ReadAllBytes(scene + ".meta").SequenceEqual(meta) &&
+                ((TextBlock)reopened.FindName("LastOpenedProjectMessage")).Text.Contains(
+                    LauncherLanguage.T("No session invitation", "세션 참가 초대")),
+                "Fresh Launcher must start the exact edited local project without sending credentials or replacing edits.");
+        }
+        finally
+        {
+            reopened.Close();
+            WaitUntil(() => closed, pump, "Fresh Launcher did not finish closing.");
+        }
     }
 }

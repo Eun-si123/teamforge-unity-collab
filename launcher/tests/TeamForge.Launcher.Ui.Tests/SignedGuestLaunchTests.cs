@@ -47,7 +47,9 @@ internal static partial class UnityLaunchTests
         // Use the reviewed Guest result at the same point as the WPF receive
         // completion callback. Only Editor discovery uses the UI test executable.
         ((TextBox)f.Window.FindName("DestinationTextBox")).Text = projects;
-        Set(f.Window, "_userPaths", new LauncherUserPaths(projects, state, Path.Combine(state, "state.json")));
+        var userPaths = new LauncherUserPaths(projects, state, Path.Combine(state, "state.json"));
+        Set(f.Window, "_userPaths", userPaths);
+        Set(f.Window, "_stateStore", new LauncherStateStore(userPaths));
         Set(f.Window, "_pendingAccessCode", null);
         Set(f.Window, "_existingVerifiedProject", null);
         var probes = 0;

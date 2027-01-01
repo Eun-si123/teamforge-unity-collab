@@ -957,7 +957,7 @@ internal static partial class UnityLaunchTests
             _release.Add(() => gate.TrySetResult(value));
             return gate;
         }
-        public void Install(Func<ProcessStartInfo, Process?>? startChild = null)
+        public void Install(Func<ProcessStartInfo, Process?>? startChild = null, MainWindow? window = null)
         {
             var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
             var constructor = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
@@ -970,7 +970,7 @@ internal static partial class UnityLaunchTests
                 if (startChild is not null) return startChild(info);
                 return Process.GetCurrentProcess(); // Stand-in only; no Unity process is launched.
             };
-            Set(Window, "_unityLaunchOperations", constructor.Invoke(new object[]
+            Set(window ?? Window, "_unityLaunchOperations", constructor.Invoke(new object[]
             { ValidateActive, ValidateExisting, FindEditor, VerifyEditor, Refresh, PrepareActive, PrepareExisting, start }));
         }
         private Task Invoke(string method, params object[] args)
