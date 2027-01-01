@@ -13,7 +13,7 @@ namespace EunSung.TeamForge.Tests
     {
         // Put in a new group while this Editor was away, and moved again while that is being shared.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMovedWhileItsNewPlaceIsBeingSharedEndsWhereItWasPut([Values(false, true)] bool selects)
+        [Category("Trial")] public IEnumerator RealServer_WhatIsMovedWhileItsNewPlaceIsBeingSharedEndsWhereItWasPut([Values(false, true)] bool selects)
         {
             const int count = 12;
             using (var live = new SavedSceneSession(() =>
@@ -64,7 +64,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
+        [Category("Trial")] public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
         {
             const int count = 150;
             using (var live = new SavedSceneSession(() =>
