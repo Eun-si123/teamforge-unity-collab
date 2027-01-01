@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
@@ -124,6 +126,45 @@ namespace EunSung.TeamForge
         private static bool IsLeftOfNested(GameObject target) => PrefabUtility.IsPartOfPrefabInstance(target) && LostName.IsMatch(target.name);
 
         private static readonly Regex LostName = new Regex(@"\(Missing Prefab with guid: ([0-9a-f]{32})\)", RegexOptions.CultureInvariant);
+
+        // A broken instance is not shared. Once its Prefab is back it is, and every teammate has it in the file of the
+        // Scene. All give it the same name there, or each would share one of their own.
+        internal static string NameInFile(string fileId)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var name = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(fileId)), 0, 16).Replace("-", string.Empty).ToLowerInvariant();
+                return $"tf:{name.Substring(0, 12)}5{name.Substring(13)}";
+            }
+        }
+
+        // Any other new name is a random GUID, which has a 4 there.
+        private static bool IsNameInFile(string objectId) => TeamForgeHierarchyIdentityRegistry.IsLogicalId(objectId) && objectId[15] == '5';
+
+        private static string TakeNameInFile(string sceneId, GameObject target, string fileId)
+        {
+            if (string.IsNullOrEmpty(fileId) || !PrefabUtility.IsPartOfPrefabInstance(target) || Authoritative.IsTombstoned(sceneId, fileId) ||
+                TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out _)) return null;
+            var name = NameInFile(fileId);
+            return !Authoritative.IsTombstoned(sceneId, name) && !TeamForgeHierarchyIdentityRegistry.TryResolve(name, out _) &&
+                TeamForgeHierarchyIdentityRegistry.BindLogical(name, target) ? name : null;
+        }
+
+        // A teammate's was whole again first.
+        private static void TakeNamesInFile(List<TeamForgeHierarchyState> rows)
+        {
+            HashSet<string> looked = null;
+            foreach (var row in rows)
+            {
+                if (!IsNameInFile(row.ObjectId) || (looked != null && looked.Contains(row.SceneId)) ||
+                    TeamForgeHierarchyIdentityRegistry.TryResolve(row.ObjectId, out _) || !TryFindLoadedScene(row.SceneId, out var scene)) continue;
+                (looked ??= new HashSet<string>(StringComparer.Ordinal)).Add(row.SceneId);
+                var names = new HashSet<string>(rows.ConvertAll(one => one.ObjectId), StringComparer.Ordinal);
+                foreach (var target in ObjectsIn(scene))
+                    if (PrefabUtility.IsPartOfPrefabInstance(target) && TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var fileId) &&
+                        names.Contains(NameInFile(fileId))) TakeNameInFile(row.SceneId, target, fileId);
+            }
+        }
 
         // Nothing of the shared Scenes is missing. What is broken in them was so before.
         private static void NoteNothingMissing()

@@ -644,6 +644,7 @@ namespace EunSung.TeamForge
             _missingSource = default;
             PrefabParts.Sources.Clear();
             PrefabParts.Built.Clear();
+            TakeNamesInFile(rows);
             var parts = new Lazy<Dictionary<string, List<TeamForgeHierarchyState>>>(() => PartsByParent(rows));
             foreach (var row in rows)
             {

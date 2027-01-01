@@ -962,6 +962,52 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Everyone has the broken object in the file of the Scene, and the file of the Prefab reaches them all: each shared one of their own.
+        [UnityTest]
+        public IEnumerator RealServer_ABrokenInstanceWhosePrefabIsBackIsThereOnceForEveryone([Values("here", "teammate", "both")] string first)
+        {
+            GameObject asset = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                asset = SaveTower();
+                new GameObject("Ground");
+                PrefabUtility.InstantiatePrefab(asset).name = "Old";
+            }, delayMilliseconds: 60))
+            {
+                var ids = new Dictionary<string, string>();
+                foreach (var part in GameObject.Find("Old").GetComponentsInChildren<Transform>(true))
+                {
+                    Assert.That(TeamForgeObjectIdentity.TryGetGlobalObjectId(part.gameObject, out var fileId), Is.True);
+                    ids.Add(part.name, TeamForgeHierarchySyncService.NameInFile(fileId));
+                }
+                var copy = AssetDatabase.GetAssetPath(asset);
+                var path = SceneManager.GetActiveScene().path;
+                var teammate = live.Teammate;
+                var place = teammate.PlacementOf("Old", asset, name => ids[name]);
+                var restore = TakeAway(copy);
+                var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-prefab-healed");
+                yield return Until(() => SharedRow(GameObject.Find("Ground")) != null && TeamForgeAssetEditService.IsReady, "the Session");
+                Assert.That(teammate.Rows.Count, Is.EqualTo(1));
+                if (first == "teammate")
+                {
+                    place();
+                    yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that something is missing");
+                }
+                restore();
+                if (first == "both") place();
+                yield return Until(() => !TeamForgeHierarchySyncService.IsStopped && TeamForgeHierarchySyncService.SnapshotReady && teammate.IsAnswered &&
+                    teammate.Rows.Count == ids.Count + 1, "the instance");
+                for (var end = EditorApplication.timeSinceStartup + 2.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                yield return live.UntilSameAsServer(scene);
+                Assert.That(ids.Values, Is.SubsetOf(teammate.Rows.Keys));
+                Assert.That(scene.GetRootGameObjects().Select(root => root.name), Is.EquivalentTo(new[] { "Ground", "Old" }));
+                Assert.That(GameObject.Find("Old").GetComponentInChildren<Light>(), Is.Not.Null);
+                AssetDatabase.DeleteAsset(copy);
+            }
+        }
+
         // What it returns puts the file back, as out of the trash. Unity says what is broken without it.
         private static Action TakeAway(string path)
         {
