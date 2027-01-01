@@ -141,13 +141,15 @@ namespace EunSung.TeamForge
             {
                 var row = rows[index];
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
-                EditorGUILayout.LabelField(row.scenePath, EditorStyles.boldLabel);
+                var key = row.Key;
+                var hasShared = TeamForgeTransformSyncService.TryRecoveryShared(key, out var shared, out var revision);
+                // Unity looks through all that is open for one that is gone, so not for those.
+                EditorGUILayout.LabelField(hasShared && TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null
+                    ? target.name + " · " + row.scenePath : row.scenePath, EditorStyles.boldLabel);
                 EditorGUILayout.LabelField(row.objectId, EditorStyles.wordWrappedMiniLabel);
                 EditorGUILayout.LabelField(row.needsReview ? "Review required" : "Awaiting Coordinator acceptance");
-                var key = row.Key;
                 var desiredPose = Pose(row.desired);
                 EditorGUILayout.LabelField("Local desired: " + desiredPose, EditorStyles.wordWrappedLabel);
-                var hasShared = TeamForgeTransformSyncService.TryRecoveryShared(key, out var shared, out var revision);
                 var sharedPose = Pose(shared);
                 var reviewed = renderedPoses.Matches(index, key, row.scenePath, row.needsReview, desiredPose,
                     hasShared ? sharedPose : null, revision,

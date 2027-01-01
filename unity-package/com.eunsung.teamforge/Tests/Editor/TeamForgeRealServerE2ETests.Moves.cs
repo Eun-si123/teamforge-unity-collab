@@ -156,6 +156,18 @@ namespace EunSung.TeamForge.Tests
                     bool IsTold() => TeamForgeDifferences.Items.Any(item => item.key.StartsWith("draft of ", StringComparison.Ordinal));
                     yield return Until(IsTold, "the notice");
                     Assert.That(IsThereAt(from + 3f), Is.True);
+                    // In another group that position would be another place.
+                    if (!takesIt && from > 0f)
+                    {
+                        var box = new GameObject("Box");
+                        box.transform.localPosition = new Vector3(5f, 0f, 0f);
+                        Undo.RegisterCreatedObjectUndo(box, "Make");
+                        yield return Until(() => SharedRow(box) != null, "the group");
+                        Undo.SetTransformParent(GameObject.Find("Marble").transform, box.transform, "Group");
+                        yield return Until(() => teammate.Rows[id].parentObjectId == SharedRow(box).ObjectId, "the object in it");
+                        Assert.That(TeamForgeTransformSyncService.MoveToRecovery(draft.Key, out var reason), Is.False);
+                        Assert.That(reason, Does.Not.StartWith("Wait for"));
+                    }
                     var isDone = takesIt ? TeamForgeTransformSyncService.MoveToRecovery(draft.Key, out var error) : TeamForgeTransformSyncService.DiscardRecovery(draft.Key, out error);
                     Assert.That(isDone, Is.True, error);
                     Assert.That(IsTold(), Is.False);

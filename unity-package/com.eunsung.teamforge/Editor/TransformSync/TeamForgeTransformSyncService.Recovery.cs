@@ -437,10 +437,19 @@ namespace EunSung.TeamForge
             using (SuppressSelectionLock()) Selection.activeGameObject = target;
             BeginTrackingSelection(false); RaiseChanged(); return true;
         }
+        private static bool IsInAnotherGroup(TeamForgeTransformRecoveryRow row) => row != null && Authority.IsConnected &&
+            TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null && TryGetSceneId(target, out var sceneId) &&
+            Baseline.TryGetCanonicalParentObjectId(sceneId, target, out var parent) && parent != row.parentObjectId;
         // An ordinary move from where it is now: it can be undone, and is shared like any other.
         internal static bool MoveToRecovery(string key, out string error)
         {
-            if (!TryRecoveryTarget(key, out var row, out var target, out _, out _, out error)) return false;
+            if (!TryRecoveryTarget(key, out var row, out var target, out _, out _, out error))
+            {
+                if (IsInAnotherGroup(row)) error = TeamForgeEditorLanguage.T(
+                    "It is in another group now, where that position is another place. Discard this entry, and its next move is shared again.",
+                    "지금은 다른 그룹에 있어서 그 위치가 다른 곳을 뜻해요. 이 기록을 버리면 다음 이동부터 다시 공유돼요.");
+                return false;
+            }
             if (ProtectedConflictKeys.Contains(ObjectKey(row.sceneId, row.objectId)))
             { error = "A teammate moved it too. Choose between the two in the TeamForge window."; return false; }
             if (row.desired.HasRectLayout != target.transform is RectTransform)
