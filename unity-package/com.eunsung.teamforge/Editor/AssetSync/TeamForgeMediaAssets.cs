@@ -115,6 +115,8 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, SharedFile> Shared = new Dictionary<string, SharedFile>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> Stamps = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly HashSet<string> InSession = new HashSet<string>(StringComparer.Ordinal);
+        // The names of pictures and .mtl files that came, for the models that were here before them.
+        private static readonly HashSet<string> NewToModels = new HashSet<string>(StringComparer.Ordinal);
         // Made since this Session began, and not shared yet.
         private static readonly HashSet<string> Fresh = new HashSet<string>(StringComparer.Ordinal);
         // Changed before TeamForge had read what they were.
@@ -249,6 +251,7 @@ namespace EunSung.TeamForge
             Shared.Clear();
             Stamps.Clear();
             InSession.Clear();
+            NewToModels.Clear();
             Fresh.Clear();
             Unknown.Clear();
             Changed.Clear();
@@ -300,6 +303,7 @@ namespace EunSung.TeamForge
             public List<string> stamped = new List<string>();
             public List<string> stamps = new List<string>();
             public List<string> inSession = new List<string>();
+            public List<string> newToModels = new List<string>();
             public List<string> fresh = new List<string>();
             public List<string> unknown = new List<string>();
             public List<string> changed = new List<string>();
@@ -332,6 +336,7 @@ namespace EunSung.TeamForge
             kept.stamped.AddRange(Stamps.Keys);
             kept.stamps.AddRange(Stamps.Values);
             kept.inSession.AddRange(InSession);
+            kept.newToModels.AddRange(NewToModels);
             kept.fresh.AddRange(Fresh);
             kept.unknown.AddRange(Unknown);
             kept.changed.AddRange(Changed);
@@ -359,6 +364,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < kept.takenBack.Count; index++) TakenBack[kept.takenBack[index]] = kept.takenBackHashes[index];
             for (var index = 0; index < kept.stamped.Count; index++) Stamps[kept.stamped[index]] = kept.stamps[index];
             InSession.UnionWith(kept.inSession);
+            if (kept.newToModels != null) NewToModels.UnionWith(kept.newToModels);
             Fresh.UnionWith(kept.fresh);
             Unknown.UnionWith(kept.unknown);
             Changed.UnionWith(kept.changed);
@@ -524,6 +530,7 @@ namespace EunSung.TeamForge
                 _nextMessage = now + (limit > 0 ? Math.Max(0.05, (TeamForgeConnectionService.HasRoomForFiles ? 3.0 : 6.0) / limit) : 0.1);
             }
             Import(now);
+            ImportModelsAgain();
             if (!_isReleaseDue) return;
             _isReleaseDue = false;
             TeamForgeNewAssets.MediaSettled();

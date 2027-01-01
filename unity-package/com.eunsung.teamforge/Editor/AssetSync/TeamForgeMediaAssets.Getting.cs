@@ -293,7 +293,10 @@ namespace EunSung.TeamForge
                 }
             }
             finally { Importing.Clear(); }
-            ImportModelsAgain(written);
+            // A model uses the picture itself, so only a new one matters. What an .mtl file says is in the imported model.
+            foreach (var wanted in written)
+                if (TeamForgeMediaFiles.IsPicture(wanted.File.path) ? wanted.Own == null : TeamForgeMediaFiles.IsColors(wanted.File.path))
+                    NewToModels.Add(Path.GetFileName(wanted.File.path));
             var done = EditorApplication.timeSinceStartup;
             _nextImportWhileMoreComes = done + Math.Min(LongestImportPause, (done - now) * WorkPerImport);
             foreach (var wanted in written)
@@ -335,15 +338,17 @@ namespace EunSung.TeamForge
                 $"팀원의 '{path}'은(는) 아직 들어오지 않았습니다. 이런 파일을 읽는 Unity 패키지가 내 프로젝트에 없습니다. 이 창에 '나도 맞추기'가 있으면 누르고, 없으면 Package Manager에서 설치하세요. 그러면 저절로 들어옵니다.");
         }
 
-        // A model can be here before its pictures, or the .mtl file with its colors. Unity imported it without them then.
-        private static void ImportModelsAgain(List<Wanted> written)
+        // A model can be here before its pictures, or the .mtl file with its colors. Unity imported it
+        // without them then. Once for all that come together, as this reads every model of the Session.
+        private static void ImportModelsAgain()
         {
+            if (NewToModels.Count == 0 || GUIUtility.hotControl != 0 || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+            foreach (var wanted in ToGet.Values)
+                if (!wanted.HasContents && (TeamForgeMediaFiles.IsPicture(wanted.File.path) || TeamForgeMediaFiles.IsColors(wanted.File.path))) return;
             var names = new List<byte[]>();
-            // A model uses the picture itself, so only a new one matters. What an .mtl file says is in the imported model.
-            foreach (var wanted in written)
-                if (TeamForgeMediaFiles.IsPicture(wanted.File.path) ? wanted.Own == null : TeamForgeMediaFiles.IsColors(wanted.File.path))
-                    names.Add(Encoding.UTF8.GetBytes(Path.GetFileName(wanted.File.path)));
-            if (names.Count == 0) return;
+            foreach (var name in NewToModels) names.Add(Encoding.UTF8.GetBytes(name));
+            NewToModels.Clear();
             bool NamesOne(string path)
             {
                 if (new FileInfo(path).Length > MaximumNamingBytes) return false;
