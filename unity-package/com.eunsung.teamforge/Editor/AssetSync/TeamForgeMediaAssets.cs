@@ -174,6 +174,8 @@ namespace EunSung.TeamForge
 
         // Teammates have it, in this version or in an earlier one.
         internal static bool IsShared(string guid) => Shared.ContainsKey(guid);
+        // Made in this Session, and no teammate has it or is about to.
+        internal static bool IsUnshared(string guid) => Fresh.Contains(guid) && !Shared.ContainsKey(guid) && !ToGet.ContainsKey(guid) && _sent?.Guid != guid;
         // To teammates, or a newer one of theirs to here.
         internal static bool IsOnItsWay(string guid) => ToGet.ContainsKey(guid) || Changed.Contains(guid) || Noted.Contains(guid) ||
             _sent?.Guid == guid || ToSend.Exists(file => file.Guid == guid);

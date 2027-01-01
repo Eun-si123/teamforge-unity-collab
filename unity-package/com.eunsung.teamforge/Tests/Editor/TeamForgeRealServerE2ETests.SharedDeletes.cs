@@ -298,6 +298,43 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Found by two Editors at work. Nobody else had it yet, and then it was never shared.
+        [UnityTest]
+        public IEnumerator RealServer_ANewFileThatIsOutOfTheTrashAgainIsShared([Values(".prefab", ".mat", ".txt")] string kind)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-new-trash");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var path = $"{TemporaryFolder}/{Guid.NewGuid():N}{kind}";
+                if (kind == ".prefab")
+                {
+                    var tower = new GameObject("Tower");
+                    PrefabUtility.SaveAsPrefabAsset(tower, path);
+                    UnityEngine.Object.DestroyImmediate(tower);
+                }
+                else if (kind == ".mat") AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")), path);
+                else
+                {
+                    File.WriteAllText(path, "notes");
+                    AssetDatabase.ImportAsset(path);
+                }
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                var restore = PutInTrash(path);
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                bool Has() => teammate.Files.Exists(file => file.asset.StartsWith(guid, StringComparison.Ordinal)) || teammate.ContentsOf(guid) != null;
+                Assert.That(Has(), Is.False, "It was deleted before it was sent.");
+                restore();
+                yield return Until(() => Has() && !TeamForgeNewAssets.HasUnsent, "the file");
+                Assert.That(TeamForgeNewAssets.IsOnlyHere(guid), Is.False);
+                Assert.That(teammate.Deletes, Is.Empty);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
         {
