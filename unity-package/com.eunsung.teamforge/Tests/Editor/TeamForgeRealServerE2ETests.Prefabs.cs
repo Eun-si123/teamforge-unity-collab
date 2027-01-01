@@ -993,6 +993,7 @@ namespace EunSung.TeamForge.Tests
                 yield return live.JoinTeammate();
                 yield return live.Connect("ci-prefab-healed");
                 yield return Until(() => SharedRow(GameObject.Find("Ground")) != null && TeamForgeAssetEditService.IsReady, "the Session");
+                teammate.SceneId = SharedRow(GameObject.Find("Ground")).SceneId;
                 Assert.That(teammate.Rows.Count, Is.EqualTo(1));
                 if (first == "teammate")
                 {
@@ -1008,6 +1009,8 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(ids.Values, Is.SubsetOf(teammate.Rows.Keys));
                 Assert.That(scene.GetRootGameObjects().Select(root => root.name), Is.EquivalentTo(new[] { "Ground", "Old" }));
                 Assert.That(GameObject.Find("Old").GetComponentInChildren<Light>(), Is.Not.Null);
+                // This Editor can have been first.
+                Assert.That(teammate.Refusals.FindAll(refusal => !refusal.StartsWith("object_exists")), Is.Empty);
                 AssetDatabase.DeleteAsset(copy);
             }
         }
