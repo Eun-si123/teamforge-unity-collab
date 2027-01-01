@@ -266,7 +266,7 @@ namespace EunSung.TeamForge.Tests
 
         // In the file of the Scene, or placed since it was saved.
         [UnityTest]
-        public IEnumerator RealServer_TheListOfDeletedFilesSaysWhatTheSceneUses()
+        [Category("Trial")] public IEnumerator RealServer_TheListOfDeletedFilesSaysWhatTheSceneUses()
         {
             string prefab = null, paint = null, notes = null;
             using (var live = new SavedSceneSession(() =>

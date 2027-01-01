@@ -53,7 +53,7 @@ namespace EunSung.TeamForge.Tests
 
         // With any other meta the file would be one of no kind here, and that would go to everyone later.
         [UnityTest]
-        public IEnumerator RealServer_AModelWaitsForThePackageThatReadsIt()
+        [Category("Trial")] public IEnumerator RealServer_AModelWaitsForThePackageThatReadsIt()
         {
             const string script = "715df9372183c47e389bb6e19fbc3b52";
             if (AssetDatabase.GUIDToAssetPath(script).Length != 0) Assert.Ignore("This Project has the package.");

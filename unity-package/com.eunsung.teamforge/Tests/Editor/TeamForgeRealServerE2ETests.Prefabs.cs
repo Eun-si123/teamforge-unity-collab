@@ -704,7 +704,7 @@ namespace EunSung.TeamForge.Tests
         // Deleted here while a teammate places an instance of it. A model that needs a package only
         // teammates have is the same. It goes on by itself once the file is there.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "inside")] string kind)
+        [Category("Trial")] public IEnumerator RealServer_WhatIsMissingHereIsNamedAndSharingGoesOnOnceItIsBack([Values("placed", "placed live", "inside")] string kind)
         {
             GameObject asset = null, outer = null;
             using (var live = new SavedSceneSession(() =>
@@ -751,7 +751,7 @@ namespace EunSung.TeamForge.Tests
 
         // Unity leaves one broken object for each. Teammates lost their instances with that, and everything in them.
         [UnityTest]
-        public IEnumerator RealServer_WhoDeletesAPrefabInUseDoesNotDeleteItsInstances([Values] bool isPlacedNow, [Values] bool isAway, [Values] bool isMeant)
+        [Category("Trial")] public IEnumerator RealServer_WhoDeletesAPrefabInUseDoesNotDeleteItsInstances([Values] bool isPlacedNow, [Values] bool isAway, [Values] bool isMeant)
         {
             GameObject asset = null;
             using (var live = new SavedSceneSession(() =>
