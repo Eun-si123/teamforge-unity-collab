@@ -21,6 +21,10 @@
       <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../project-peer/src/constants.mjs" />
       <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../windows-private-storage-node-cross.mjs" />
       <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../release-contract.json" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../project-peer/src/process-bound-lock.mjs" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../project-peer/src/errors.mjs" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../../../project-peer/src/exact-keys.mjs" />
+      <PrivateStorageHelperFiles Include="$(MSBuildThisFileDirectory)../windows-activation-lock-cross.mjs" />
     </ItemGroup>
     <Copy SourceFiles="@(PrivateStorageHelperFiles)" DestinationFolder="$(TargetDir)private-storage-helper" />
   </Target>

@@ -19,9 +19,16 @@ if (Environment.GetEnvironmentVariable("TF_SIGNED_CROSS_CHILD") is not null)
     return;
 }
 
+if (args is ["--activation-lock-fixture", var activationFixtureRoot])
+{
+    Environment.ExitCode = await WindowsActivationLockTests.RunChildAsync(activationFixtureRoot);
+    return;
+}
+
 if (args is ["--private-storage-node-cross"])
 {
     await WindowsPrivateStorageProtocolTests.RunNodeCrossAsync();
+    await WindowsActivationLockTests.RunNodeCrossAsync();
     return;
 }
 
