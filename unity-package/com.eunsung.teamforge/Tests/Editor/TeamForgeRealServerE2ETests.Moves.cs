@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -10,6 +11,58 @@ namespace EunSung.TeamForge.Tests
     // Moves that the selection does not tell about, or that are too many to lock together (#1143).
     public sealed partial class TeamForgeRealServerE2ETests
     {
+        // Put in a new group while this Editor was away, and moved again while that is being shared.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsMovedWhileItsNewPlaceIsBeingSharedEndsWhereItWasPut([Values(false, true)] bool selects)
+        {
+            const int count = 12;
+            using (var live = new SavedSceneSession(() =>
+            {
+                for (var index = 0; index < count; index++) new GameObject("Pebble " + index);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-moved-in-new-group");
+                var pebbles = new GameObject[count];
+                for (var index = 0; index < count; index++) pebbles[index] = GameObject.Find("Pebble " + index);
+                yield return Until(() => Array.TrueForAll(pebbles, pebble => SharedRow(pebble) != null) && teammate.Rows.Count == count, "the saved Scene to be shared");
+                var ids = Array.ConvertAll(pebbles, pebble => SharedRow(pebble).ObjectId);
+                void Move(int index, float z)
+                {
+                    Undo.RecordObject(pebbles[index].transform, "Move");
+                    pebbles[index].transform.localPosition = new Vector3(index, 0f, z);
+                    Undo.FlushUndoRecordObjects();
+                }
+                for (var round = 1; round <= 8; round++)
+                {
+                    for (var index = 0; index < count; index++) Move(index, round * 10f);
+                    // Some of these are answered before the connection ends, some are not.
+                    for (var end = EditorApplication.timeSinceStartup + round % 4 * 0.1; EditorApplication.timeSinceStartup < end;) yield return null;
+                    yield return live.Drop();
+                    var group = new GameObject("Group " + round);
+                    Undo.RegisterCreatedObjectUndo(group, "Group");
+                    foreach (var pebble in pebbles) Undo.SetTransformParent(pebble.transform, group.transform, "Group");
+                    Undo.FlushUndoRecordObjects();
+                    yield return null;
+                    yield return live.Connect("ci-moved-in-new-group");
+                    for (var step = 0; step < 2 * count; step++)
+                    {
+                        if (selects) Selection.activeGameObject = pebbles[step % count];
+                        Move(step % count, round * 10f + 1f + step / count);
+                        for (var end = EditorApplication.timeSinceStartup + 0.05; EditorApplication.timeSinceStartup < end;) yield return null;
+                    }
+                    Selection.activeObject = null;
+                    string Left() => string.Join(", ", ids.Where((id, index) => Mathf.Abs(teammate.Rows[id].localPosition.z - round * 10f - 2f) > 0.01f)
+                        .Select(id => $"{teammate.Rows[id].name} at {teammate.Rows[id].localPosition.z}"));
+                    for (var end = EditorApplication.timeSinceStartup + 20; Left().Length != 0 && EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(Left(), Is.Empty, "round " + round);
+                }
+                yield return live.UntilSameAsServer(pebbles[0].scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
         {
