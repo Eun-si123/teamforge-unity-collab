@@ -9,6 +9,8 @@ namespace EunSung.TeamForge
     // Some scripts make objects that Unity never saves, such as the parts of a
     // TextMesh Pro text that uses a second font (#1143). Every Editor makes its
     // own, so they are not shared, and nothing here counts them as siblings.
+    // The same goes for what is left of an instance whose Prefab was lost before the Session: Unity
+    // gives it no identity, and everyone with this Scene has it.
     public static partial class TeamForgeHierarchySyncService
     {
         private static class Generated
@@ -16,6 +18,7 @@ namespace EunSung.TeamForge
             // By what they are in, for those with one among their children or root objects.
             private static readonly Dictionary<Transform, List<Transform>> Parents = new Dictionary<Transform, List<Transform>>();
             private static readonly Dictionary<Scene, List<Transform>> Scenes = new Dictionary<Scene, List<Transform>>();
+            private static readonly HashSet<Transform> Broken = new HashSet<Transform>();
             private static readonly List<Transform> Buffer = new List<Transform>();
             private static bool _isCurrent;
 
@@ -32,7 +35,12 @@ namespace EunSung.TeamForge
                 }
             }
 
-            internal static bool Is(Transform target) => (target.gameObject.hideFlags & HideFlags.DontSaveInEditor) != 0;
+            internal static bool Is(Transform target) => IsUnsaved(target) || (IsAny && Broken.Contains(target));
+
+            private static bool IsUnsaved(Transform target) => (target.gameObject.hideFlags & HideFlags.DontSaveInEditor) != 0;
+
+            private static bool IsBroken(GameObject target) => PrefabUtility.IsPrefabAssetMissing(target) &&
+                !TeamForgeHierarchyIdentityRegistry.TryGetLogicalId(target, out _) && !TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out _);
 
             internal static bool IsAmongChildrenOf(Transform parent, Scene scene) => IsAny && (parent != null ? Parents.ContainsKey(parent) : Scenes.ContainsKey(scene));
 
@@ -59,6 +67,7 @@ namespace EunSung.TeamForge
                 _isCurrent = true;
                 Parents.Clear();
                 Scenes.Clear();
+                Broken.Clear();
                 for (var index = 0; index < SceneManager.sceneCount; index++)
                 {
                     var scene = SceneManager.GetSceneAt(index);
@@ -68,7 +77,11 @@ namespace EunSung.TeamForge
                         root.GetComponentsInChildren(true, Buffer);
                         foreach (var target in Buffer)
                         {
-                            if (!Is(target)) continue;
+                            if (!IsUnsaved(target))
+                            {
+                                if (!IsBroken(target.gameObject)) continue;
+                                Broken.Add(target);
+                            }
                             List<Transform> made;
                             if (target.parent == null)
                             {

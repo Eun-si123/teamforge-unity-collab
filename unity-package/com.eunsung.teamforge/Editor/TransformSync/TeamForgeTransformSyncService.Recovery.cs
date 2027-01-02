@@ -277,6 +277,8 @@ namespace EunSung.TeamForge
         }
         private static void ObserveRecoveryTransform(TransformAppliedMessage message, TeamForgeTransformState state)
         {
+            // It was moved again.
+            TeamForgeAssetEditService.TakeBack("move " + ObjectKey(message.sceneId, message.objectId));
             if (!TeamForgeConnectionService.DurableSessionRecoveryAvailable) return;
             var key = ObjectKey(message.sceneId, message.objectId);
             if (!RecoveryShared.TryGetValue(key, out var shared))
@@ -391,7 +393,9 @@ namespace EunSung.TeamForge
         private static bool TryRecoveryTarget(string key, out TeamForgeTransformRecoveryRow row, out GameObject target,
             out TeamForgeTransformState shared, out long revision, out string error)
         {
-            target = null; shared = null; revision = 0; error = "Wait for the current durable Session, approved Project source and full Scene snapshots. A different source or Session requires separate review.";
+            target = null; shared = null; revision = 0; error = TeamForgeEditorLanguage.T(
+                "Wait for the current durable Session, approved Project source and full Scene snapshots. A different source or Session requires separate review.",
+                "같은 Session에 접속하고 그 Scene을 연 다음, 공유 준비가 끝나면 다시 눌러 주세요.");
             if (!_transformRecovery.TryGet(key, out row) || !Authority.IsConnected || !Authority.TransformSyncAvailable ||
                 !TeamForgeConnectionService.DurableSessionRecoveryAvailable || !TeamForgeHierarchySyncService.SnapshotReady ||
                 !TryRecoveryShared(key, out shared, out revision) ||
@@ -434,6 +438,36 @@ namespace EunSung.TeamForge
             RecoverableTransformConflicts.Remove(row.sceneId, row.objectId);
             using (SuppressSelectionLock()) Selection.activeGameObject = target;
             BeginTrackingSelection(false); RaiseChanged(); return true;
+        }
+        private static bool IsInAnotherGroup(TeamForgeTransformRecoveryRow row) => row != null && Authority.IsConnected &&
+            TeamForgeObjectIdentity.TryResolveGameObject(row.objectId, out var target) && target != null && TryGetSceneId(target, out var sceneId) &&
+            Baseline.TryGetCanonicalParentObjectId(sceneId, target, out var parent) && parent != row.parentObjectId;
+        // An ordinary move from where it is now: it can be undone, and is shared like any other.
+        internal static bool MoveToRecovery(string key, out string error)
+        {
+            if (!TryRecoveryTarget(key, out var row, out var target, out _, out _, out error))
+            {
+                if (IsInAnotherGroup(row)) error = TeamForgeEditorLanguage.T(
+                    "It is in another group now, where that position is another place. Discard this entry, and its next move is shared again.",
+                    "지금은 다른 그룹에 있어서 그 위치가 다른 곳을 뜻해요. 이 기록을 버리면 다음 이동부터 다시 공유돼요.");
+                return false;
+            }
+            if (ProtectedConflictKeys.Contains(ObjectKey(row.sceneId, row.objectId)))
+            {
+                error = TeamForgeEditorLanguage.T("A teammate moved it too. Choose between the two in the TeamForge window.", "팀원도 이 오브젝트를 옮겼어요. TeamForge 창에서 둘 중 하나를 골라 주세요.");
+                return false;
+            }
+            if (row.desired.HasRectLayout != target.transform is RectTransform)
+            {
+                error = TeamForgeEditorLanguage.T("It is no longer the same kind of object.", "이제 다른 종류의 오브젝트예요. 이 기록은 버려 주세요.");
+                return false;
+            }
+            if (!DiscardRecovery(key, out error)) return false;
+            Undo.RecordObject(target.transform, "Move to Preserved Pose");
+            row.desired.WritePose(target.transform);
+            if (PrefabUtility.IsPartOfPrefabInstance(target)) PrefabUtility.RecordPrefabInstancePropertyModifications(target.transform);
+            KeptPoses.Moved.Add(target);
+            return true;
         }
         internal static bool ResubmitRecovery(string key, long reviewedRevision, out string error)
         {
@@ -485,7 +519,8 @@ namespace EunSung.TeamForge
         {
             if (_transformRecovery.TryGet(key, out var row) && HasPendingTransformForObject(row.sceneId, row.objectId))
             { error = "Wait for the pending result or disconnect before discarding its recovery intent."; return false; }
-            var removed = _transformRecovery.Remove(key, out error); RaiseChanged(); return removed;
+            var removed = _transformRecovery.Remove(key, out error);
+            RaiseChanged(); return removed;
         }
         internal static bool ExportRecovery(string path, out string error)
         {

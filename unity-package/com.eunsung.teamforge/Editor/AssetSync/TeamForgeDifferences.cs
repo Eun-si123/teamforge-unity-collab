@@ -53,7 +53,7 @@ namespace EunSung.TeamForge
             if (Listed.Count != 0 && Listed.RemoveAll(item => item.key == key) != 0) Tell();
         }
 
-        // An object is gone, and with it all that was said of its Components.
+        // An object is gone, and with it all that was said of it and its Components.
         internal static void RemoveOf(string part)
         {
             if (Listed.Count != 0 && Listed.RemoveAll(item => item.key.Contains(part)) != 0) Tell();

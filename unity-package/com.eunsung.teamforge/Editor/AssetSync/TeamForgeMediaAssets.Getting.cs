@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
@@ -133,10 +134,17 @@ namespace EunSung.TeamForge
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
         }
 
+        // What the user changed meanwhile does not wait for it any more either.
+        private static void NoLongerGet(string guid)
+        {
+            ToGet.Remove(guid);
+            TeamForgeAssetEditService.TakeBack("script " + guid);
+        }
+
         private static void GiveUp(Wanted wanted, string reason)
         {
             if (!IsCurrent(wanted)) return;
-            ToGet.Remove(wanted.File.asset);
+            NoLongerGet(wanted.File.asset);
             Remove(wanted);
             TeamForgeDifferences.Warn(wanted.File.asset, $"A teammate's '{wanted.File.path}' could not be added: {reason}. You get it with the next Project Baseline.",
                 $"팀원의 '{wanted.File.path}'을(를) 넣지 못했습니다. Host가 Project를 다시 올리면 받을 수 있습니다.");
@@ -230,7 +238,10 @@ namespace EunSung.TeamForge
             if (now < _nextImportWhileMoreComes)
                 foreach (var wanted in ToGet.Values) if (!wanted.HasContents && !IsUpToUser(wanted)) return;
             var ready = new List<Wanted>();
-            foreach (var wanted in ToGet.Values) if (wanted.HasContents && !HasUnsavedChanges(wanted)) ready.Add(wanted);
+            foreach (var wanted in ToGet.Values)
+                if (!wanted.HasContents) continue;
+                else if (LacksPackage(wanted)) TellOfPackage(wanted);
+                else if (!HasUnsavedChanges(wanted)) ready.Add(wanted);
             // Scripts use each other, so all that were taken come together and compile once.
             foreach (var wanted in ToGet.Values)
             {
@@ -264,7 +275,7 @@ namespace EunSung.TeamForge
             {
                 var guid = wanted.File.asset;
                 Importing.Add(guid);
-                ToGet.Remove(guid);
+                NoLongerGet(guid);
                 TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
                 Changed.Remove(guid);
                 Fresh.Remove(guid);
@@ -289,17 +300,31 @@ namespace EunSung.TeamForge
                 }
             }
             finally { Importing.Clear(); }
+            // A model uses the picture itself, so only a new one matters. What an .mtl file says is in the imported model.
+            foreach (var wanted in written)
+                if (TeamForgeMediaFiles.IsPicture(wanted.File.path) ? wanted.Own == null : TeamForgeMediaFiles.IsColors(wanted.File.path))
+                    NewToModels.Add(Path.GetFileName(wanted.File.path));
             var done = EditorApplication.timeSinceStartup;
             _nextImportWhileMoreComes = done + Math.Min(LongestImportPause, (done - now) * WorkPerImport);
             foreach (var wanted in written)
             {
+                var guid = wanted.File.asset;
+                if (wanted.Merged != null) Shared[guid].HasBase = TryKeepBase(BaseOf(guid), PartOf(wanted));
                 Remove(wanted);
                 // Unity did not take it.
-                if (!TeamForgeNewAssets.IsHere(wanted.File.asset)) continue;
-                var path = AssetDatabase.GUIDToAssetPath(wanted.File.asset);
-                Stamps[wanted.File.asset] = TeamForgeMediaFiles.StampOf(path);
-                Shared[wanted.File.asset].Here = TeamForgeMediaFiles.HashOf(wanted.File.sha256, TeamForgeMediaFiles.ReadMeta(path));
-                KeepBase(wanted.File.asset, path, Stamps[wanted.File.asset]);
+                if (!TeamForgeNewAssets.IsHere(guid)) continue;
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                Stamps[guid] = TeamForgeMediaFiles.StampOf(path);
+                Shared[guid].Here = TeamForgeMediaFiles.HashOf(wanted.File.sha256, TeamForgeMediaFiles.ReadMeta(path));
+                if (wanted.Merged == null) KeepBase(guid, path, Stamps[guid]);
+                else
+                {
+                    // It differs from what everyone has, so it is sent like any other change.
+                    Changed.Add(guid);
+                    ToRead.Insert(0, guid);
+                    TeamForgeNewAssets.SetOnlyHere(guid, true);
+                    TeamForgeTeammateNews.TellMerged(path);
+                }
             }
             // Saved like any other change, so that everyone gets the work of both.
             foreach (var wanted in written)
@@ -308,6 +333,56 @@ namespace EunSung.TeamForge
             if (isModelReplaced) TeamForgeHierarchySyncService.NoteTeammatesPrefab();
             TeamForgeSceneEnvironment.ShowBakedAgain(paths);
             if (paths.Count != 0) TeamForgeDiagnostics.Info($"Added or updated {paths.Count} asset(s) from a teammate: {string.Join(", ", paths)}");
+        }
+
+        private static void TellOfPackage(Wanted wanted)
+        {
+            if (wanted.IsToldOfPackage) return;
+            wanted.IsToldOfPackage = true;
+            var path = PlaceOf(wanted);
+            TeamForgeDifferences.Warn(wanted.File.asset,
+                $"A teammate's '{path}' is not in your Project yet, because the Unity package that reads such files is not. It comes by itself once you have the package: press 'Do the same here' if this window shows it, or install it in the Package Manager.",
+                $"팀원의 '{path}'은(는) 아직 들어오지 않았습니다. 이런 파일을 읽는 Unity 패키지가 내 프로젝트에 없습니다. 이 창에 '나도 맞추기'가 있으면 누르고, 없으면 Package Manager에서 설치하세요. 그러면 저절로 들어옵니다.");
+        }
+
+        // A model can be here before its pictures, or the .mtl file with its colors. Unity imported it
+        // without them then. Once for all that come together, as this reads every model of the Session.
+        private static void ImportModelsAgain()
+        {
+            if (NewToModels.Count == 0 || GUIUtility.hotControl != 0 || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+            foreach (var wanted in ToGet.Values)
+                if (!wanted.HasContents && (TeamForgeMediaFiles.IsPicture(wanted.File.path) || TeamForgeMediaFiles.IsColors(wanted.File.path))) return;
+            var names = new List<byte[]>();
+            foreach (var name in NewToModels) names.Add(Encoding.UTF8.GetBytes(name));
+            NewToModels.Clear();
+            bool NamesOne(string path)
+            {
+                if (new FileInfo(path).Length > MaximumNamingBytes) return false;
+                var contents = File.ReadAllBytes(path);
+                return names.Exists(name => contents.AsSpan().IndexOf(name) >= 0);
+            }
+            try
+            {
+                var (models, colors) = (new List<(string Guid, string Path)>(), new List<string>());
+                foreach (var guid in InSession)
+                {
+                    var path = AssetDatabase.GUIDToAssetPath(guid);
+                    if (!TeamForgeNewAssets.IsHere(guid)) continue;
+                    if (TeamForgeMediaFiles.NamesOthers(path)) models.Add((guid, path));
+                    else if (TeamForgeMediaFiles.IsColors(path)) colors.Add(path);
+                }
+                // An .obj only names its .mtl file, and that one names the pictures.
+                foreach (var path in colors) if (NamesOne(path)) names.Add(Encoding.UTF8.GetBytes(Path.GetFileName(path)));
+                foreach (var (guid, path) in models)
+                {
+                    if ((AssetImporter.GetAtPath(path) is { } importer && EditorUtility.IsDirty(importer)) || !NamesOne(path)) continue;
+                    Importing.Add(guid);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
+            finally { Importing.Clear(); }
         }
 
         // Unity would ask what to do with them. An object that waits for a model cannot wait longer.
@@ -386,10 +461,14 @@ namespace EunSung.TeamForge
             if (wanted.SafeStamp != own.Stamp && !(isFont && !TeamForgeFontAssets.IsBaked(here)) && IsChangedHere(wanted))
             {
                 // Only from the version that the teammate began with. Another one was different here before the Session.
-                wanted.Painted = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase &&
-                    (shared.IsInStep || Array.IndexOf(file.replaces ?? Array.Empty<string>(), shared.Hash) >= 0)
-                    ? TeamForgeTerrainMerge.Find(BaseOf(file.asset), AssetDatabase.LoadMainAssetAtPath(here), PartOf(wanted)) : null;
-                if (wanted.Painted == null || wanted.Painted.HasOverlap) TeamForgeNewAssets.KeepCopy(here, copy =>
+                var hasBase = Shared.TryGetValue(file.asset, out var shared) && shared.HasBase && File.Exists(BaseOf(file.asset)) &&
+                    (shared.IsInStep || Array.IndexOf(file.replaces ?? Array.Empty<string>(), shared.Hash) >= 0);
+                var isText = TeamForgeTextMerge.Takes(here);
+                wanted.Merged = hasBase && isText && own.Sha256 != file.sha256
+                    ? TeamForgeTextMerge.Merge(File.ReadAllBytes(BaseOf(file.asset)), File.ReadAllBytes(here), File.ReadAllBytes(PartOf(wanted))) : null;
+                if (wanted.Merged != null) wanted.MergedMeta = OnlyMineHasOtherSettings(wanted, shared) ? own.Meta : wanted.Meta;
+                wanted.Painted = hasBase && !isText ? TeamForgeTerrainMerge.Find(BaseOf(file.asset), AssetDatabase.LoadMainAssetAtPath(here), PartOf(wanted)) : null;
+                if (wanted.Merged == null && (wanted.Painted == null || wanted.Painted.HasOverlap)) TeamForgeNewAssets.KeepCopy(here, copy =>
                 {
                     // As text: two scripts with the same class would not compile.
                     if (!isCode) File.WriteAllText(copy + ".meta", own.Meta.Replace("guid: " + file.asset, "guid: " + Guid.NewGuid().ToString("N")));
@@ -397,20 +476,33 @@ namespace EunSung.TeamForge
                     AssetDatabase.ImportAsset(copy);
                 }, isCode ? ".txt" : string.Empty);
             }
+            else if (wanted.SafeStamp != own.Stamp) wanted.Merged = null;
             wanted.SafeStamp = own.Stamp;
-            if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
-            if (own.Meta != wanted.Meta) File.WriteAllText(here + ".meta", wanted.Meta);
+            if (wanted.Merged != null) Put(temporary => File.WriteAllBytes(temporary, wanted.Merged), here);
+            else if (own.Sha256 != file.sha256) Put(PartOf(wanted), here);
+            var meta = wanted.Merged != null ? wanted.MergedMeta : wanted.Meta;
+            if (own.Meta != meta) File.WriteAllText(here + ".meta", meta);
             paths.Add(here);
             return true;
         }
 
+        // Such as when a script runs before others, or a label. With both, theirs count, as they do without a merge.
+        private static bool OnlyMineHasOtherSettings(Wanted wanted, SharedFile shared)
+        {
+            using var before = File.OpenRead(BaseOf(wanted.File.asset));
+            var sha256 = TeamForgeMediaFiles.Sha256Of(before);
+            return TeamForgeMediaFiles.HashOf(sha256, wanted.Meta) == shared.Hash && TeamForgeMediaFiles.HashOf(sha256, wanted.Own.Meta) != shared.Here;
+        }
+
         // Nobody is left with half of a file when the disk is full. Unity does not look at a .tmp file.
-        private static void Put(string contents, string path)
+        private static void Put(string contents, string path) => Put(temporary => File.Copy(contents, temporary, true), path);
+
+        private static void Put(Action<string> write, string path)
         {
             var temporary = path + ".tmp";
             try
             {
-                File.Copy(contents, temporary, true);
+                write(temporary);
                 if (File.Exists(path)) File.Delete(path);
                 File.Move(temporary, path);
             }

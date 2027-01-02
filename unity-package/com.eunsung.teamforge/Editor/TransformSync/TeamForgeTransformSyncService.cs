@@ -1024,6 +1024,7 @@ namespace EunSung.TeamForge
                 }
                 SendLockReleaseFor(_selectedSceneId, _selectedObjectId, leavingSelection: true);
             }
+            NoteUnsentMove();
             ResetSelectionTracking();
         }
 

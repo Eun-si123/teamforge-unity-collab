@@ -46,7 +46,7 @@ namespace EunSung.TeamForge
             AssemblyReloadEvents.beforeAssemblyReload += KeepForReload;
             AssemblyReloadEvents.afterAssemblyReload += RestoreAfterReload;
             EditorSceneManager.sceneClosing += (scene, _) => SceneRead(scene);
-            EditorSceneManager.sceneOpened += (scene, _) => SceneSaved(scene);
+            EditorSceneManager.sceneOpened += (scene, _) => SceneSaved(scene, id => false);
             // What is there now was there before anything that is dragged in later.
             EditorApplication.delayCall += () =>
             {
@@ -153,9 +153,15 @@ namespace EunSung.TeamForge
         }
 
         // Each has its identity from the file now, and no new object gets it before the next look.
-        internal static void SceneSaved(Scene scene)
+        // One that was deleted here keeps its own for as long as the Session has it, or the next
+        // new object could get that and be taken for it.
+        internal static void SceneSaved(Scene scene, Func<string, bool> isShared)
         {
+            var waiting = new List<KeyValuePair<string, Owner>>();
+            foreach (var pair in ById)
+                if (pair.Value.Scene == scene && Find(pair.Value.Entity) == null && isShared(pair.Key)) waiting.Add(pair);
             SceneRead(scene);
+            foreach (var pair in waiting) SetOwner(pair.Key, pair.Value);
             foreach (var (target, id) in IdsIn(scene)) SetOwner(id.ToString(), new Owner(target, id.assetGUID.ToString()));
         }
 

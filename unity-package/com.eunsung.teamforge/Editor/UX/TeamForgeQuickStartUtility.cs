@@ -230,7 +230,7 @@ namespace EunSung.TeamForge
             if (value == AccessCodeRetired)
             {
                 return korean
-                    ? "세션에서 나갈 때 접속 코드도 이 Editor에서 지워졌습니다. '수동 연결 설정'에 서버 액세스 코드를 넣고 연결하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
+                    ? "세션에서 나갈 때 액세스 코드도 이 Editor에서 지워졌습니다. '수동 연결 설정'에 서버 액세스 코드를 넣고 연결하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
                     : "The access code left this Editor together with the Session. Enter the Server access code in Manual connection settings and connect, or save, close this Unity and open the Host's invitation again in the TeamForge Launcher.";
             }
             if (value.StartsWith("Server error session_replaced:", StringComparison.Ordinal))
@@ -279,7 +279,7 @@ namespace EunSung.TeamForge
             if (IsUnauthorized(value))
             {
                 return korean
-                    ? "호스트가 접속 코드를 받아들이지 않았습니다. '수동 연결 설정'에서 서버 액세스 코드를 확인하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
+                    ? "호스트가 액세스 코드를 받아들이지 않았습니다. '수동 연결 설정'에서 서버 액세스 코드를 확인하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
                     : "Authentication failed. The Host did not accept the access code. Check the Server access code in Manual connection settings, or save, close this Unity and open the Host's invitation again in the TeamForge Launcher.";
             }
             if (korean && value == "Unable to connect to the remote server")

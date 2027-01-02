@@ -51,6 +51,37 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // With any other meta the file would be one of no kind here, and that would go to everyone later.
+        [UnityTest]
+        public IEnumerator RealServer_AModelWaitsForThePackageThatReadsIt()
+        {
+            const string script = "715df9372183c47e389bb6e19fbc3b52";
+            if (AssetDatabase.GUIDToAssetPath(script).Length != 0) Assert.Ignore("This Project has the package.");
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-gltf-package");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var ground = GameObject.Find("Ground");
+                teammate.SceneId = SharedRow(ground).SceneId;
+                var guid = System.Guid.NewGuid().ToString("N");
+                var path = $"{TemporaryFolder}/Sail{guid.Substring(0, 8)}.glb";
+                teammate.MakeMedia(guid, path, GlbFile(), $"fileFormatVersion: 2\nguid: {guid}\nScriptedImporter:\n  userData: \n  script: {{fileID: 11500000, guid: {script}, type: 3}}\n");
+                yield return Until(() => TeamForgeDifferences.Items.Any(item => item.key == guid), "the window to say what is missing");
+                Assert.That(TeamForgeDifferences.Items.First(item => item.key == guid).korean, Does.Contain(path).And.Contain("패키지"));
+                Assert.That(File.Exists(path) || File.Exists(path + ".meta"), Is.False);
+
+                // Other files go on, and an instance of it says what is missing.
+                teammate.Rename(SharedRow(ground).ObjectId, "Their ground");
+                yield return Until(() => ground.name == "Their ground", "the other work");
+                teammate.Create("Boat", string.Empty, (message, _) => message.prefabAssetGuid = guid);
+                yield return Until(() => TeamForgeHierarchySyncService.IsStopped, "the Editor to say that it cannot place it");
+                Assert.That(TeamForgeHierarchySyncService.WhyStopped(true), Does.Contain("'Boat'").And.Contain(path).And.Contain("나도 맞추기"));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // One triangle with one Material.
         private static byte[] GlbFile()
         {

@@ -19,6 +19,9 @@ namespace EunSung.TeamForge
 
         internal static void Tell(string english, string korean, bool isProblem = true) => Tell(TeamForgeEditorLanguage.T(english, korean), isProblem);
 
+        internal static void TellMerged(string path) => Tell($"A teammate changed '{path}' while you did. It has the work of both now.",
+            $"'{path}'을(를) 팀원도 동시에 바꿨어요. 두 사람이 한 것을 모두 넣었어요.", false);
+
         // Each name once.
         internal static string Who(IEnumerable<string> senders, bool isKorean)
         {

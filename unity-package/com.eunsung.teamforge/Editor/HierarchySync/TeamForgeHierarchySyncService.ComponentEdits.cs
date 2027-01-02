@@ -573,7 +573,7 @@ namespace EunSung.TeamForge
         {
             if (difference != null) TeamForgeDifferences.Add(difference, message, korean);
             if (!ComponentEdits.Notices.Add(key)) return;
-            SetStatus(message);
+            SetStatus(message, korean);
             if (difference != null) TeamForgeDiagnostics.Warning(TeamForgeEditorLanguage.UseKorean() ? korean : message);
         }
     }
