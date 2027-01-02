@@ -2060,3 +2060,116 @@ test("Guest recovers saved work after each approved Publisher change, but not wi
   await writeFile(proof, signed);
   assert.deepEqual(await list(), { revisions: [2, 1], unavailable: 0 });
 });
+
+test("a previously verified Guest with complete cached content can reopen the same live Baseline without an external Seed", { timeout: 20_000 }, async t => {
+  const root = await temporaryRoot();
+  const server = createTeamForgeServer({ host: "127.0.0.1", port: 0, logger: { info() {}, warn() {}, error() {} } });
+  const listening = await server.start();
+  const serverAddress = "http://127.0.0.1:" + listening.port;
+  const realtimePath = listening.wsPath;
+  const sessionId = "cached-guest-return";
+  const host = await createHost(root);
+  const publication = await publish(host, 1, "approved baseline\n");
+  const seed = await host.engine.startSeed({ publication, sessionId, publish: true,
+    coordinatorOptions: { serverAddress, realtimePath, projectId: host.projectId, sessionId,
+      userId: "cached-return-host", userName: "Host" } });
+  const observer = new CoordinatorClient({ serverAddress, realtimePath, projectId: host.projectId, sessionId,
+    userId: "cached-return-observer", userName: "Observer" });
+  t.after(async () => { observer.close(); await seed.stop(); await server.stop(); await cleanup(root); });
+  const { bootstrapInvite } = signedSessionInvite(publication, sessionId, serverAddress, realtimePath);
+  const managedRoot = path.join(root, "Projects");
+  const stateRoot = path.join(root, "State");
+  const options = { invite: JSON.stringify(bootstrapInvite), managedRoot, stateRoot, reviewProjectUpdate: true };
+  const first = new TeamForgeGuestOrchestrator();
+  const events = [];
+  trustDecision(first, events);
+  const received = await first.start(options);
+  const currentPath = path.join(managedRoot, host.projectUuid, "metadata", "current.json");
+  const current = await readFile(currentPath);
+  const edited = path.join(received.activePath, "Assets", "Guest.txt");
+  await writeFile(edited, "preserve local work\n");
+  await observer.connect();
+  const gone = once(observer, "project_peer_left", { signal: AbortSignal.timeout(5_000) });
+  await seed.stop();
+  await gone;
+  const latest = await observer.connect();
+  assert.equal(latest.baseline.descriptorHash, publication.descriptor.descriptorHash);
+  assert.equal(latest.peers.filter(peer => peer.endpoint && peer.transferToken && peer.seedRank < 99).length, 0);
+  const rerun = new TeamForgeGuestOrchestrator({ syncOptions: { seedRegistryWaitMilliseconds: 0 } });
+  const retryEvents = [];
+  trustDecision(rerun, retryEvents);
+  const reopened = await rerun.start(options);
+  assert.equal(reopened.activePath, received.activePath);
+  assert.equal(reopened.baselineRevision, received.baselineRevision);
+  assert.deepEqual(await readFile(currentPath), current);
+  assert.equal(await readFile(edited, "utf8"), "preserve local work\n");
+  assert.equal(retryEvents.some(event => event.event === "trust" || event.event === "project_update_review"), false);
+  const verified = retryEvents.findLast(event => event.event === "progress" && event.state === "Verifying" && Number.isInteger(event.completedChunks));
+  assert.ok(verified);
+  assert.equal(verified.transferredBytes, 0);
+  assert.equal(verified.completedChunks, verified.totalChunks);
+
+  let reentryCoordinator, interruptedHandoff;
+  const interrupted = new TeamForgeGuestOrchestrator({
+    syncOptions: { seedRegistryWaitMilliseconds: 0 },
+    coordinatorFactory: opts => (reentryCoordinator = new CoordinatorClient(opts)),
+    handoffWriter: async (guestStateRoot, value) => {
+      const handoffRoot = path.join(guestStateRoot, "handoff");
+      await mkdir(handoffRoot, { recursive: true });
+      interruptedHandoff = path.join(handoffRoot, randomUUID() + ".json");
+      const bytes = Buffer.from(JSON.stringify(value));
+      await writeFile(interruptedHandoff, bytes, { flag: "wx", mode: 0o600 });
+      reentryCoordinator.close();
+      return { handoffPath: interruptedHandoff, handoffSha256: sha256(bytes) };
+    },
+  });
+  const interruptedEvents = [];
+  trustDecision(interrupted, interruptedEvents);
+  await assert.rejects(interrupted.start(options), { code: "coordinator_closed" });
+  assert.ok(interruptedHandoff);
+  await assert.rejects(access(interruptedHandoff), { code: "ENOENT" });
+  assert.equal(interruptedEvents.some(event => event.state === "Complete"), false);
+  assert.deepEqual(await readFile(currentPath), current);
+  assert.equal(await readFile(edited, "utf8"), "preserve local work\n");
+
+  const fresh = new TeamForgeGuestOrchestrator({ syncOptions: { seedRegistryWaitMilliseconds: 0 } });
+  const freshEvents = [];
+  trustDecision(fresh, freshEvents);
+  await assert.rejects(fresh.start({ ...options, managedRoot: path.join(root, "Fresh"), stateRoot: path.join(root, "Fresh State") }),
+    { code: "baseline_unavailable" });
+  assert.equal(freshEvents.some(event => event.state === "Complete"), false);
+
+  const chunk = publication.manifest.files.find(file => file.path === "Assets/Guest.txt").chunks[0];
+  const chunkPath = path.join(path.dirname(currentPath), "chunks", chunk.hash.slice(0, 2), chunk.hash);
+  const original = await readFile(chunkPath);
+  const corrupted = Buffer.from(original);
+  corrupted[0] ^= 1;
+  await writeFile(chunkPath, corrupted);
+  const incomplete = new TeamForgeGuestOrchestrator({ syncOptions: { seedRegistryWaitMilliseconds: 0 } });
+  const incompleteEvents = [];
+  trustDecision(incomplete, incompleteEvents);
+  await assert.rejects(incomplete.start(options), { code: "baseline_unavailable" });
+  assert.equal(incompleteEvents.some(event => event.state === "Complete"), false);
+  assert.deepEqual(await readFile(currentPath), current);
+  assert.equal(await readFile(edited, "utf8"), "preserve local work\n");
+  await writeFile(chunkPath, original);
+
+  // Even a complete old cache must not stand in for a different current signed Baseline.
+  const second = await publish(host, 2, "new approved baseline\n");
+  const changed = once(observer, "project_baseline_changed", { signal: AbortSignal.timeout(5_000) });
+  const newerSeed = await host.engine.startSeed({ publication: second, sessionId, publish: true,
+    coordinatorOptions: { serverAddress, realtimePath, projectId: host.projectId, sessionId,
+      userId: "cached-return-host-2", userName: "Host" } });
+  t.after(() => newerSeed.stop());
+  await changed;
+  const newerGone = once(observer, "project_peer_left", { signal: AbortSignal.timeout(5_000) });
+  await newerSeed.stop();
+  await newerGone;
+  const stale = new TeamForgeGuestOrchestrator({ syncOptions: { seedRegistryWaitMilliseconds: 0 } });
+  const staleEvents = [];
+  trustDecision(stale, staleEvents);
+  await assert.rejects(stale.start(options), { code: "baseline_unavailable" });
+  assert.equal(staleEvents.some(event => event.state === "Complete"), false);
+  assert.deepEqual(await readFile(currentPath), current);
+  assert.equal(await readFile(edited, "utf8"), "preserve local work\n");
+});

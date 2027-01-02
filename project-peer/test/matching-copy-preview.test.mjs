@@ -17,6 +17,7 @@ import { createInvite, saveInvite } from "../src/invite.mjs";
 import { ProjectPeerEngine } from "../src/project-peer.mjs";
 import { SwarmDownloader } from "../src/swarm-downloader.mjs";
 import { uniqueManifestChunks } from "../src/manifest.mjs";
+import { materializeProjectFiles } from "../src/managed-project.mjs";
 import { prepareMatchingCopyCache, previewMatchingProjectCopy } from "../src/matching-copy-preview.mjs";
 import { UNITY_DESCRIPTOR_RELATIVE_PATH, unityProjectDescriptorFromBaseline } from "../src/unity-project-descriptor.mjs";
 import { cleanup, createUnityProject, publicationFixture, temporaryRoot } from "./helpers.mjs";
@@ -25,10 +26,10 @@ const CHUNK = 65_536;
 const ASSET = "Assets/Mesh.bin";
 const VERSION = "ProjectSettings/ProjectVersion.txt";
 
-async function fixture(t) {
+async function fixture(t, tail = Buffer.alloc(0)) {
   const root = await temporaryRoot();
   t.after(() => cleanup(root));
-  const original = Buffer.concat([Buffer.alloc(CHUNK, 1), Buffer.alloc(CHUNK, 2)]);
+  const original = Buffer.concat([Buffer.alloc(CHUNK, 1), Buffer.alloc(CHUNK, 2), tail]);
   const f = await publicationFixture(root, {
     baselineRevision: 7,
     assetFiles: { [ASSET]: original, "Assets/SameChunk.bin": original.subarray(0, CHUNK) },
@@ -330,25 +331,30 @@ test("matching-copy receive refuses a static Baseline before creating managed st
 test("the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust", { timeout: 25_000 }, t =>
   assertMatchingCopyCli(t, false));
 
-test("the real CLI reuses small verified files and downloads skipped content when the copy exceeds 64 MiB", { timeout: 40_000 }, t =>
+test("the real CLI reuses an 80 MiB matching copy and downloads only the changed chunk", { timeout: 40_000 }, t =>
   assertMatchingCopyCli(t, true));
 
+test("the real CLI reuses a completely matching 80 MiB project without content downloads", { timeout: 40_000 }, t =>
+  assertMatchingCopyCli(t, true, undefined, false));
 test("a signed BOM-prefixed Unity version survives real CLI matching-copy reuse and activation", { timeout: 25_000 }, t =>
   assertMatchingCopyCli(t, false, "\uFEFFm_EditorVersion: 6000.3.21f1 \t\r\nm_EditorVersionWithRevision: 6000.3.21f1 (fixture)\r\n"));
 
-async function assertMatchingCopyCli(t, large, marker) {
+test("the live CLI completes from a longer donor without transferring its suffix or granting implicit trust", { timeout: 25_000 }, t =>
+  assertMatchingCopyCli(t, false, undefined, false, true));
+
+async function assertMatchingCopyCli(t, large, marker, edit = true, append = false) {
   const root = await temporaryRoot();
   t.after(() => cleanup(root));
   const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
   const run = (args) => promisify(execFile)(process.execPath, [cli, ...args], { timeout: 15_000 });
   const source = path.join(root, "host-source");
   const donor = path.join(root, "chosen copy");
-  // Exercise the 64 MiB donor limit with the production chunk size.
-  // Keep the small fixture at the minimum; the cap is about file bytes.
+  // Exercise the real publication chunk size with distinct large-file chunks.
+  // Keep the small fixture at the minimum.
   const chunkSize = large ? DEFAULT_CHUNK_SIZE : CHUNK;
   const original = Buffer.concat([Buffer.alloc(chunkSize, 4), Buffer.alloc(chunkSize, 5)]);
   const oversizedPath = "Assets/A-Large.bin";
-  const oversized = large ? Buffer.alloc(65 * 1024 * 1024, 7) : undefined;
+  const oversized = large ? Buffer.concat(Array.from({ length: 80 * 1024 * 1024 / chunkSize }, (_, i) => Buffer.alloc(chunkSize, 20 + i))) : undefined;
   await createUnityProject(source, { assetFiles: { [ASSET]: original, ...(large ? { [oversizedPath]: oversized } : {}) } });
   if (marker) await writeFile(path.join(source, VERSION), marker);
   const server = createTeamForgeServer({ host: "127.0.0.1", port: 0,
@@ -371,7 +377,8 @@ async function assertMatchingCopyCli(t, large, marker) {
     JSON.stringify(unityProjectDescriptorFromBaseline(publication.descriptor)));
   const changed = Buffer.from(original);
   changed[chunkSize] = 23;
-  await writeFile(path.join(donor, ASSET), changed);
+  if (edit) await writeFile(path.join(donor, ASSET), changed);
+  if (append) await filesystem.truncate(path.join(donor, ASSET), original.length + 1024 * 1024);
   const donorBefore = await snapshot(donor);
   const invitePath = path.join(root, "invite.json");
   await saveInvite(invitePath, createInvite({
@@ -387,11 +394,16 @@ async function assertMatchingCopyCli(t, large, marker) {
   await assert.rejects(run([...prefix, "--managed-root", path.join(root, "awaiting-trust")]), error => {
     assert.equal(error.stderr.includes("matching_copy_version_mismatch"), false, "Guest refused the signed copy with matching_copy_version_mismatch");
     const result = asJson(error.stdout);
+    assert.equal(result.transferredBytes, edit ? chunkSize : 0, "network bytes for changed content only");
+    assert.equal(result.matchingCopy.missingChunkCount, edit ? 1 : 0);
+    assert.equal(result.matchingCopy.state, "matching_copy_preview");
+    assert.equal(result.matchingCopy.unscannedFileCount, undefined);
+    if (append) {
+      assert.equal(result.matchingCopy.matchingFileCount, publication.manifest.totalFiles - 1);
+      assert.equal(result.matchingCopy.missingOrChangedFileCount, 1);
+    }
+    if (large) assert.ok(result.matchingCopy.copiedChunkBytes >= oversized.length);
     return error.code === 3 && result.state === "AwaitingTrust" && !result.activePath &&
-      result.transferredBytes === chunkSize * (large ? 2 : 1) && result.matchingCopy.missingChunkCount === 1 &&
-      result.matchingCopy.state === (large ? "matching_copy_partial_preview" : "matching_copy_preview") &&
-      (large ? result.matchingCopy.unscannedFileCount === 1 && result.matchingCopy.unverifiedChunkCount === 1
-        : result.matchingCopy.unscannedFileCount === undefined) &&
       result.matchingCopy.copiedChunkCount > 0 && !error.stdout.includes(donor);
   });
   const retryRoot = path.join(root, "awaiting-trust");
@@ -563,4 +575,156 @@ test("receiving may reuse small verified files beyond the full-copy scan budget 
   assert.equal(await cache.has(big.chunks[0].hash, CHUNK, true), true);
   assert.equal(await cache.has(big.chunks[1].hash, CHUNK, true), false);
   assert.deepEqual(await snapshot(options.selectedProjectRoot), selectedBefore);
+});
+
+test("streamed matching-copy cache writes stop on cancellation, preserving exact signed chunks and donor files", async t => {
+  const { options, root } = await fixture(t);
+  const before = await snapshot(options.selectedProjectRoot);
+  const managedRoot = path.join(root, "stream-guest");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  const controller = new AbortController();
+  const put = cache.put.bind(cache);
+  const writes = [];
+  cache.put = async (bytes, hash) => {
+    const result = await put(bytes, hash);
+    writes.push(hash);
+    if (writes.length === 2) controller.abort();
+    return result;
+  };
+  const args = { ...options, managedRoot, cache, maximumBufferedBytes: CHUNK,
+    streamRemaining: true, isSelectedBaselineCurrent: () => true };
+  await assert.rejects(prepareMatchingCopyCache({ ...args, signal: controller.signal }), { code: "download_cancelled" });
+  assert.equal(writes.length, 2);
+  const target = uniqueManifestChunks(options.manifest);
+  for (const hash of writes) assert.equal(await cache.has(hash, target.find(chunk => chunk.hash === hash).size, true), true);
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+  const result = await prepareMatchingCopyCache(args);
+  assert.equal(result.copiedChunkCount + 2, target.length);
+  assert.equal(writes.length, target.length);
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+});
+
+test("streaming cannot proceed after the live Baseline changes during additional cache writes", async t => {
+  const { options, root } = await fixture(t);
+  const before = await snapshot(options.selectedProjectRoot);
+  const managedRoot = path.join(root, "stream-guest");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  let writes = 0;
+  const put = cache.put.bind(cache);
+  cache.put = async (bytes, hash) => { const result = await put(bytes, hash); writes++; return result; };
+  await assert.rejects(prepareMatchingCopyCache({ ...options, managedRoot, cache,
+    maximumBufferedBytes: CHUNK, streamRemaining: true,
+    isSelectedBaselineCurrent: () => writes < 2,
+  }), { code: "matching_copy_baseline_stale" });
+  assert.equal(writes, 2);
+  assert.deepEqual(await snapshot(options.selectedProjectRoot), before);
+});
+
+test("streamed reuse rechecks the exact donor descriptor before copying the second pass", async t => {
+  const { options, root, descriptorPath, local } = await fixture(t);
+  const managedRoot = path.join(root, "stream-guest");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  const put = cache.put.bind(cache);
+  let writes = 0;
+  cache.put = async (bytes, hash) => {
+    const result = await put(bytes, hash);
+    if (++writes === 1) await writeFile(descriptorPath, JSON.stringify({ ...local, baselineRevision: local.baselineRevision + 1 }));
+    return result;
+  };
+  await assert.rejects(prepareMatchingCopyCache({ ...options, managedRoot, cache,
+    maximumBufferedBytes: CHUNK, streamRemaining: true, isSelectedBaselineCurrent: () => true,
+  }), { code: "matching_copy_identity_mismatch" });
+  assert.equal(writes, 1);
+  assert.equal(JSON.parse(await readFile(descriptorPath, "utf8")).baselineRevision, local.baselineRevision + 1);
+});
+
+test("streamed signed prefix reuse preserves edited copies and transfers only absent signed chunks", async t => {
+  const tail = Buffer.alloc(19, 3);
+  const { options, original, root, hostStore } = await fixture(t, tail);
+  const { descriptor, manifest, selectedProjectRoot } = options;
+  const sessionId = randomUUID();
+  const transferToken = createTransferToken();
+  const server = new DirectTransferServer({ host: "127.0.0.1", port: 0, projectUuid: descriptor.projectUuid,
+    sessionId, descriptor, manifest, store: hostStore, transferToken });
+  const { endpoint } = await server.start();
+  t.after(() => server.stop());
+  const mesh = path.join(selectedProjectRoot, ASSET);
+  for (const [mode, expected] of [["one-extra-byte", 0], ["long-suffix", 0],
+    ["edited-prefix", CHUNK], ["truncated-tail", tail.length]]) {
+    await t.test(mode, async () => {
+      const bytes = Buffer.from(original);
+      if (mode === "edited-prefix") bytes[CHUNK] ^= 1;
+      await writeFile(mesh, bytes);
+      await filesystem.truncate(mesh, mode === "truncated-tail" ? bytes.length - 1 :
+        mode === "one-extra-byte" ? bytes.length + 1 : bytes.length + 1024 * 1024);
+      const before = await snapshot(selectedProjectRoot);
+      const common = { ...options, maximumScanBytes: manifest.totalBytes };
+      if (mode !== "truncated-tail") await assert.rejects(previewMatchingProjectCopy(common),
+        { code: "matching_copy_scan_limit" }); // The pure preview is still a strict whole-file scan.
+      const managedRoot = path.join(root, "guest-" + mode);
+      const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+      await mkdir(cache.root, { recursive: true });
+      const report = await prepareMatchingCopyCache({ ...common, managedRoot, cache, maximumBufferedBytes: CHUNK,
+        streamRemaining: true, isSelectedBaselineCurrent: () => true });
+      const result = await new SwarmDownloader({ store: cache }).download({
+        seeds: [{ id: "seed", endpoint, transferToken }], manifest, sessionId });
+      t.diagnostic(mode + ": transferred " + result.transferredBytes + " bytes; " +
+        report.matchingFileCount + "/" + manifest.totalFiles + " exact files");
+      assert.equal(result.transferredBytes, expected);
+      assert.equal(result.peers[0].chunkAttempts, expected ? 1 : 0);
+      assert.equal(report.matchingFileCount, manifest.totalFiles - 1);
+      assert.equal(report.missingOrChangedFileCount, 1);
+      assert.equal(report.missingChunkBytes, expected);
+      const destination = path.join(managedRoot, "materialized");
+      await materializeProjectFiles(destination, manifest, cache);
+      assert.deepEqual(await readFile(path.join(destination, ASSET)), original);
+      assert.deepEqual(await snapshot(selectedProjectRoot), before);
+    });
+  }
+});
+
+test("the signed Unity version cannot be accepted as only a prefix", async t => {
+  const { options, root } = await fixture(t);
+  const managedRoot = path.join(root, "guest-version");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  await filesystem.appendFile(path.join(options.selectedProjectRoot, VERSION), "\n");
+  await assert.rejects(prepareMatchingCopyCache({ ...options, maximumScanBytes: options.manifest.totalBytes,
+    managedRoot, cache, maximumBufferedBytes: CHUNK, streamRemaining: true, isSelectedBaselineCurrent: () => true }),
+    { code: "matching_copy_version_mismatch" });
+  assert.deepEqual(await readdir(cache.root), []);
+});
+
+test("both receive passes stop reading the selected asset at the signed byte boundary", async t => {
+  const { options, original, root } = await fixture(t, Buffer.alloc(19, 4));
+  const mesh = path.join(options.selectedProjectRoot, ASSET);
+  await filesystem.truncate(mesh, original.length + 1024 * 1024);
+  const managedRoot = path.join(root, "guest");
+  const cache = new ChunkStore(path.join(managedRoot, "chunks"));
+  await mkdir(cache.root, { recursive: true });
+  const open = filesystem.open;
+  const endByPass = [];
+  filesystem.open = async (name, ...args) => {
+    const handle = await open(name, ...args);
+    if (name !== mesh) return handle;
+    const index = endByPass.push(0) - 1;
+    const read = handle.read.bind(handle);
+    handle.read = async (buffer, offset, length, position) => {
+      endByPass[index] = Math.max(endByPass[index], position + length);
+      return read(buffer, offset, length, position);
+    };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  try {
+    await prepareMatchingCopyCache({ ...options, managedRoot, cache, maximumScanBytes: options.manifest.totalBytes,
+      maximumBufferedBytes: CHUNK, streamRemaining: true, isSelectedBaselineCurrent: () => true });
+    assert.deepEqual(endByPass, [original.length, original.length]);
+  } finally {
+    filesystem.open = open;
+    syncBuiltinESMExports();
+  }
 });

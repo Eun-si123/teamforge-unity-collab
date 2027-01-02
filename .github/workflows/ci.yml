@@ -441,7 +441,11 @@ jobs:
         run: |
           node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses a separately selected signed copy over a live Coordinator without granting Publisher trust" project-peer/test/matching-copy-preview.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses small verified files and downloads skipped content when the copy exceeds 64 MiB" project-peer/test/matching-copy-preview.test.mjs
+          node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses an 80 MiB matching copy and downloads only the changed chunk" project-peer/test/matching-copy-preview.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/test-lab-verified-node-tests.mjs --exact "the real CLI reuses a completely matching 80 MiB project without content downloads" project-peer/test/matching-copy-preview.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/test-lab-verified-node-tests.mjs --exact "the live CLI completes from a longer donor without transferring its suffix or granting implicit trust" project-peer/test/matching-copy-preview.test.mjs
 
       - name: Verify the Launcher matching-copy receive and stale Host gate on Windows
         run: |

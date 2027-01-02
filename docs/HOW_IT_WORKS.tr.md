@@ -63,7 +63,7 @@ Kısmen indirilmiş keyfî dizin güncel proje sayılmaz. Yeni revizyon alınır
 
 ### Doğrulama temelli devam
 
-Aktarım sözleşmesi izin verdiği yerde doğrulanmış içerik yeniden kullanılabilir. Diskte rastgele bulunan dosyaya güvenmek değildir; hash'ler ve etkinleştirme sözleşmesi bağlayıcı kalır.
+Aktarım sözleşmesi izin verdiği yerde doğrulanmış içerik yeniden kullanılabilir. Diskte rastgele bulunan dosyaya güvenmek değildir; hash'ler ve etkinleştirme sözleşmesi bağlayıcı kalır. Açıkça seçilmiş eşleşen bir proje kopyası, ayrı yönetilen önbelleğe doğrulanmış parçalar sağlayabilir. Büyük dosyalar yalnızca tampon boyutunu aştığı için atlanmaz; sınırlı tamponlarla akış halinde okunur. Yalnızca imzalı verilerle eşleşen baytlar yeniden kullanılır; seçilen kopya hiçbir zaman değiştirilmez. Yerel dosya büyümüşse parçalar imzalı dosya uzunluğuna kadar doğrulanır. Ek baytlara dokunulmaz ve dosya yine değiştirilmiş olarak bildirilir. Yalnızca eksik imzalı parçaların aktarılması gerekir. Daha önce etkinleştirilmiş bir proje, eksiksiz önbelleği doğrulanmaya devam ediyorsa başka Seed olmadan aynı güncel imzalı Baseline'ı yeniden açmaya hazırlanabilir. Eşleşen etkin Coordinator ve doğrulanmış davet gerekir; bu, çevrimdışı Session erişimi veya Unity Editor'ın katıldığına dair kanıt değildir.
 
 ## Desteklenen Scene nesnesini düzenleme
 

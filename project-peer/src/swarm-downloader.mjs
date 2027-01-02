@@ -595,10 +595,10 @@ export class SwarmDownloader {
     return inventoryCancellation;
   }
 
-  async download({ manifest, seeds, sessionId, signal = undefined }) {
+  async download({ manifest, seeds, sessionId, signal = undefined, allowCachedOnly = false }) {
     throwIfDownloadCancelled(signal);
     validateManifest(manifest);
-    if (!Array.isArray(seeds) || seeds.length === 0) {
+    if (!Array.isArray(seeds) || (seeds.length === 0 && !allowCachedOnly)) {
       throw new TeamForgePeerError("baseline_unavailable", "No direct Project Peer is available.");
     }
     const uniqueChunks = uniqueManifestChunks(manifest);
@@ -644,6 +644,9 @@ export class SwarmDownloader {
       }
     }
 
+    if (peers.length === 0 && pending.length > 0) {
+      throw new TeamForgePeerError("baseline_unavailable", "The verified local cache is incomplete; a direct Project Peer is required.");
+    }
     const peerInventoryHealth = summarizeAdvertisedInventory(uniqueChunks, peers, !inventoriesRequested);
 
     // Only reorders the missing unique chunks. Existing manifest, source

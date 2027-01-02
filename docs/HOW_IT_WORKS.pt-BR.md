@@ -63,7 +63,7 @@ Um diretório parcialmente baixado não vira arbitrariamente o projeto atual. A 
 
 ### Retomada orientada pela verificação
 
-Após interrupção, conteúdo já verificado pode ser reaproveitado onde o contrato permitir. Não significa confiar em qualquer arquivo no disco: hashes e contrato de ativação continuam mandando.
+Após interrupção, conteúdo já verificado pode ser reaproveitado onde o contrato permitir. Não significa confiar em qualquer arquivo no disco: hashes e contrato de ativação continuam mandando. Uma cópia correspondente do projeto escolhida explicitamente pode fornecer blocos verificados ao cache gerenciado separado. Arquivos grandes são lidos em fluxo com buffers limitados, sem serem ignorados apenas por exceder o tamanho do buffer. Somente bytes que correspondam aos dados assinados são reutilizados; a cópia escolhida nunca é modificada. Se o arquivo local cresceu, verificam-se os blocos até o comprimento assinado. Os bytes extras ficam intactos e o arquivo continua sendo indicado como alterado. Só os blocos assinados ausentes precisam ser transferidos. Se o cache completo continuar verificado, um projeto ativado anteriormente pode preparar a reabertura da mesma Baseline assinada vigente sem outro Seed. Isso exige o Coordinator ativo correspondente e um convite verificado; não é acesso offline à Session nem prova de que o Unity Editor participou.
 
 ## Ao editar objeto Scene suportado
 

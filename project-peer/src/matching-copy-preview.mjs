@@ -32,7 +32,7 @@ export async function previewMatchingProjectCopy(options) {
 
 async function inspectMatchingProjectCopy({
   selectedProjectRoot, expectedBaseline, trustedOwnerKeyId, descriptor, manifest, maximumScanBytes, signal,
-} = {}, maximumBufferedBytes = 0, hasVerifiedChunk) {
+} = {}, maximumBufferedBytes = 0, hasVerifiedChunk, writeVerifiedChunk, streamRemaining = false) {
   throwIfDownloadCancelled(signal);
   const pin = expectedBaseline ? { ...expectedBaseline } : null;
   if (!Number.isSafeInteger(maximumScanBytes) || maximumScanBytes < 1 ||
@@ -78,37 +78,48 @@ async function inspectMatchingProjectCopy({
   // checking the actual Editor version. No other chunk bytes are retained.
   const versionSizes = new Map(targetVersion.chunks.map(chunk => [chunk.hash, chunk.size]));
   const versionContent = new Map();
-  const acceptedSizes = maximumBufferedBytes > 0
+  const acceptedSizes = maximumBufferedBytes > 0 || writeVerifiedChunk
     ? new Map(uniqueManifestChunks(target).map(chunk => [chunk.hash, chunk.size]))
     : null;
   const buffered = new Map();
   const verifiedCached = new Set();
   let bufferedBytes = 0;
+  let writeError;
   const store = { async put(buffer, hash) {
     if (versionSizes.get(hash) === buffer.length && !versionContent.has(hash)) {
       versionContent.set(hash, Buffer.from(buffer));
     }
-    if (acceptedSizes?.get(hash) !== buffer.length || buffered.has(hash) || verifiedCached.has(hash) ||
-        buffer.length > maximumBufferedBytes - bufferedBytes) return;
+    if (acceptedSizes?.get(hash) !== buffer.length || buffered.has(hash) || verifiedCached.has(hash)) return;
+    if (writeVerifiedChunk) {
+      try { await writeVerifiedChunk(hash, buffer); }
+      catch (error) { writeError = error; throw error; }
+      verifiedCached.add(hash);
+      return;
+    }
+    const fits = buffer.length <= maximumBufferedBytes - bufferedBytes;
+    if (!fits && !streamRemaining) return;
     if (hasVerifiedChunk && await hasVerifiedChunk(hash, buffer.length)) {
       // Reserve the limited donor buffer for bytes the Guest does not already have.
       // The downloader rechecks the cache before relying on a chunk.
       verifiedCached.add(hash);
       return;
     }
+    if (!fits) return;
     buffered.set(hash, Buffer.from(buffer));
     bufferedBytes += buffer.length;
   } };
   let scanned, unscannedPaths;
   try {
     ({ files: scanned, unscannedPaths } = await scanMatchingManifestFiles({
-      projectRoot, paths: new Set(target.files.map(file => file.path)), chunkSize: target.chunkSize,
-      maximumScanBytes, store, signal,
-      requiredPathForPartialScan: maximumBufferedBytes > 0 ? VERSION_PATH : undefined,
+      projectRoot, pathSizes: new Map(target.files.map(file => [file.path, file.size])), chunkSize: target.chunkSize,
+      maximumScanBytes, store, signal, reuseSignedPrefixes: streamRemaining,
+      requiredPathForPartialScan: maximumBufferedBytes > 0 || writeVerifiedChunk ? VERSION_PATH : undefined,
     }));
   } catch (error) {
     throwIfDownloadCancelled(signal);
-    if (error?.code === "matching_copy_scan_limit" || error?.code === "download_cancelled") throw error;
+    if (writeError) throw writeError;
+    if (error?.code === "matching_copy_scan_limit" || error?.code === "download_cancelled" ||
+        error?.code === "matching_copy_version_mismatch") throw error;
     fail("matching_copy_scan_failed", "The selected Project could not be safely scanned within the existing publication limits.");
   }
   throwIfDownloadCancelled(signal);
@@ -167,7 +178,7 @@ async function inspectMatchingProjectCopy({
     } : {}),
     matchingChunkCount, matchingChunkBytes, missingChunkCount, missingChunkBytes,
   });
-  return { preview, buffered };
+  return { preview, buffered, verifiedCached };
 }
 
 // Check before any receive writes, including creation of a future managed root.
@@ -192,7 +203,7 @@ export async function validateMatchingCopySource(selectedProjectRoot, ...writabl
 // independently verified live Baseline. Full preview checks finish before any
 // cache write, and only target hashes are copied to a separate owned cache.
 export async function prepareMatchingCopyCache({
-  managedRoot, cache, maximumBufferedBytes, isSelectedBaselineCurrent, ...options
+  managedRoot, cache, maximumBufferedBytes, isSelectedBaselineCurrent, streamRemaining = false, ...options
 }) {
   const { selectedProjectRoot, signal } = options;
   throwIfDownloadCancelled(signal);
@@ -219,20 +230,22 @@ export async function prepareMatchingCopyCache({
     throwIfDownloadCancelled(signal);
   };
   await check();
-  const { preview, buffered } = await inspectMatchingProjectCopy(
+  const inspected = await inspectMatchingProjectCopy(
     options, maximumBufferedBytes, async (hash, size) => {
       throwIfDownloadCancelled(signal);
       const cached = await cache.has(hash, size, true);
       throwIfDownloadCancelled(signal);
       return cached;
-    },
+    }, undefined, streamRemaining,
   );
+  let { preview } = inspected;
+  const { buffered, verifiedCached } = inspected;
   await check();
   let copiedChunkCount = 0;
   let copiedChunkBytes = 0;
-  for (const [hash, bytes] of buffered) {
+  const writeChunk = async (hash, bytes) => {
     await check();
-    if (await cache.has(hash, bytes.length, true)) continue;
+    if (await cache.has(hash, bytes.length, true)) return;
     await check();
     await assertNoRedirectedDirectorySegments(cacheRoot, safety);
     await check();
@@ -241,6 +254,15 @@ export async function prepareMatchingCopyCache({
     await cache.put(bytes, hash);
     copiedChunkCount += 1;
     copiedChunkBytes += bytes.length;
+  };
+  for (const [hash, bytes] of buffered) await writeChunk(hash, bytes);
+  if (streamRemaining && preview.matchingChunkCount > buffered.size + verifiedCached.size) {
+    // The first pass proved the selected identity/version and inspected the signed paths.
+    // Release the bounded buffer before the second pass. Each additional chunk is
+    // independently matched to the signed manifest and written to the separate
+    // cache, never the source project. No whole-project allocation or size cutoff.
+    buffered.clear();
+    ({ preview } = await inspectMatchingProjectCopy(options, 0, undefined, writeChunk, streamRemaining));
   }
   await check();
   return Object.freeze({ ...preview, copiedChunkCount, copiedChunkBytes });

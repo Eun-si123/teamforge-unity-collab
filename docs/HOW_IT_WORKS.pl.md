@@ -63,7 +63,7 @@ Dowolny częściowo pobrany katalog nie staje się bieżącym projektem. Poprzed
 
 ### Wznowienie uwzględnia weryfikację
 
-Zweryfikowaną zawartość można wykorzystać ponownie tam, gdzie pozwala kontrakt. Nie oznacza to zaufania dowolnemu plikowi na dysku: hashe i kontrakt aktywacji nadal rozstrzygają.
+Zweryfikowaną zawartość można wykorzystać ponownie tam, gdzie pozwala kontrakt. Nie oznacza to zaufania dowolnemu plikowi na dysku: hashe i kontrakt aktywacji nadal rozstrzygają. Jawnie wybrana zgodna kopia projektu może dostarczyć zweryfikowane fragmenty do oddzielnej zarządzanej pamięci podręcznej. Duże pliki są odczytywane strumieniowo z ograniczonymi buforami zamiast pomijania wyłącznie ze względu na rozmiar bufora. Ponownie używa się tylko bajtów zgodnych z podpisanymi danymi; wybrana kopia nigdy nie jest modyfikowana. Jeśli lokalny plik urósł, fragmenty są sprawdzane do podpisanej długości pliku. Dodatkowe bajty pozostają nienaruszone, a plik nadal jest zgłaszany jako zmieniony. Przesyła się tylko brakujące podpisane fragmenty. Wcześniej aktywowany projekt może przygotować ponowne otwarcie dokładnie tej samej bieżącej podpisanej Baseline bez kolejnego Seed, jeśli jego kompletna pamięć podręczna nadal przechodzi weryfikację. Wymaga to odpowiedniego aktywnego Coordinatora i zweryfikowanego zaproszenia; nie stanowi dostępu offline do Session ani dowodu dołączenia Unity Editor.
 
 ## Edycja obsługiwanego obiektu Scene
 

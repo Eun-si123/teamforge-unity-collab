@@ -63,7 +63,7 @@ Thư mục tải dở tùy ý không được coi là dự án hiện tại. Act
 
 ### Tiếp tục có xét xác minh
 
-Có thể tái dùng nội dung đã xác minh khi hợp đồng truyền cho phép. Không có nghĩa tin mọi tệp sẵn trên đĩa: hash và hợp đồng kích hoạt vẫn quyết định.
+Có thể tái dùng nội dung đã xác minh khi hợp đồng truyền cho phép. Không có nghĩa tin mọi tệp sẵn trên đĩa: hash và hợp đồng kích hoạt vẫn quyết định. Bản sao dự án khớp được chọn rõ ràng có thể cung cấp các khối đã xác minh cho bộ đệm được quản lý riêng. Tệp lớn được đọc theo luồng với bộ đệm có giới hạn thay vì bị bỏ qua chỉ vì vượt kích thước bộ đệm. Chỉ các byte khớp với dữ liệu đã ký được tái sử dụng; bản sao đã chọn không bao giờ bị sửa. Nếu tệp cục bộ tăng kích thước, các khối chỉ được kiểm tra đến độ dài tệp đã ký. Các byte bổ sung giữ nguyên và tệp vẫn được báo là đã thay đổi. Chỉ các khối đã ký còn thiếu cần được truyền. Dự án đã kích hoạt trước đó có thể chuẩn bị mở lại đúng Baseline đã ký hiện hành mà không cần Seed khác nếu toàn bộ bộ đệm vẫn được xác minh. Việc này đòi hỏi Coordinator đang hoạt động phù hợp và lời mời đã xác minh; không phải truy cập Session ngoại tuyến hay bằng chứng Unity Editor đã tham gia.
 
 ## Sửa đối tượng Scene được hỗ trợ
 
