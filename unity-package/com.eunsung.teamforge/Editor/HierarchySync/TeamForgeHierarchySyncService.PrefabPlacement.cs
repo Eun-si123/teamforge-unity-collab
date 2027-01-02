@@ -191,24 +191,7 @@ namespace EunSung.TeamForge
             if (!TryCollectOrderedPrefabNames(instance.transform, asset.transform, instance, renamed, scaledChildren,
                 canScaleChildren, activeChildren, canToggleChild)) return false;
 
-            // Scale is not a default instance override. The create already sends
-            // the root's local scale, and matching Editors record it on the
-            // instance. Do not admit a difference below their pose tolerance.
-            var scale = instance.transform.localScale;
-            var sourceScale = asset.transform.localScale;
-            var changedAxes = 0;
-            for (var axis = 0; axis < 3; axis++)
-                if (scale[axis] != sourceScale[axis]) changedAxes |= 1 << axis;
-            if (changedAxes != 0)
-            {
-                if (instance.transform is RectTransform || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular)
-                    return false;
-                var pose = TeamForgeTransformState.Capture(instance.transform);
-                if (pose == null || !pose.IsValidPose()) return false;
-                var withoutScale = pose.Clone();
-                withoutScale.LocalScale = sourceScale;
-                if (pose.ApproximatelyEquals(withoutScale)) return false;
-            }
+            if (!TryGetChangedScale(instance, asset, out var changedAxes)) return false;
             // The root checkbox goes on the existing create record, not on the
             // children: activeInHierarchy is inherited, activeSelf is authored.
             var activeChanged = instance.activeSelf != asset.activeSelf;
@@ -258,53 +241,23 @@ namespace EunSung.TeamForge
                     recordedActive = true;
                     continue;
                 }
-                if (changedAxes != 0 && modification.target == asset.transform &&
-                    (modification.propertyPath == "m_LocalScale.x" || modification.propertyPath == "m_LocalScale.y" ||
-                     modification.propertyPath == "m_LocalScale.z"))
+                if (changedAxes != 0 && modification.target == asset.transform && IsScale(modification))
                 {
-                    var axis = modification.propertyPath[modification.propertyPath.Length - 1] - 'x';
-                    var bit = 1 << axis;
-                    if ((recordedAxes & bit) != 0 || modification.objectReference != null ||
-                        !float.TryParse(modification.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
-                        float.IsNaN(value) || float.IsInfinity(value) || value != scale[axis]) return false;
-                    recordedAxes |= bit;
+                    if (!TakeScale(modification, instance.transform.localScale, ref recordedAxes)) return false;
                     continue;
                 }
-                if (modification.target is Transform scaleSource && scaledChildren.TryGetValue(scaleSource, out var childScale) &&
-                    (modification.propertyPath == "m_LocalScale.x" || modification.propertyPath == "m_LocalScale.y" ||
-                     modification.propertyPath == "m_LocalScale.z"))
+                if (modification.target is Transform scaleSource && scaledChildren.TryGetValue(scaleSource, out var childScale) && IsScale(modification))
                 {
-                    var axis = modification.propertyPath[modification.propertyPath.Length - 1] - 'x';
-                    var bit = 1 << axis;
                     recordedChildAxes.TryGetValue(scaleSource, out var recorded);
-                    if ((recorded & bit) != 0 || modification.objectReference != null ||
-                        !float.TryParse(modification.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
-                        float.IsNaN(value) || float.IsInfinity(value) || value != childScale.Target.localScale[axis]) return false;
-                    recordedChildAxes[scaleSource] = recorded | bit;
+                    if (!TakeScale(modification, childScale.Target.localScale, ref recorded)) return false;
+                    recordedChildAxes[scaleSource] = recorded;
                     continue;
                 }
-                if (modification.target == asset)
+                if (modification.target == asset && SettingOf(modification) is var field && field != 0)
                 {
-                    var field = modification.propertyPath switch
-                    {
-                        "m_TagString" => PrefabTagChanged,
-                        "m_Layer" => PrefabLayerChanged,
-                        "m_StaticEditorFlags" => PrefabStaticChanged,
-                        _ => 0,
-                    };
-                    if (field != 0)
-                    {
-                        if ((changedSettings & field) == 0 || (recordedSettings & field) != 0 ||
-                            modification.objectReference != null) return false;
-                        if (field == PrefabTagChanged)
-                        {
-                            if (!string.Equals(modification.value, captured.Tag, StringComparison.Ordinal)) return false;
-                        }
-                        else if (!int.TryParse(modification.value, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
-                            value != (field == PrefabLayerChanged ? captured.Layer : captured.StaticFlags)) return false;
-                        recordedSettings |= field;
-                        continue;
-                    }
+                    if ((changedSettings & field) == 0 || (recordedSettings & field) != 0 || !IsAsCaptured(modification, field, captured)) return false;
+                    recordedSettings |= field;
+                    continue;
                 }
                 if ((modification.target == asset || modification.target == asset.transform) &&
                     PrefabUtility.IsDefaultOverride(modification)) continue;
@@ -323,6 +276,51 @@ namespace EunSung.TeamForge
             }
             return true;
         }
+
+        // Scale is not a default instance override. The create already sends
+        // the root's local scale, and matching Editors record it on the
+        // instance. Do not admit a difference below their pose tolerance.
+        private static bool TryGetChangedScale(GameObject instance, GameObject asset, out int axes)
+        {
+            axes = 0;
+            for (var axis = 0; axis < 3; axis++)
+                if (instance.transform.localScale[axis] != asset.transform.localScale[axis]) axes |= 1 << axis;
+            if (axes == 0) return true;
+            if (instance.transform is RectTransform || PrefabUtility.GetPrefabAssetType(asset) != PrefabAssetType.Regular) return false;
+            var pose = TeamForgeTransformState.Capture(instance.transform);
+            if (pose == null || !pose.IsValidPose()) return false;
+            var withoutScale = pose.Clone();
+            withoutScale.LocalScale = asset.transform.localScale;
+            return !pose.ApproximatelyEquals(withoutScale);
+        }
+
+        private static bool IsScale(PropertyModification modification) =>
+            modification.propertyPath is "m_LocalScale.x" or "m_LocalScale.y" or "m_LocalScale.z";
+
+        // False when the instance does not have that value, or it is there twice.
+        private static bool TakeScale(PropertyModification modification, Vector3 scale, ref int recorded)
+        {
+            var axis = modification.propertyPath[modification.propertyPath.Length - 1] - 'x';
+            if ((recorded & 1 << axis) != 0 || modification.objectReference != null ||
+                !float.TryParse(modification.value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+                float.IsNaN(value) || float.IsInfinity(value) || value != scale[axis]) return false;
+            recorded |= 1 << axis;
+            return true;
+        }
+
+        private static int SettingOf(PropertyModification modification) => modification.propertyPath switch
+        {
+            "m_TagString" => PrefabTagChanged,
+            "m_Layer" => PrefabLayerChanged,
+            "m_StaticEditorFlags" => PrefabStaticChanged,
+            _ => 0,
+        };
+
+        private static bool IsAsCaptured(PropertyModification modification, int setting, TeamForgeHierarchyState captured) =>
+            modification.objectReference == null && (setting == PrefabTagChanged
+                ? string.Equals(modification.value, captured.Tag, StringComparison.Ordinal)
+                : int.TryParse(modification.value, NumberStyles.None, CultureInfo.InvariantCulture, out var value) &&
+                    value == (setting == PrefabLayerChanged ? captured.Layer : captured.StaticFlags));
 
         private static bool FollowsPlacement(PropertyModification modification) =>
             TeamForgeConnectionService.ComponentEditsAvailable && modification?.target is Component component &&
