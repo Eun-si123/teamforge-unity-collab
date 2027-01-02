@@ -15,7 +15,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeConnectionState.Disconnecting, "Editor disconnecting", "에디터 연결 해제 중")]
         [TestCase(TeamForgeConnectionState.Disconnected, "Editor offline", "에디터 오프라인")]
         [TestCase(TeamForgeConnectionState.Faulted, "Editor connection failed", "에디터 연결 실패")]
-        public void ReadyHostDistinguishesLocalEditorStatus(TeamForgeConnectionState state, string english, string korean)
+        [Category("Trial")] public void ReadyHostDistinguishesLocalEditorStatus(TeamForgeConnectionState state, string english, string korean)
         {
             foreach (var stale in new[] { false, true })
             {
@@ -30,7 +30,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, true, "Host Ready · Editor sync limited", "호스트 준비 완료 · 에디터 동기화 제한")]
         [TestCase(true, false, "Host Ready · Hierarchy not ready", "호스트 준비 완료 · Hierarchy 준비 안 됨")]
         [TestCase(true, true, "✓ Host Ready", "✓ 호스트 준비 완료")]
-        public void ConnectedHostDistinguishesMissingCapabilitiesFromSnapshotReadiness(
+        [Category("Trial")] public void ConnectedHostDistinguishesMissingCapabilitiesFromSnapshotReadiness(
             bool available, bool snapshotReady, string english, string korean)
         {
             const TeamForgeConnectionState state = TeamForgeConnectionState.Connected;
@@ -44,7 +44,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(true, false, true, "⚠ Connected · Editor sync limited", "⚠ 연결됨 · 에디터 동기화 제한")]
         [TestCase(true, true, false, "⚠ Collaboration partially ready", "⚠ 협업 일부 준비됨")]
         [TestCase(true, true, true, "● Collaboration active", "● 협업 활성화됨")]
-        public void ConnectedGuestNeedsBothSyncCapabilitiesAndSnapshot(
+        [Category("Trial")] public void ConnectedGuestNeedsBothSyncCapabilitiesAndSnapshot(
             bool hierarchy, bool transform, bool snapshotReady, string english, string korean)
         {
             foreach (var ko in new[] { false, true })
@@ -61,7 +61,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeConnectionState.Handshaking, "◐ Connecting…", "◐ 연결 중…", "establishing", "세션에 연결")]
         [TestCase(TeamForgeConnectionState.Reconnecting, "◐ Waiting to reconnect…", "◐ 재연결 대기 중…", "waiting to retry", "다시 연결할 때까지")]
         [TestCase(TeamForgeConnectionState.Disconnecting, "◐ Disconnecting…", "◐ 연결 해제 중…", "leaving", "나가고")]
-        public void GuestProgressDistinguishesLeavingFromConnecting(
+        [Category("Trial")] public void GuestProgressDistinguishesLeavingFromConnecting(
             TeamForgeConnectionState state, string english, string korean, string detail, string koreanDetail)
         {
             foreach (var ko in new[] { false, true })
@@ -85,7 +85,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("scene_not_open", "Check the Host Scene", "호스트 씬을 확인")]
         [TestCase("collaboration_already_connected", "operation is active", "작업이 진행")]
         [TestCase("future_join_failure", "TeamForge", "TeamForge")]
-        public void GuestJoinFailureOffersOneWorkingCopyAndClose(string code, string english, string korean)
+        [Category("Trial")] public void GuestJoinFailureOffersOneWorkingCopyAndClose(string code, string english, string korean)
         {
             foreach (var ko in new[] { false, true })
             foreach (var copy in new[] { false, true })
@@ -112,7 +112,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("scene_baseline_mismatch", false)]
         [TestCase("project_identity_mismatch", true)]
         [TestCase("project_identity_mismatch", false)]
-        public void GuestJoinMismatchKeepsRecoverySeparateFromCopyAndClose(string code, bool windows)
+        [Category("Trial")] public void GuestJoinMismatchKeepsRecoverySeparateFromCopyAndClose(string code, bool windows)
         {
             var launcher = windows && code == "scene_baseline_mismatch";
             var primary = launcher ? TeamForgeRecoveryUx.GuestJoinAction.SwitchToLauncher
@@ -138,7 +138,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeHostFlowState.Ready, false)]
         [TestCase(TeamForgeHostFlowState.Stopping, false)]
         [TestCase(TeamForgeHostFlowState.Idle, true)]
-        public void StaleLanMenuSelectionDoesNotCommitAndIdleSelectionPreservesPort(
+        [Category("Trial")] public void StaleLanMenuSelectionDoesNotCommitAndIdleSelectionPreservesPort(
             TeamForgeHostFlowState blockedState, bool reconnectDesired)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
@@ -186,7 +186,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.Ready)]
         [TestCase(TeamForgeHostFlowState.Stopping)]
-        public void HostCodeGenerationCannotCommitAfterOwnershipChangesDuringConfirmation(
+        [Category("Trial")] public void HostCodeGenerationCannotCommitAfterOwnershipChangesDuringConfirmation(
             TeamForgeHostFlowState blockedState)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
@@ -242,7 +242,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("new-dirty-scene", 1, false)]
         [TestCase("same-project-new-revision", 1, true)]
         [TestCase("unchanged", 1, true)]
-        public void MatchingProjectSwitchRechecksAfterSave(string change, int prompts, bool expected)
+        [Category("Trial")] public void MatchingProjectSwitchRechecksAfterSave(string change, int prompts, bool expected)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 !TeamForgeHomeWindow.CanEditConnectionConfiguration())
@@ -334,7 +334,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Stopping)]
-        public void SceneSaveAndOpenCallbacksCannotApplyJoinSettingsDuringHostTransitions(TeamForgeHostFlowState blockedState)
+        [Category("Trial")] public void SceneSaveAndOpenCallbacksCannotApplyJoinSettingsDuringHostTransitions(TeamForgeHostFlowState blockedState)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 !TeamForgeHomeWindow.CanEditConnectionConfiguration())
@@ -385,7 +385,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeHostFlowState.Preflighting)]
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Stopping)]
-        public void HomeSessionActionsRespectHostTransitionsAndConfirmation(TeamForgeHostFlowState blockedState)
+        [Category("Trial")] public void HomeSessionActionsRespectHostTransitionsAndConfirmation(TeamForgeHostFlowState blockedState)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 !TeamForgeHomeWindow.CanEditConnectionConfiguration())
@@ -425,7 +425,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HomeConfigurationIsLockedWhileAnUnconfirmedHostMayStillOwnLiveChildren()
+        [Category("Trial")] public void HomeConfigurationIsLockedWhileAnUnconfirmedHostMayStillOwnLiveChildren()
         {
             foreach (TeamForgeConnectionState connection in Enum.GetValues(typeof(TeamForgeConnectionState)))
             foreach (TeamForgeHostFlowState host in Enum.GetValues(typeof(TeamForgeHostFlowState)))
@@ -444,7 +444,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void NeedsActionHostThatMayStillServeGuestsKeepsConnectionSettingsLocked()
+        [Category("Trial")] public void NeedsActionHostThatMayStillServeGuestsKeepsConnectionSettingsLocked()
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 TeamForgeConnectionService.ConnectionDesired ||

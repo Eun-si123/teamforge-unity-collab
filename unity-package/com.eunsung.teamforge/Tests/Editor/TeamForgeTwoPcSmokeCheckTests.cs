@@ -7,7 +7,7 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgeTwoPcSmokeCheckTests
     {
         [Test]
-        public void VisualInspectionDoesNotInferPrimitiveFromNameOrMutateSelection()
+        [Category("Trial")] public void VisualInspectionDoesNotInferPrimitiveFromNameOrMutateSelection()
         {
             var emptyNamedCube = new GameObject("Cube");
             var renamedPrimitive = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -53,7 +53,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RequiresConnectionAndIdentities()
+        [Category("Trial")] public void RequiresConnectionAndIdentities()
         {
             var disconnected = TeamForgeTwoPcSmokeCheck.Evaluate(
                 false, true, true, true, true, 4.0, 1, true);
@@ -66,7 +66,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RequiresNegotiatedFeaturesSnapshotAndActualRoundTrip()
+        [Category("Trial")] public void RequiresNegotiatedFeaturesSnapshotAndActualRoundTrip()
         {
             var noFeatures = TeamForgeTwoPcSmokeCheck.Evaluate(
                 true, true, false, true, true, 4.0, 1, true);
@@ -83,7 +83,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RequiresObservedRemotePeerButNeverClaimsFullField()
+        [Category("Trial")] public void RequiresObservedRemotePeerButNeverClaimsFullField()
         {
             var missing = TeamForgeTwoPcSmokeCheck.Evaluate(
                 true, true, true, true, true, 2.0, 0, true);

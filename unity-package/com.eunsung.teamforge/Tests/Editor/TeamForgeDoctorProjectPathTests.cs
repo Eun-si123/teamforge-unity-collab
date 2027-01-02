@@ -6,7 +6,7 @@ namespace EunSung.TeamForge
     public sealed class TeamForgeDoctorProjectPathTests
     {
         [Test]
-        public void ReportsTheEditorProjectRatherThanItsAssetsFolder()
+        [Category("Trial")] public void ReportsTheEditorProjectRatherThanItsAssetsFolder()
         {
             var project = Path.Combine(Path.GetPathRoot(Path.GetTempPath()), "TeamForge 한글 Project");
             var result = TeamForgeDoctor.CaptureProjectPath(Path.Combine(project, "Assets"));
@@ -16,7 +16,7 @@ namespace EunSung.TeamForge
 
         [TestCase(119, TeamForgeDoctorLevel.Pass)]
         [TestCase(120, TeamForgeDoctorLevel.Warning)]
-        public void AppliesExistingWarningBoundaryToTheProjectRoot(int length, TeamForgeDoctorLevel level)
+        [Category("Trial")] public void AppliesExistingWarningBoundaryToTheProjectRoot(int length, TeamForgeDoctorLevel level)
         {
             var volume = Path.GetPathRoot(Path.GetTempPath());
             var project = Path.Combine(volume, new string('a', length - volume.Length));
@@ -27,7 +27,7 @@ namespace EunSung.TeamForge
         }
 
         [Test]
-        public void CopiedReportOmitsTheLocalProjectPathWithoutHidingWarnings()
+        [Category("Trial")] public void CopiedReportOmitsTheLocalProjectPathWithoutHidingWarnings()
         {
             var volume = Path.GetPathRoot(Path.GetTempPath());
             var project = Path.Combine(volume, "TeamForge private local path");
@@ -42,7 +42,7 @@ namespace EunSung.TeamForge
         }
 
         [Test]
-        public void MissingAssetsPathDoesNotFallBackToTheWorkingDirectory()
+        [Category("Trial")] public void MissingAssetsPathDoesNotFallBackToTheWorkingDirectory()
         {
             var result = TeamForgeDoctor.CaptureProjectPath(string.Empty);
             Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Fail));

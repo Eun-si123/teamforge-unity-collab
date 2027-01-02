@@ -9,7 +9,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeHostFlowState.Ready, false)]
         [TestCase(TeamForgeHostFlowState.Stopping, false)]
         [TestCase(TeamForgeHostFlowState.Idle, true)]
-        public void LateHomeEditRestoresTheSavedFieldWithoutCommitting(
+        [Category("Trial")] public void LateHomeEditRestoresTheSavedFieldWithoutCommitting(
             TeamForgeHostFlowState hostState, bool reconnectDesired)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
@@ -55,7 +55,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AdvancedReflectsHomeNameChangesWithoutReplacingAnActiveEdit()
+        [Category("Trial")] public void AdvancedReflectsHomeNameChangesWithoutReplacingAnActiveEdit()
         {
             var name = new TextField("User Name") { isDelayed = true, value = "Before" };
             var saved = "After";
@@ -84,7 +84,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeConnectionState.Connected)]
         [TestCase(TeamForgeConnectionState.Reconnecting)]
         [TestCase(TeamForgeConnectionState.Disconnecting)]
-        public void DelayedEditsInBothWindowsKeepTheExistingTargetWhileConnectionOwnsIt(
+        [Category("Trial")] public void DelayedEditsInBothWindowsKeepTheExistingTargetWhileConnectionOwnsIt(
             TeamForgeConnectionState connectionState)
         {
             var originalState = TeamForgeConnectionService.State;

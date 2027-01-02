@@ -12,7 +12,7 @@ namespace EunSung.TeamForge
     {
         [TestCase(false)]
         [TestCase(true)]
-        public void HostPublishLeavesUnsavedComponentInItsSceneUntilTheOwnerSaves(bool editActive)
+        [Category("Trial")] public void HostPublishLeavesUnsavedComponentInItsSceneUntilTheOwnerSaves(bool editActive)
         {
             // Only replace an empty pristine untitled Scene (Unity cannot add to it).
             // Never replace a user Scene or discard user objects.
@@ -107,7 +107,7 @@ namespace EunSung.TeamForge
         }
 
         [Test]
-        public void HostPublishDoesNotAskToSaveATemporaryInspectorPreviewScene()
+        [Category("Trial")] public void HostPublishDoesNotAskToSaveATemporaryInspectorPreviewScene()
         {
             if (TeamForgeConnectionService.ConnectionDesired ||
                 TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
@@ -130,7 +130,7 @@ namespace EunSung.TeamForge
         }
 
         [Test]
-        public void UnverifiedLifecycleDoesNotPresentAConfirmedPortConflict()
+        [Category("Trial")] public void UnverifiedLifecycleDoesNotPresentAConfirmedPortConflict()
         {
             var mismatch = TeamForgeRecoveryUx.FromStableCode("lifecycle_identity_mismatch");
             Assert.That(mismatch.Code, Is.EqualTo("lifecycle_identity_mismatch"));
@@ -142,7 +142,7 @@ namespace EunSung.TeamForge
         }
 
         [Test]
-        public void CaseCollisionExplainsHowToMakeProjectPathsDistinct()
+        [Category("Trial")] public void CaseCollisionExplainsHowToMakeProjectPathsDistinct()
         {
             var result = TeamForgeRecoveryUx.FromStableCode("case_collision");
             Assert.That(result.Code, Is.EqualTo("case_collision"));
@@ -154,7 +154,7 @@ namespace EunSung.TeamForge
 
         [TestCase(false)]
         [TestCase(true)]
-        public void OversizedSharingMetadataExplainsTheLimitWithoutAssumingTheFileList(bool previouslyVerified)
+        [Category("Trial")] public void OversizedSharingMetadataExplainsTheLimitWithoutAssumingTheFileList(bool previouslyVerified)
         {
             var result = TeamForgeRecoveryUx.FromStableCode("metadata_too_large", previouslyVerified);
             Assert.That(result.Code, Is.EqualTo("metadata_too_large"));
@@ -167,7 +167,7 @@ namespace EunSung.TeamForge
         }
 
         [Test]
-        public void FailedSessionArchiveGivesRecoveryWithoutClaimingTheArchiveExists()
+        [Category("Trial")] public void FailedSessionArchiveGivesRecoveryWithoutClaimingTheArchiveExists()
         {
             var result = TeamForgeRecoveryUx.FromStableCode("durable_session_archive_failed");
             Assert.That(result.Code, Is.EqualTo("durable_session_archive_failed"));
@@ -181,7 +181,7 @@ namespace EunSung.TeamForge
 
         [TestCase(false)]
         [TestCase(true)]
-        public void UnavailableBaselineDoesNotClaimThePreviousSessionWasRestored(bool previousVerifiedActive)
+        [Category("Trial")] public void UnavailableBaselineDoesNotClaimThePreviousSessionWasRestored(bool previousVerifiedActive)
         {
             var result = TeamForgeRecoveryUx.FromStableCode("baseline_unavailable", previousVerifiedActive);
             Assert.That(result.Code, Is.EqualTo("baseline_unavailable"));
@@ -193,7 +193,7 @@ namespace EunSung.TeamForge
         }
 
         [Test]
-        public void BusySessionStoragePreservesFilesAndReturnsToReview()
+        [Category("Trial")] public void BusySessionStoragePreservesFilesAndReturnsToReview()
         {
             var busy = TeamForgeRecoveryUx.FromStableCode("durable_store_busy");
             Assert.That(busy.Code, Is.EqualTo("durable_store_busy"));
@@ -209,7 +209,7 @@ namespace EunSung.TeamForge
         }
 
         [Test]
-        public void ConfirmedPortConflictRetainsItsSpecificRecovery()
+        [Category("Trial")] public void ConfirmedPortConflictRetainsItsSpecificRecovery()
         {
             var conflict = TeamForgeRecoveryUx.FromStableCode("port_conflict");
             Assert.That(conflict.Code, Is.EqualTo("port_conflict"));

@@ -15,7 +15,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, true, true)]
         [TestCase(true, false, false)]
         [TestCase(false, true, false)]
-        public void PublishReviewShowsVersionGuidanceOnlyForCompactOnlyFileLists(bool first, bool reuse, bool compact)
+        [Category("Trial")] public void PublishReviewShowsVersionGuidanceOnlyForCompactOnlyFileLists(bool first, bool reuse, bool compact)
         {
             var text = TeamForgeHostFlow.PublishReviewText(new TeamForgeHostFlow.Review {
                 firstPublish = first, reuseExistingBaseline = reuse, requiresCompactGuest = compact
@@ -43,7 +43,7 @@ namespace EunSung.TeamForge.Tests
 
         // Each that the English has a text for.
         [Test]
-        public void WhatToDoAboutAFailureIsThereInKorean([Values("scene_baseline_mismatch", "project_identity_mismatch", "port_conflict", "durable_store_busy", "lifecycle_identity_mismatch",
+        [Category("Trial")] public void WhatToDoAboutAFailureIsThereInKorean([Values("scene_baseline_mismatch", "project_identity_mismatch", "port_conflict", "durable_store_busy", "lifecycle_identity_mismatch",
             "project_registry_limit", "access_code_incorrect", "invalid_authentication_token", "coordinator_timeout", "durable_session_archive_failed", "case_collision",
             "teamforge_package_not_transferable", "external_local_package", "non_nfc_path", "non_portable_path", "windows_reserved_path", "invalid_path_control", "symlink_rejected",
             "metadata_too_large", "teamforge_version_mismatch", "incompatible_project_descriptor", "host_direct_peer_unavailable", "host_runtime_exited", "host_commit_reply_timeout",
@@ -59,7 +59,7 @@ namespace EunSung.TeamForge.Tests
         });
 
         [Test]
-        public void HostReviewsSayTheSameInKorean() => InKorean(() =>
+        [Category("Trial")] public void HostReviewsSayTheSameInKorean() => InKorean(() =>
         {
             var review = new TeamForgeHostFlow.Review { added = 3, changed = 41, deleted = 5, totalFiles = 900, omitted = 21, omittedPreview = new[] { "Assets/Secrets" }, changedPreview = new[] { "Assets/Tree.mat" } };
             var text = TeamForgeHostFlow.PublishReviewText(review);
@@ -73,7 +73,7 @@ namespace EunSung.TeamForge.Tests
         });
 
         [Test]
-        public void PublishReviewNamesWhatGuestsDoNotGet()
+        [Category("Trial")] public void PublishReviewNamesWhatGuestsDoNotGet()
         {
             var review = new TeamForgeHostFlow.Review { firstPublish = true, omitted = 21, omittedPreview = new[] { "Assets/Secrets" } };
             StringAssert.Contains("Not sent, because of their names (21)", TeamForgeHostFlow.PublishReviewText(review));
@@ -85,7 +85,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(false, false, true)]
         [TestCase(true, false, false)]
         [TestCase(false, true, false)]
-        public void PublishReviewExplainsUnsavedConfirmedEditsOnlyWhenReplacingBaseline(
+        [Category("Trial")] public void PublishReviewExplainsUnsavedConfirmedEditsOnlyWhenReplacingBaseline(
             bool first, bool reuse, bool warns)
         {
             var text = TeamForgeHostFlow.PublishReviewText(new TeamForgeHostFlow.Review
@@ -114,14 +114,14 @@ namespace EunSung.TeamForge.Tests
         [TestCase("203.0.113.9", false)]
         [TestCase("host.example", false)]
         [TestCase("127.0.0.1", false)]
-        public void AHostAddressOfAFormerNetworkIsNoticed(string host, bool former)
+        [Category("Trial")] public void AHostAddressOfAFormerNetworkIsNoticed(string host, bool former)
         {
             var choices = new List<TeamForgeLanAddressChoice> { new TeamForgeLanAddressChoice("10.0.0.5", "Wi-Fi", "Wireless80211") };
             Assert.That(TeamForgeHostEndpointPolicy.IsNoLongerOfThisPc(host, choices), Is.EqualTo(former));
         }
 
         [Test]
-        public void AProjectFolderFromAnotherPcGetsAUserOfItsOwn()
+        [Category("Trial")] public void AProjectFolderFromAnotherPcGetsAUserOfItsOwn()
         {
             var settings = TeamForgeConnectionSettings.instance;
             settings.EnsureDefaults();
@@ -152,7 +152,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void LastHostedSessionRequiresMatchingBaselineOrVerifiedLegacyCheckpoint()
+        [Category("Trial")] public void LastHostedSessionRequiresMatchingBaselineOrVerifiedLegacyCheckpoint()
         {
             var approvedA = new string('a', 64);
             var publishedB = new string('b', 64);
@@ -174,11 +174,11 @@ namespace EunSung.TeamForge.Tests
         [TestCase("non_nfc_path")]
         [TestCase("windows_reserved_path")]
         [TestCase("symlink_rejected")]
-        public void AProjectThatCannotBeSharedSaysWhatToDo(string code) =>
+        [Category("Trial")] public void AProjectThatCannotBeSharedSaysWhatToDo(string code) =>
             Assert.That(TeamForgeRecoveryUx.FromStableCode(code).Message, Does.Contain("Technical Details names").And.Contain("start again"));
 
         [Test]
-        public void ANewSessionAloneIsNoReasonToAskAboutTheLaunchSettings()
+        [Category("Trial")] public void ANewSessionAloneIsNoReasonToAskAboutTheLaunchSettings()
         {
             const string saved = "{\n  \"projectId\": \"game\",\n  \"sessionId\": \"session-a\"\n}\n";
             Assert.That(TeamForgeHostFlow.SameButForTheSession(saved, saved.Replace("session-a", "session-b")), Is.True);
@@ -190,7 +190,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeHostFlowState.AwaitingPublishConfirmation)]
         [TestCase(TeamForgeHostFlowState.Ready)]
         [TestCase(TeamForgeHostFlowState.Stopping)]
-        public void AdvancedDelayedEditDoesNotWriteWhileHostOwnsConfiguration(TeamForgeHostFlowState blockedState)
+        [Category("Trial")] public void AdvancedDelayedEditDoesNotWriteWhileHostOwnsConfiguration(TeamForgeHostFlowState blockedState)
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 !TeamForgeHomeWindow.CanEditConnectionConfiguration())
@@ -229,7 +229,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AdvancedRoutingEditCancelsPendingReloadResumeOnlyWhenCommitted()
+        [Category("Trial")] public void AdvancedRoutingEditCancelsPendingReloadResumeOnlyWhenCommitted()
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 !TeamForgeHomeWindow.CanEditConnectionConfiguration())
@@ -287,7 +287,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinCodeRoundTripsSessionWithoutAuthenticationSecret()
+        [Category("Trial")] public void JoinCodeRoundTripsSessionWithoutAuthenticationSecret()
         {
             var settings = TeamForgeConnectionSettings.instance;
             settings.EnsureDefaults();
@@ -341,7 +341,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinCodeCreationRejectsInvalidCachedSceneBaseline()
+        [Category("Trial")] public void JoinCodeCreationRejectsInvalidCachedSceneBaseline()
         {
             var settings = TeamForgeConnectionSettings.instance;
             settings.EnsureDefaults();
@@ -427,7 +427,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinCodeRejectsMalformedPayload()
+        [Category("Trial")] public void JoinCodeRejectsMalformedPayload()
         {
             Assert.That(
                 TeamForgeJoinCode.TryParse("TF1.not-base64!", out var payload, out var error),
@@ -437,7 +437,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinCodeRejectsDifferentProductVersion()
+        [Category("Trial")] public void JoinCodeRejectsDifferentProductVersion()
         {
             var payload = new TeamForgeJoinCodePayload
             {
@@ -462,7 +462,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinCodeRejectsDisplayControlCharacters()
+        [Category("Trial")] public void JoinCodeRejectsDisplayControlCharacters()
         {
             var payload = new TeamForgeJoinCodePayload
             {
@@ -552,7 +552,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinCodeRejectsMalformedSceneFingerprint()
+        [Category("Trial")] public void JoinCodeRejectsMalformedSceneFingerprint()
         {
             var payload = new TeamForgeJoinCodePayload
             {
@@ -582,7 +582,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinProjectCompatibilitySeparatesMatchingMissingAndDifferentIdentities()
+        [Category("Trial")] public void JoinProjectCompatibilitySeparatesMatchingMissingAndDifferentIdentities()
         {
             var payload = new TeamForgeJoinCodePayload
             {
@@ -614,7 +614,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinProjectLocatorAcceptsOnlyMatchingUnityProjectIdentity()
+        [Category("Trial")] public void JoinProjectLocatorAcceptsOnlyMatchingUnityProjectIdentity()
         {
             var root = Path.Combine(Path.GetTempPath(), "teamforge-join-locator-" + Guid.NewGuid().ToString("N"));
             try
@@ -668,7 +668,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void JoinProjectLocatorRejectsFolderWithoutHostProjectDescriptor()
+        [Category("Trial")] public void JoinProjectLocatorRejectsFolderWithoutHostProjectDescriptor()
         {
             var root = Path.Combine(Path.GetTempPath(), "teamforge-join-locator-empty-" + Guid.NewGuid().ToString("N"));
             try
@@ -695,7 +695,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void BaselineFingerprintHashIsStableAndSha256Sized()
+        [Category("Trial")] public void BaselineFingerprintHashIsStableAndSha256Sized()
         {
             var first = TeamForgeBaselineFingerprint.HashBytes(Encoding.UTF8.GetBytes("teamforge-baseline"));
             var second = TeamForgeBaselineFingerprint.HashBytes(Encoding.UTF8.GetBytes("teamforge-baseline"));
@@ -711,13 +711,13 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Logs")]
         [TestCase("UserSettings")]
         [TestCase(".git")]
-        public void TestLabExcludesGeneratedAndIdentityLocalDirectories(string name)
+        [Category("Trial")] public void TestLabExcludesGeneratedAndIdentityLocalDirectories(string name)
         {
             Assert.That(TeamForgeTestLab.IsExcludedDirectoryName(name), Is.True);
         }
 
         [Test]
-        public void TestLabRejectsCloneInsideSource()
+        [Category("Trial")] public void TestLabRejectsCloneInsideSource()
         {
             var source = Path.Combine(Path.GetTempPath(), "teamforge-source");
             var inside = Path.Combine(source, "clone");
@@ -728,7 +728,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void GenericServerEnvironmentTokenIsNotConsumedByUnityClientSettings()
+        [Category("Trial")] public void GenericServerEnvironmentTokenIsNotConsumedByUnityClientSettings()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var oldStored = settings.AuthenticationToken;
@@ -759,7 +759,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void GuestLauncherCredentialUsesOnlyTheNonserializedInMemorySeam()
+        [Category("Trial")] public void GuestLauncherCredentialUsesOnlyTheNonserializedInMemorySeam()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var previous = settings.AuthenticationToken;
@@ -802,7 +802,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void TestLabGuestOneShotCodeOverridesOnlyExactTargetAndDoesNotReplaceSavedCode()
+        [Category("Trial")] public void TestLabGuestOneShotCodeOverridesOnlyExactTargetAndDoesNotReplaceSavedCode()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var oldStored = settings.AuthenticationToken;
@@ -850,7 +850,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void TestLabCanKeepLastCloneOfflineForLateJoin()
+        [Category("Trial")] public void TestLabCanKeepLastCloneOfflineForLateJoin()
         {
             Assert.That(TeamForgeTestLab.ShouldAutoConnectClone(0, 2, true, true), Is.True);
             Assert.That(TeamForgeTestLab.ShouldAutoConnectClone(1, 2, true, true), Is.False);
@@ -860,7 +860,7 @@ namespace EunSung.TeamForge.Tests
 
 
         [Test]
-        public void TestLabBootstrapSchemaCarriesExactHostSceneBaseline()
+        [Category("Trial")] public void TestLabBootstrapSchemaCarriesExactHostSceneBaseline()
         {
             var bootstrapType = typeof(TeamForgeTestLab).Assembly.GetType(
                 "EunSung.TeamForge.TeamForgeCloneBootstrapData",
@@ -883,7 +883,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void ProductionGuestHandoffSchemaIsSeparateBoundedAndSecretFree()
+        [Category("Trial")] public void ProductionGuestHandoffSchemaIsSeparateBoundedAndSecretFree()
         {
             var assembly = typeof(TeamForgeHostFlow).Assembly;
             var handoffType = assembly.GetType("EunSung.TeamForge.TeamForgeGuestHandoffData", true);
@@ -922,7 +922,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void QuickStartCreatesHumanReadableUniqueSessionIds()
+        [Category("Trial")] public void QuickStartCreatesHumanReadableUniqueSessionIds()
         {
             var first = TeamForgeQuickStartUtility.NewSessionId();
             var second = TeamForgeQuickStartUtility.NewSessionId();
@@ -933,7 +933,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void FriendlyErrorsHideKnownProtocolNoiseBehindUserAction()
+        [Category("Trial")] public void FriendlyErrorsHideKnownProtocolNoiseBehindUserAction()
         {
             Assert.That(
                 TeamForgeQuickStartUtility.FriendlyConnectionError(
@@ -951,7 +951,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(true, true, false, false, true, "Hierarchy –")]
         [TestCase(true, false, true, true, false, "Transform –")]
         [TestCase(false, true, true, true, false, "Presence –")]
-        public void DoctorWarnsWhenConnectedCollaborationIsLimited(bool presence, bool transform,
+        [Category("Trial")] public void DoctorWarnsWhenConnectedCollaborationIsLimited(bool presence, bool transform,
             bool hierarchy, bool snapshotReady, bool delayed, string reason)
         {
             var result = TeamForgeDoctor.CaptureConnectedRealtime(
@@ -964,7 +964,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false, "Project Transfer –")]
         [TestCase(true, "Project Transfer ✓")]
-        public void DoctorPassesReadyRealtimeWithoutRequiringProjectTransfer(bool transfer, string capability)
+        [Category("Trial")] public void DoctorPassesReadyRealtimeWithoutRequiringProjectTransfer(bool transfer, string capability)
         {
             var result = TeamForgeDoctor.CaptureConnectedRealtime(true, true, true, transfer, true, false);
             Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Pass));
@@ -973,7 +973,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void DoctorSummarySeparatesProblemsFromWarnings()
+        [Category("Trial")] public void DoctorSummarySeparatesProblemsFromWarnings()
         {
             var results = new[]
             {
@@ -994,7 +994,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeProjectBootstrapState.SyncRequired, TeamForgeDoctorLevel.Warning, "Managed staging sync required")]
         [TestCase(TeamForgeProjectBootstrapState.ProjectUuidMismatch, TeamForgeDoctorLevel.Fail, "open the correct Project copy")]
         [TestCase(TeamForgeProjectBootstrapState.InvitationMismatch, TeamForgeDoctorLevel.Fail, "activation are blocked")]
-        public void DoctorExplainsEachConnectedProjectTransferState(TeamForgeProjectBootstrapState state,
+        [Category("Trial")] public void DoctorExplainsEachConnectedProjectTransferState(TeamForgeProjectBootstrapState state,
             TeamForgeDoctorLevel expectedLevel, string messageFragment)
         {
             var result = TeamForgeDoctor.CaptureProjectBootstrap(state, TeamForgeConnectionState.Connected, true);
@@ -1006,7 +1006,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeConnectionState.Disconnected, true, TeamForgeDoctorLevel.Warning)]
         [TestCase(TeamForgeConnectionState.Reconnecting, false, TeamForgeDoctorLevel.Warning)]
         [TestCase(TeamForgeConnectionState.Faulted, false, TeamForgeDoctorLevel.Warning)]
-        public void DoctorDistinguishesOfflineUseFromConnectionProblems(TeamForgeConnectionState connection,
+        [Category("Trial")] public void DoctorDistinguishesOfflineUseFromConnectionProblems(TeamForgeConnectionState connection,
             bool transferExpected, TeamForgeDoctorLevel expectedLevel)
         {
             var result = TeamForgeDoctor.CaptureProjectBootstrap(TeamForgeProjectBootstrapState.Offline,
@@ -1018,7 +1018,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeProjectBootstrapState.CapabilityUnavailable)]
         [TestCase(TeamForgeProjectBootstrapState.BaselineUnavailable)]
         [TestCase(TeamForgeProjectBootstrapState.BaselineAvailableNoSeed)]
-        public void DoctorTreatsProjectTransferAsOptionalWithoutAProjectInvite(TeamForgeProjectBootstrapState state)
+        [Category("Trial")] public void DoctorTreatsProjectTransferAsOptionalWithoutAProjectInvite(TeamForgeProjectBootstrapState state)
         {
             var result = TeamForgeDoctor.CaptureProjectBootstrap(state, TeamForgeConnectionState.Connected, false);
             Assert.That(result.Level, Is.EqualTo(TeamForgeDoctorLevel.Info));
@@ -1027,7 +1027,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void DoctorSummaryForStaleProjectDoesNotClaimReadiness()
+        [Category("Trial")] public void DoctorSummaryForStaleProjectDoesNotClaimReadiness()
         {
             var result = TeamForgeDoctor.CaptureProjectBootstrap(TeamForgeProjectBootstrapState.SyncRequired,
                 TeamForgeConnectionState.Connected, true, syncReason: "baseline_outdated");
@@ -1038,7 +1038,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostFlowExposesExplicitReviewReadyAndOwnedStopStates()
+        [Category("Trial")] public void HostFlowExposesExplicitReviewReadyAndOwnedStopStates()
         {
             Assert.That((int)TeamForgeHostFlowState.Idle, Is.EqualTo(0));
             Assert.That((int)TeamForgeHostFlowState.AwaitingPublishConfirmation, Is.EqualTo(2));
@@ -1063,7 +1063,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostCheckpointPreviewAcceptsOnlyBoundedReviewForPinnedBaseline()
+        [Category("Trial")] public void HostCheckpointPreviewAcceptsOnlyBoundedReviewForPinnedBaseline()
         {
             var baseline = new TeamForgeHostFlow.BaselinePart
             {
@@ -1102,7 +1102,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostCheckpointPreviewRetainsOnlyCanonicalChangedSuccessorHash()
+        [Category("Trial")] public void HostCheckpointPreviewRetainsOnlyCanonicalChangedSuccessorHash()
         {
             var baseline = new TeamForgeHostFlow.BaselinePart
             {
@@ -1151,7 +1151,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostCheckpointPreviewIdentifiesPackageFileAndOnlyRecognizedEncodingGuidance()
+        [Category("Trial")] public void HostCheckpointPreviewIdentifiesPackageFileAndOnlyRecognizedEncodingGuidance()
         {
             var baseline = new TeamForgeHostFlow.BaselinePart();
             foreach (var (code, reason, expected) in new[]
@@ -1177,7 +1177,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostCheckpointAssetReviewValidatesCountsPathsAndLegacyReplies()
+        [Category("Trial")] public void HostCheckpointAssetReviewValidatesCountsPathsAndLegacyReplies()
         {
             var baseline = new TeamForgeHostFlow.BaselinePart
             {
@@ -1229,7 +1229,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("needs_action", "host_preview_baseline_changed", "BaselineChanged")]
         [TestCase("needs_action", "unknown", "Failed")]
         [TestCase("preview_ready", "source_changed", "Failed")]
-        public void HostCheckpointPreviewUsesOnlyKnownFailureCodes(string state, string code, string expected)
+        [Category("Trial")] public void HostCheckpointPreviewUsesOnlyKnownFailureCodes(string state, string code, string expected)
         {
             var baseline = new TeamForgeHostFlow.BaselinePart { revision = 7 };
             var reply = "{\"state\":\"" + state + "\",\"failure\":{\"rawCode\":\"" + code +
@@ -1244,7 +1244,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("{\"state\":\"needs_action\"}")]
         [TestCase("{\"state\":\"needs_action\",\"failure\":{\"rawCode\":\"source_changed\"},\"review\":{}}")]
         [TestCase("not-json")]
-        public void HostCheckpointPreviewMalformedFailureStaysGeneric(string reply)
+        [Category("Trial")] public void HostCheckpointPreviewMalformedFailureStaysGeneric(string reply)
         {
             Assert.That(TeamForgeHostFlow.DecodeCheckpointPreview(reply, new TeamForgeHostFlow.BaselinePart(),
                 out var previewState), Is.Null);
@@ -1252,7 +1252,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void OptionalGuestShareFormatsOnlyValidSyntheticCredentialsWithoutClipboardEffects()
+        [Category("Trial")] public void OptionalGuestShareFormatsOnlyValidSyntheticCredentialsWithoutClipboardEffects()
         {
             var original = UnityEditor.EditorGUIUtility.systemCopyBuffer;
             const string fakeInvite = "TF1_PUBLIC_SYNTHETIC_FIXTURE";
@@ -1275,7 +1275,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostBridgeRequestBudgetMatchesNodeUtf8FrameBoundary()
+        [Category("Trial")] public void HostBridgeRequestBudgetMatchesNodeUtf8FrameBoundary()
         {
             const int frameBytes = 1_048_576;
             const string prefix = "{\"requestId\":\"test\",\"padding\":\"";
@@ -1289,7 +1289,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostBridgeUnitySerializerKeepsSyntheticLongLocalizedPathUnderBudget()
+        [Category("Trial")] public void HostBridgeUnitySerializerKeepsSyntheticLongLocalizedPathUnderBudget()
         {
             // Exercise the actual private Request/Arguments DTOs and Unity's serializer,
             // not a hand-written JSON approximation. This is synthetic CI evidence,
@@ -1321,7 +1321,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HomeConfigurationIsEditableOnlyWhenConnectionAndHostAreIdle()
+        [Category("Trial")] public void HomeConfigurationIsEditableOnlyWhenConnectionAndHostAreIdle()
         {
             foreach (TeamForgeConnectionState connection in Enum.GetValues(typeof(TeamForgeConnectionState)))
             foreach (TeamForgeHostFlowState host in Enum.GetValues(typeof(TeamForgeHostFlowState)))
@@ -1337,7 +1337,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AdvancedConfigurationEditCannotCommitWhileTheHostMayStillOwnLiveChildren()
+        [Category("Trial")] public void AdvancedConfigurationEditCannotCommitWhileTheHostMayStillOwnLiveChildren()
         {
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Disconnected ||
                 TeamForgeConnectionService.ConnectionDesired ||
@@ -1389,7 +1389,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(TeamForgeHostFlowState.Ready, "Guest", false)]
         [TestCase(TeamForgeHostFlowState.NeedsAction, "Host", false)]
         [TestCase(TeamForgeHostFlowState.NeedsAction, "Guest", false)]
-        public void CurrentHostRecoveryStateRetiresOldErrorsWithoutErasingUnrelatedGuestErrors(
+        [Category("Trial")] public void CurrentHostRecoveryStateRetiresOldErrorsWithoutErasingUnrelatedGuestErrors(
             TeamForgeHostFlowState state,
             string priorRole,
             bool expected)
@@ -1398,7 +1398,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void CoordinatorTimeoutRecoveryDoesNotMisattributeCause()
+        [Category("Trial")] public void CoordinatorTimeoutRecoveryDoesNotMisattributeCause()
         {
             var presentation = TeamForgeRecoveryUx.FromStableCode("coordinator_timeout");
             Assert.That(presentation.Code, Is.EqualTo("coordinator_timeout"));
@@ -1409,14 +1409,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostCollaborationInviteCannotBeCopiedBeforeHostReady()
+        [Category("Trial")] public void HostCollaborationInviteCannotBeCopiedBeforeHostReady()
         {
             Assert.That(TeamForgeHostFlow.CopyCollaborationInvite(out var error), Is.False);
             Assert.That(error, Does.Contain("Host Ready"));
         }
 
         [Test]
-        public void HostReadyAcceptsOnlyTheBootstrapEnvelopeWithRealtimeSession()
+        [Category("Trial")] public void HostReadyAcceptsOnlyTheBootstrapEnvelopeWithRealtimeSession()
         {
             Assert.That(
                 TeamForgeHostFlow.LooksLikeCollaborationInvite(
@@ -1433,7 +1433,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void GuestLauncherCollaborationInviteStaysDistinctFromTf1SessionCode()
+        [Category("Trial")] public void GuestLauncherCollaborationInviteStaysDistinctFromTf1SessionCode()
         {
             const string launcherInvite =
                 "{\"format\":\"teamforge-bootstrap-invite-v1\",\"sessionJoinCode\":\"TF1.bound-session\"}";
@@ -1448,7 +1448,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostEndpointPolicyRejectsDefaultLoopbackForLanButPreservesExplicitLocalOnlyMode()
+        [Category("Trial")] public void HostEndpointPolicyRejectsDefaultLoopbackForLanButPreservesExplicitLocalOnlyMode()
         {
             Assert.That(
                 TeamForgeHostEndpointPolicy.TryValidateHostingPolicy(
@@ -1475,7 +1475,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("192.168.219.999")]
         [TestCase("192.168.219.005")]
         [TestCase("127.1")]
-        public void HostListenPolicyRejectsIncompleteNumericIpv4(string input)
+        [Category("Trial")] public void HostListenPolicyRejectsIncompleteNumericIpv4(string input)
         {
             Assert.That(TeamForgeHostEndpointPolicy.TryValidateListenHost(input, out var error), Is.False);
             Assert.That(error, Does.Contain("four decimal octets"));
@@ -1487,7 +1487,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("localhost")]
         [TestCase("node.local")]
         [TestCase("::1")]
-        public void HostListenPolicyPreservesCompleteIpAndNamedHosts(string input)
+        [Category("Trial")] public void HostListenPolicyPreservesCompleteIpAndNamedHosts(string input)
         {
             Assert.That(TeamForgeHostEndpointPolicy.TryValidateListenHost(input, out var error), Is.True, error);
         }
@@ -1501,13 +1501,13 @@ namespace EunSung.TeamForge.Tests
         [TestCase("224.0.0.1", false)]
         [TestCase("255.255.255.255", false)]
         [TestCase("::1", false)]
-        public void LanAddressPickerAcceptsOnlyUsableIpv4InterfaceCandidates(string ip, bool expected)
+        [Category("Trial")] public void LanAddressPickerAcceptsOnlyUsableIpv4InterfaceCandidates(string ip, bool expected)
         {
             Assert.That(TeamForgeHostEndpointPolicy.IsValidLanAddressCandidate(ip), Is.EqualTo(expected));
         }
 
         [Test]
-        public void HostAccessCodeGeneratorUsesCryptographicUrlSafeRandomness()
+        [Category("Trial")] public void HostAccessCodeGeneratorUsesCryptographicUrlSafeRandomness()
         {
             var first = TeamForgeConnectionSettings.GenerateHostAccessCode();
             var second = TeamForgeConnectionSettings.GenerateHostAccessCode();
@@ -1517,7 +1517,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostAccessCodeCreationPreservesExistingCredential()
+        [Category("Trial")] public void HostAccessCodeCreationPreservesExistingCredential()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var previous = settings.AuthenticationToken;
@@ -1536,7 +1536,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostEndpointPolicyRequiresAuthenticationAndBuildsExplicitLanGuestAddress()
+        [Category("Trial")] public void HostEndpointPolicyRequiresAuthenticationAndBuildsExplicitLanGuestAddress()
         {
             Assert.That(
                 TeamForgeHostEndpointPolicy.TryBuildAdvertisedAddress(
@@ -1566,7 +1566,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void WindowsLanFirewallPolicyUsesOnlyNarrowPrivateLocalSubnetRules()
+        [Category("Trial")] public void WindowsLanFirewallPolicyUsesOnlyNarrowPrivateLocalSubnetRules()
         {
             Assert.That(TeamForgeWindowsFirewall.DefaultCoordinatorPort, Is.EqualTo(5080));
             Assert.That(TeamForgeWindowsFirewall.DefaultSeedPort, Is.EqualTo(5091));
@@ -1603,7 +1603,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void WindowsHostProfileProbeTargetsAdvertisedIpv4WithoutChangingFirewallPolicy()
+        [Category("Trial")] public void WindowsHostProfileProbeTargetsAdvertisedIpv4WithoutChangingFirewallPolicy()
         {
             var script = TeamForgeWindowsFirewall.BuildHostNetworkCategoryProbeScript("192.0.2.19");
             Assert.That(script, Does.Contain("Get-NetIPAddress -AddressFamily IPv4 -IPAddress '192.0.2.19'"));
@@ -1622,7 +1622,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void PreferredSeedPortMigratesToTheDefaultAndAcceptsAStickyFallback()
+        [Category("Trial")] public void PreferredSeedPortMigratesToTheDefaultAndAcceptsAStickyFallback()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var previous = settings.PreferredSeedPort;
@@ -1643,7 +1643,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void FirewallCleanupOnStopPreferenceCanBeChangedWithoutAffectingStickySeedPort()
+        [Category("Trial")] public void FirewallCleanupOnStopPreferenceCanBeChangedWithoutAffectingStickySeedPort()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var previousCleanup = settings.RemoveLanFirewallRulesOnStop;
@@ -1670,14 +1670,14 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(0)]
         [TestCase(65536)]
-        public void WindowsLanFirewallPolicyRejectsInvalidPorts(int port)
+        [Category("Trial")] public void WindowsLanFirewallPolicyRejectsInvalidPorts(int port)
         {
             Assert.Throws<ArgumentOutOfRangeException>(() =>
                 TeamForgeWindowsFirewall.BuildInstallScript(port, 5091));
         }
 
         [Test]
-        public void Wp5RecoveryUsesStableSceneAndPortStatesWithoutBypassOrTermination()
+        [Category("Trial")] public void Wp5RecoveryUsesStableSceneAndPortStatesWithoutBypassOrTermination()
         {
             var scene = TeamForgeRecoveryUx.FromStableCode("scene_baseline_mismatch", true);
             Assert.That(scene.Title, Does.Contain("Saved Scene"));
@@ -1693,14 +1693,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void GuestLauncherActivationDoesNotRunForAnotherEditorPlatform()
+        [Category("Trial")] public void GuestLauncherActivationDoesNotRunForAnotherEditorPlatform()
         {
             Assert.That(TeamForgeGuestLauncherActivation.TryActivateExistingGuestLauncher(false), Is.False);
         }
 
 #if UNITY_EDITOR_WIN
         [Test]
-        public void GuestLauncherActivationOpensOnlyAnExistingWindowsSignal()
+        [Category("Trial")] public void GuestLauncherActivationOpensOnlyAnExistingWindowsSignal()
         {
             var name = @"Local\TeamForge.Launcher.Guest-Test-" + Guid.NewGuid().ToString("N") + ".Activate";
             Assert.That(TeamForgeGuestLauncherActivation.TrySetExistingLauncherEvent(name), Is.False);
@@ -1717,7 +1717,7 @@ namespace EunSung.TeamForge.Tests
 #endif
 
         [Test]
-        public void HostRecoveryExplainsCoordinatorRegistryCapacityWithoutChangingTheAction()
+        [Category("Trial")] public void HostRecoveryExplainsCoordinatorRegistryCapacityWithoutChangingTheAction()
         {
             var capacity = TeamForgeRecoveryUx.FromStableCode("project_registry_limit");
             Assert.That(capacity.Code, Is.EqualTo("project_registry_limit"));
@@ -1732,7 +1732,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void Wp5CurrentRunDiagnosticsAreBoundedAndSecretSafe()
+        [Category("Trial")] public void Wp5CurrentRunDiagnosticsAreBoundedAndSecretSafe()
         {
             const string secret = "wp5-secret-that-must-not-appear";
             for (var index = 0; index < 40; index += 1)
@@ -1757,7 +1757,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void SharedEditorDiagnosticsMaskPersonalDataAndLocalDiagnosticsKeepEndpoint()
+        [Category("Trial")] public void SharedEditorDiagnosticsMaskPersonalDataAndLocalDiagnosticsKeepEndpoint()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var previousAddress = settings.ServerAddress;
@@ -1794,7 +1794,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostFailureDiagnosticDetailPreservesBackendMessageAndRedactsBridgeSecrets()
+        [Category("Trial")] public void HostFailureDiagnosticDetailPreservesBackendMessageAndRedactsBridgeSecrets()
         {
             var settings = TeamForgeConnectionSettings.instance;
             var previousToken = settings.AuthenticationToken;
@@ -1851,7 +1851,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostBridgeAuthenticationUsesExactSettingsWithoutParentFallback()
+        [Category("Trial")] public void HostBridgeAuthenticationUsesExactSettingsWithoutParentFallback()
         {
             var type = typeof(TeamForgeHostFlow);
             const System.Reflection.BindingFlags flags =
@@ -1878,7 +1878,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RetiredHostBridgeCallbacksCannotAffectSuccessor()
+        [Category("Trial")] public void RetiredHostBridgeCallbacksCannotAffectSuccessor()
         {
             var type = typeof(TeamForgeHostFlow);
             const System.Reflection.BindingFlags flags =
@@ -1945,7 +1945,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostUnexpectedBridgeExitRevokesStaleReadyState()
+        [Category("Trial")] public void HostUnexpectedBridgeExitRevokesStaleReadyState()
         {
             var hostFlow = typeof(TeamForgeHostFlow);
             var bridgeField = hostFlow.GetField(
@@ -2014,7 +2014,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostStageDiagnosticsUseCurrentKnownStageAndRejectUntrustedLabels()
+        [Category("Trial")] public void HostStageDiagnosticsUseCurrentKnownStageAndRejectUntrustedLabels()
         {
             var hostType = typeof(TeamForgeHostFlow);
             var responseType = hostType.GetNestedType(
@@ -2052,7 +2052,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HostPreflightFailuresArraySurvivesUnityJsonDeserialization()
+        [Category("Trial")] public void HostPreflightFailuresArraySurvivesUnityJsonDeserialization()
         {
             var responseType = typeof(TeamForgeHostFlow).GetNestedType(
                 "Response",
@@ -2092,7 +2092,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void LiveCameraFollowRequiresSavedMatchingSceneAndSamePeerConnection()
+        [Category("Trial")] public void LiveCameraFollowRequiresSavedMatchingSceneAndSamePeerConnection()
         {
             const string scene = "0123456789abcdef0123456789abcdef";
             var member = new PresenceRecord
@@ -2158,7 +2158,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(EventType.MouseMove, false)]
         [TestCase(EventType.MouseUp, false)]
         [TestCase(EventType.KeyDown, false)]
-        public void LiveCameraFollowClassifiesPointerInputBeforeAndAfterAHandleConsumesIt(
+        [Category("Trial")] public void LiveCameraFollowClassifiesPointerInputBeforeAndAfterAHandleConsumesIt(
             EventType original, bool stopsFollow)
         {
             var canvas = new Vector2(450, 190);
@@ -2173,14 +2173,14 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void LiveCameraFollowDoesNotTreatALayoutPassAsTheUnderlyingDrag()
+        [Category("Trial")] public void LiveCameraFollowDoesNotTreatALayoutPassAsTheUnderlyingDrag()
         {
             Assert.That(TeamForgeCameraFollowService.IsManualPointerInput(
                 EventType.Layout, EventType.MouseDrag, new Vector2(450, 190)), Is.False);
         }
 
         [Test]
-        public void LiveCameraFollowExpiresLocalObservationsWithoutRemoteClockAssumptions()
+        [Category("Trial")] public void LiveCameraFollowExpiresLocalObservationsWithoutRemoteClockAssumptions()
         {
             Assert.That(TeamForgeCameraFollowPolicy.IsFresh(105, 100), Is.True);
             Assert.That(TeamForgeCameraFollowPolicy.IsFresh(114.5, 100), Is.True,
@@ -2193,7 +2193,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RemoteCameraRotationIsNormalizedBeforeSceneViewApplication()
+        [Category("Trial")] public void RemoteCameraRotationIsNormalizedBeforeSceneViewApplication()
         {
             var rotation = TeamForgePresenceService.NormalizeCameraRotation(
                 new TeamForgeQuaternionDto { w = 2f });
@@ -2204,7 +2204,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RecoveryDiagnosticsKeepExplicitHostRoleAndOperation()
+        [Category("Trial")] public void RecoveryDiagnosticsKeepExplicitHostRoleAndOperation()
         {
             var report = TeamForgeRecoveryUx.BuildCopyDiagnostics(
                 "Host",

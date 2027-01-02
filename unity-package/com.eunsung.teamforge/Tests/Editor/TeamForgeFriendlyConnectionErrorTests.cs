@@ -11,7 +11,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("[HTTP 401]")]
         [TestCase("The server returned status code '401' when status code '101' was expected.")]
         [TestCase("The remote server returned an error: (401) Unauthorized.")]
-        public void RecognizesActualUnauthorizedStatus(string error)
+        [Category("Trial")] public void RecognizesActualUnauthorizedStatus(string error)
         {
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.StartWith("Authentication failed."));
         }
@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Cannot reach Coordinator on port 401.")]
         [TestCase("Could not open Assets/unauthorized.unity.")]
         [TestCase("Could not open Assets/401 Unauthorized.unity.")]
-        public void DoesNotTurnUnrelatedDetailsIntoAuthenticationFailures(string error)
+        [Category("Trial")] public void DoesNotTurnUnrelatedDetailsIntoAuthenticationFailures(string error)
         {
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
         }
@@ -28,7 +28,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("session_superseded")]
         [TestCase("Remote close: 4001 session_superseded")]
         [TestCase("Server error session_superseded: A newer connection replaced this editor presence.")]
-        public void SupersededSessionExplainsHowToReconnectWithoutReplacingAnotherEditor(string error)
+        [Category("Trial")] public void SupersededSessionExplainsHowToReconnectWithoutReplacingAnotherEditor(string error)
         {
             var guidance = TeamForgeQuickStartUtility.FriendlyConnectionError(error);
             Assert.That(guidance, Does.Contain("same TeamForge User ID"));
@@ -39,7 +39,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Remote close: 4001 other_reason")]
         [TestCase("Remote close: 1000 session_superseded")]
         [TestCase("Server error unrelated_session_superseded: Project data not available.")]
-        public void DoesNotTurnUnrelatedDetailsIntoSupersededSessions(string error)
+        [Category("Trial")] public void DoesNotTurnUnrelatedDetailsIntoSupersededSessions(string error)
         {
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
         }
@@ -52,14 +52,14 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Saved baseline object GlobalObjectId_V1-2-ab-0-0 is missing locally", "same saved Scene baseline", "Project를 다시 받은 뒤")]
         [TestCase("Unable to connect to the remote server", "Unable to connect", "연결하지 못했습니다")]
         [TestCase("Protocol Hello timed out.", "timed out", "답이 오지 않았습니다")]
-        public void SaysWhatHappened(string error, string english, string korean)
+        [Category("Trial")] public void SaysWhatHappened(string error, string english, string korean)
         {
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.Contain(english));
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error, true), Does.Contain(korean));
         }
 
         [Test]
-        public void ARefusalInsideAConnectFailureIsWhatCounts()
+        [Category("Trial")] public void ARefusalInsideAConnectFailureIsWhatCounts()
         {
             var refused = new System.Net.WebSockets.WebSocketException("Unable to connect to the remote server",
                 new System.Exception("The server returned status code '401' when status code '101' was expected."));
@@ -70,11 +70,11 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase("Could not open Assets/host_stopped.unity.")]
         [TestCase("Remote close: EndpointUnavailable")]
-        public void DoesNotTurnOtherDetailsIntoAStoppedHost(string error) =>
+        [Category("Trial")] public void DoesNotTurnOtherDetailsIntoAStoppedHost(string error) =>
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Is.EqualTo(error));
 
         [Test]
-        public void BaselineErrorStillRecommendsTheHostProjectWhenTheObjectIdContains401()
+        [Category("Trial")] public void BaselineErrorStillRecommendsTheHostProjectWhenTheObjectIdContains401()
         {
             var error = "Saved baseline object GlobalObjectId_V1-2-a401bc-0-0 is missing locally";
             Assert.That(TeamForgeQuickStartUtility.FriendlyConnectionError(error), Does.Contain("same saved Scene baseline"));
@@ -86,7 +86,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("The server returned status code '503' when status code '101' was expected.", true)]
         [TestCase("Remote close: 1013 session_full", true)]
         [TestCase("Server error session_replaced: The Host started a new Session.", true)]
-        public void AHostThatRunsAgainIsHeardAfterItSaidGoodbye(string reason, bool answers)
+        [Category("Trial")] public void AHostThatRunsAgainIsHeardAfterItSaidGoodbye(string reason, bool answers)
         {
             Assert.That(TeamForgeQuickStartUtility.IsAnswerOfAHost(reason), Is.EqualTo(answers));
         }

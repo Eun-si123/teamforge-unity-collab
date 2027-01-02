@@ -117,7 +117,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Scene was opened again without saving, so only the draft still knows of the move.
         [UnityTest]
-        public IEnumerator RealServer_AMoveThatOnlyADraftKnowsOfIsSharedWithOneStep([Values(false, true)] bool takesIt)
+        [Category("Trial")] public IEnumerator RealServer_AMoveThatOnlyADraftKnowsOfIsSharedWithOneStep([Values(false, true)] bool takesIt)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Marble"), delayMilliseconds: 60))
             {

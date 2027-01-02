@@ -8,7 +8,7 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgeEditorSurfaceTests
     {
         [Test]
-        public void EmbeddedPackageAssemblyAndMenuSurfaceMatchVersion050()
+        [Category("Trial")] public void EmbeddedPackageAssemblyAndMenuSurfaceMatchVersion050()
         {
             var editorAssembly = typeof(TeamForgeProjectContract).Assembly;
             var packageInfo = UnityEditor.PackageManager.PackageInfo.FindForAssembly(editorAssembly);
@@ -33,7 +33,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RecoveryResubmitRequiresTheLastPaintedTargetAndBothReviewedValues()
+        [Category("Trial")] public void RecoveryResubmitRequiresTheLastPaintedTargetAndBothReviewedValues()
         {
             var rows = new TeamForgeSessionRecoveryWindow.RenderedReviews();
             bool Matches(int index = 0, string key = "a", string path = "Assets/S.unity", bool review = true,
@@ -81,7 +81,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void OfflineRecoveryDiscardRequiresPaintedIntentAndUnchangedDialogSnapshot()
+        [Category("Trial")] public void OfflineRecoveryDiscardRequiresPaintedIntentAndUnchangedDialogSnapshot()
         {
             var rendered = new TeamForgeSessionRecoveryWindow.RenderedReviews();
             var name = new TeamForgeHierarchyRenameRecoveryRow { objectId = "a", desiredName = "Tree" }.Copy();
@@ -134,7 +134,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void HierarchyDiscardRechecksPaintedIntentAndDialogSnapshotWithoutASharedTarget()
+        [Category("Trial")] public void HierarchyDiscardRechecksPaintedIntentAndDialogSnapshotWithoutASharedTarget()
         {
             void Check<T>(T painted, T same, T replacement)
             {
@@ -175,7 +175,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void SiblingResubmitRequiresTheSamePaintedOrderOriginAndSharedRevisions()
+        [Category("Trial")] public void SiblingResubmitRequiresTheSamePaintedOrderOriginAndSharedRevisions()
         {
             var rendered = new TeamForgeSessionRecoveryWindow.RenderedReviews();
             var a = new TeamForgeSiblingRecoveryMember { objectId = "a", createdRevision = 1 };
@@ -218,7 +218,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void RecoveryPoseComparisonDistinguishesTinyEditsButNotTheViewport()
+        [Category("Trial")] public void RecoveryPoseComparisonDistinguishesTinyEditsButNotTheViewport()
         {
             var value = new TeamForgeTransformState { LocalPosition = Vector3.one };
             var prior = TeamForgeSessionRecoveryWindow.Pose(value);
@@ -234,7 +234,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void BootstrapAvailabilityAndStatusTextSeparateMissingBaselineFromOfflineSeed()
+        [Category("Trial")] public void BootstrapAvailabilityAndStatusTextSeparateMissingBaselineFromOfflineSeed()
         {
             Assert.That((int)TeamForgeProjectBootstrapState.Ready, Is.EqualTo(6));
             Assert.That((int)TeamForgeProjectBootstrapState.InvitationMismatch, Is.EqualTo(9));
@@ -261,7 +261,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void DescriptorCompatibilityAccepts050AndRejects040()
+        [Category("Trial")] public void DescriptorCompatibilityAccepts050AndRejects040()
         {
             var compatible = new TeamForgeProjectDescriptor
             {

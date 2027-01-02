@@ -16,7 +16,7 @@ namespace EunSung.TeamForge.Tests
     public sealed class TeamForgeTwoPcSmokeFreshnessTests
     {
         [Test]
-        public void WindowRequiresItsOwnPongEvenWithCachedRoundTripAndReadyCollaboration()
+        [Category("Trial")] public void WindowRequiresItsOwnPongEvenWithCachedRoundTripAndReadyCollaboration()
         {
             using (var fixture = new SmokeFixture())
             {
@@ -46,7 +46,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void OtherPendingUnknownAndOutOfOrderPongsCannotReplaceTheAttemptReceipt()
+        [Category("Trial")] public void OtherPendingUnknownAndOutOfOrderPongsCannotReplaceTheAttemptReceipt()
         {
             using (var fixture = new SmokeFixture())
             {
@@ -73,7 +73,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase(true, "epoch")]
         [TestCase(false, "transport")]
         [TestCase(true, "transport")]
-        public void ConnectionReplacementInvalidatesPendingOrCompletedProbeEvenWithSameConnectionId(
+        [Category("Trial")] public void ConnectionReplacementInvalidatesPendingOrCompletedProbeEvenWithSameConnectionId(
             bool completeFirst, string replacement)
         {
             using (var fixture = new SmokeFixture())
@@ -102,7 +102,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("disconnected")]
         [TestCase("epoch")]
         [TestCase("transport")]
-        public void DisplayedPassExpiresOnConnectionChangeAndNeedsAFreshCheck(string change)
+        [Category("Trial")] public void DisplayedPassExpiresOnConnectionChangeAndNeedsAFreshCheck(string change)
         {
             using (var fixture = new SmokeFixture())
             using (var replacementTransport = new RecordingTransport())
@@ -144,7 +144,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("left")]
         [TestCase("replaced")]
         [TestCase("snapshot")]
-        public void DisplayedPassExpiresWhenTheObservedRemoteConnectionIsGone(string change)
+        [Category("Trial")] public void DisplayedPassExpiresWhenTheObservedRemoteConnectionIsGone(string change)
         {
             using (var fixture = new SmokeFixture())
             {
@@ -182,7 +182,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void AnOriginalPeerSustainsThePassButANewArrivalCannotInheritIt()
+        [Category("Trial")] public void AnOriginalPeerSustainsThePassButANewArrivalCannotInheritIt()
         {
             using (var fixture = new SmokeFixture())
             {
@@ -200,7 +200,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void LosingAllPeersDoesNotReplaceANewerActionMessage()
+        [Category("Trial")] public void LosingAllPeersDoesNotReplaceANewerActionMessage()
         {
             using (var fixture = new SmokeFixture())
             {
@@ -225,7 +225,7 @@ namespace EunSung.TeamForge.Tests
         };
 
         [Test]
-        public void GuestStyleConnectingAttemptIssuesOneNewProbeOnlyAfterConnected()
+        [Category("Trial")] public void GuestStyleConnectingAttemptIssuesOneNewProbeOnlyAfterConnected()
         {
             using (var fixture = new SmokeFixture())
             {
@@ -257,7 +257,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("CancelTwoPcCheck")]
         [TestCase("OnDisable")]
         [TestCase("timeout")]
-        public void EndedAttemptCannotPassOnLatePongOrSupplyARepeatedCheck(string ending)
+        [Category("Trial")] public void EndedAttemptCannotPassOnLatePongOrSupplyARepeatedCheck(string ending)
         {
             using (var fixture = new SmokeFixture())
             {
@@ -291,7 +291,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [Test]
-        public void MissingTransportRefusesProbeWithoutUsingCachedRoundTrip()
+        [Category("Trial")] public void MissingTransportRefusesProbeWithoutUsingCachedRoundTrip()
         {
             using (var fixture = new SmokeFixture())
             {
@@ -308,7 +308,7 @@ namespace EunSung.TeamForge.Tests
 
         [TestCase(false)]
         [TestCase(true)]
-        public void DeadlineWinsOverCompletedPongAndDeferredProbe(bool pongCompleted)
+        [Category("Trial")] public void DeadlineWinsOverCompletedPongAndDeferredProbe(bool pongCompleted)
         {
             using (var fixture = new SmokeFixture())
             {
