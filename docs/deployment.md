@@ -13,7 +13,9 @@ It is a how-to guide, not a release-readiness declaration.
 
 ## Normal packaged Windows deployment
 
-1. Follow the exact Release link in the [current build archive](../builds/README.md#current-published-candidate), or select the intended older candidate explicitly for a documented test. Under **Assets**, download the named Windows x64 package and compare its filename with the release record. GitHub's automatic **Source code (zip)** and **Source code (tar.gz)** downloads are not packaged Windows builds. A published pre-release is not a stable release.
+For a first test, use a disposable project with a saved Scene and keep a separate backup. Install the [same exact Unity 6.3 LTS patch](compatibility.md#unity-compatibility) on both Windows x64 PCs. Start on the same LAN. For separate networks, check [Host network settings](#host-network-settings) before sharing an invite.
+
+1. Follow the exact Release link in the [current build archive](../builds/README.md#current-published-candidate), or select the intended older candidate explicitly for a documented test. Read that release’s quick-start guide and known limitations. Under **Assets**, download the named Windows x64 package and compare its filename with the release record. GitHub's automatic **Source code (zip)** and **Source code (tar.gz)** downloads are not packaged Windows builds. A published pre-release is not a stable release.
 2. Before extracting or running anything, compute the ZIP's SHA-256 in Windows PowerShell. Replace the example path with the downloaded ZIP's actual path:
 
    ```powershell
@@ -22,10 +24,14 @@ It is a how-to guide, not a release-readiness declaration.
 
    Compare the entire value in the `Hash` column with the SHA-256 published for **that exact filename** on the Release page; uppercase versus lowercase does not matter. If it differs, or if no matching published hash is available, stop. Do not extract or launch that download.
 3. Extract the complete ZIP into a new, short local folder you can write to. Leave the old installation separate; do not extract over it or copy individual files between candidates.
-4. Start the Host through the packaged Unity workflow.
-5. For the current Windows test candidate, open `launcher\win-x64\TeamForge.Launcher.exe` from the extracted package root to start a fresh Guest. Keep the executable and its adjacent `Runtime` directory in the extracted package; do not copy the executable out on its own. For an older candidate with a different layout, consult its release notes.
-6. Share the signed Collaboration Invite and the access code through the intended separate channels.
-7. Confirm Project/Publisher trust information before allowing the Guest flow to activate/open the received Project.
+4. **Host.** Close Unity. Copy the extracted `unity-package/com.eunsung.teamforge` folder to `Packages/com.eunsung.teamforge` inside the test project. Do not overwrite an existing package. Open the project, save the Scene and open **Window → TeamForge → Collaboration**. Select **Start Collaboration**. Review what will be shared before choosing **Publish & Start** or **Start Existing Baseline**, as offered.
+5. **Invite.** At **Host Ready**, use **Copy Guest Launcher Invite**. Send the signed invite privately and share the access code through a separate channel.
+6. **Guest.** Open `launcher\win-x64\TeamForge.Launcher.exe` in the extracted package. Keep the adjacent `Runtime` directory in place. Paste the invite, select **Preview invite** and confirm the owner, publisher and project with the Host. Stop if they differ from what you expected.
+7. Choose a new empty destination. If the Host supplied an access code, enter it under **Advanced / Technical Details**. Select **Receive and open in Unity** and allow time for transfer and import. For older packages, follow the corresponding release notes.
+
+### Check the first shared edit
+
+Open the same saved Scene in both Editors. Start with a Cube already present in that Scene. Move it on the Host and confirm the Guest sees the new position. Release the selection before the Guest moves it back; confirm the Host sees that change. Save and reopen both copies and compare. If this basic test succeeds, try creating a Cube and repeat the comparison. Keep using your normal Git or backup workflow. If the Editors disagree or an edit stays pending or is refused, preserve both copies and [report the steps and redacted diagnostics](../.github/CONTRIBUTING.md#good-bug-and-test-reports). Omit invites, access codes and private paths.
 
 Generated packaged Launcher/Runtime output is a release artifact and is intentionally absent from a normal public source checkout.
 
