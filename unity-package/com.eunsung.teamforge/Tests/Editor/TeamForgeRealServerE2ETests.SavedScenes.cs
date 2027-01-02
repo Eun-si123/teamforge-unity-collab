@@ -262,7 +262,7 @@ namespace EunSung.TeamForge.Tests
         // Unity can give what is new the number of what was deleted. That one is still there
         // for the teammate who has it selected, and the new one was taken for it.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsNewStaysWhatItIsWhenItIsSavedWhileADeletionWaits()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsNewStaysWhatItIsWhenItIsSavedWhileADeletionWaits()
         {
             using (var live = new SavedSceneSession(() =>
             {
