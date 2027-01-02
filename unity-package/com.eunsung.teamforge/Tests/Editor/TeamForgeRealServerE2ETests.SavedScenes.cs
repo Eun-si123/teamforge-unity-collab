@@ -259,6 +259,54 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Unity gives the next new object the number of one that was deleted, also after a save.
+        // A teammate put something in the deleted one just then, so its deletion is refused
+        // once, and the Session still has it when it looks at what is new.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsNewIsNotWhatWasDeletedJustBefore([Values] bool isSaved)
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                for (var index = 0; index < 3; index++) new GameObject("Lamp " + index);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-number-of-another");
+                var scene = GameObject.Find("Rock").scene;
+                yield return Until(() => SharedRow(GameObject.Find("Lamp 2")) != null && teammate.Rows.Count == 4, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
+                for (var index = 0; index < 3; index++)
+                {
+                    var lampId = SharedRow(GameObject.Find("Lamp " + index)).ObjectId;
+                    live.Paused = true;
+                    teammate.Create("Inside " + index, lampId);
+                    yield return Until(() => teammate.IsAnswered, "the teammate's object");
+                    Undo.IncrementCurrentGroup();
+                    Undo.DestroyObjectImmediate(GameObject.Find("Lamp " + index));
+                    if (isSaved) Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    var mine = new GameObject("Mine " + index);
+                    Undo.RegisterCreatedObjectUndo(mine, "Create");
+                    Debug.Log($"For Unity it is {GlobalObjectId.GetGlobalObjectIdSlow(mine)}, and the deleted one was {lampId}.");
+                    for (var frame = 0; frame < 5; frame++) yield return null;
+                    live.Paused = false;
+                    yield return Until(() => teammate.Rows.Values.Any(row => row.name == mine.name), "the new object to be shared");
+                    yield return Until(() => !teammate.Rows.ContainsKey(lampId), "the deletion to be shared");
+                    yield return live.UntilSameAsServer(scene);
+                    Assert.That(teammate.Rows.Values.Count(row => row.name == mine.name), Is.EqualTo(1));
+                    Assert.That(teammate.Rows[SharedRow(mine).ObjectId].name, Is.EqualTo(mine.name));
+                }
+                Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-number-of-another");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
+                yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
+                Assert.That(Enumerable.Range(0, 3).All(index => GameObject.Find("Lamp " + index) == null && GameObject.Find("Mine " + index) != null), Is.True);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // The file says that this was changed while disconnected. It was shared since.
         [UnityTest]
         public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
