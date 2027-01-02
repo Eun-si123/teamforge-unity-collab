@@ -263,7 +263,7 @@ namespace EunSung.TeamForge.Tests
         // A teammate put something in the deleted one just then, so its deletion is refused
         // once, and the Session still has it when it looks at what is new.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsNewIsNotWhatWasDeletedJustBefore([Values] bool isSaved)
+        [Category("Trial")] public IEnumerator RealServer_WhatIsNewIsNotWhatWasDeletedJustBefore([Values] bool isSaved)
         {
             using (var live = new SavedSceneSession(() =>
             {
