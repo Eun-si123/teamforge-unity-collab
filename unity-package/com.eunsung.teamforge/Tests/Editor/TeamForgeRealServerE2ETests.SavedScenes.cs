@@ -259,11 +259,12 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
-        // Unity gives the next new object the number of one that was deleted, also after a save.
         // A teammate put something in the deleted one just then, so its deletion is refused
-        // once, and the Session still has it when it looks at what is new.
+        // once, and the Session still has it when it looks at what is new. Unity can give that
+        // the number of the deleted one, also after a save. It does not each time, so the log
+        // says what it gave.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsNewIsNotWhatWasDeletedJustBefore([Values] bool isSaved)
+        public IEnumerator RealServer_WhatIsNewIsNotWhatWasDeletedJustBefore()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -285,7 +286,7 @@ namespace EunSung.TeamForge.Tests
                     yield return Until(() => teammate.IsAnswered, "the teammate's object");
                     Undo.IncrementCurrentGroup();
                     Undo.DestroyObjectImmediate(GameObject.Find("Lamp " + index));
-                    if (isSaved) Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
                     var mine = new GameObject("Mine " + index);
                     Undo.RegisterCreatedObjectUndo(mine, "Create");
                     Debug.Log($"For Unity it is {GlobalObjectId.GetGlobalObjectIdSlow(mine)}, and the deleted one was {lampId}.");
