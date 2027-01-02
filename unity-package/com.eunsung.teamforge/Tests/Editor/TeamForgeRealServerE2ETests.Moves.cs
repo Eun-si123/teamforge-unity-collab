@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -10,6 +11,182 @@ namespace EunSung.TeamForge.Tests
     // Moves that the selection does not tell about, or that are too many to lock together (#1143).
     public sealed partial class TeamForgeRealServerE2ETests
     {
+        // Put in a new group while this Editor was away, and moved again while that is being shared.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsMovedWhileItsNewPlaceIsBeingSharedEndsWhereItWasPut([Values(false, true)] bool selects)
+        {
+            const int count = 12;
+            using (var live = new SavedSceneSession(() =>
+            {
+                for (var index = 0; index < count; index++) new GameObject("Pebble " + index);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-moved-in-new-group");
+                var pebbles = new GameObject[count];
+                for (var index = 0; index < count; index++) pebbles[index] = GameObject.Find("Pebble " + index);
+                yield return Until(() => Array.TrueForAll(pebbles, pebble => SharedRow(pebble) != null) && teammate.Rows.Count == count, "the saved Scene to be shared");
+                var ids = Array.ConvertAll(pebbles, pebble => SharedRow(pebble).ObjectId);
+                void Move(int index, float z)
+                {
+                    Undo.RecordObject(pebbles[index].transform, "Move");
+                    pebbles[index].transform.localPosition = new Vector3(index, 0f, z);
+                    Undo.FlushUndoRecordObjects();
+                }
+                for (var round = 1; round <= 8; round++)
+                {
+                    for (var index = 0; index < count; index++) Move(index, round * 10f);
+                    // Some of these are answered before the connection ends, some are not.
+                    for (var end = EditorApplication.timeSinceStartup + round % 4 * 0.1; EditorApplication.timeSinceStartup < end;) yield return null;
+                    yield return live.Drop();
+                    var group = new GameObject("Group " + round);
+                    Undo.RegisterCreatedObjectUndo(group, "Group");
+                    foreach (var pebble in pebbles) Undo.SetTransformParent(pebble.transform, group.transform, "Group");
+                    Undo.FlushUndoRecordObjects();
+                    yield return null;
+                    yield return live.Connect("ci-moved-in-new-group");
+                    for (var step = 0; step < 2 * count; step++)
+                    {
+                        if (selects) Selection.activeGameObject = pebbles[step % count];
+                        Move(step % count, round * 10f + 1f + step / count);
+                        // Faster than anyone selects, and within what the server takes from one Editor.
+                        for (var end = EditorApplication.timeSinceStartup + (selects ? 0.12 : 0.05); EditorApplication.timeSinceStartup < end;) yield return null;
+                    }
+                    Selection.activeObject = null;
+                    string Left() => string.Join(", ", ids.Where((id, index) => Mathf.Abs(teammate.Rows[id].localPosition.z - round * 10f - 2f) > 0.01f)
+                        .Select(id => $"{teammate.Rows[id].name} at {teammate.Rows[id].localPosition.z}"));
+                    for (var end = EditorApplication.timeSinceStartup + 20; Left().Length != 0 && EditorApplication.timeSinceStartup < end;) yield return null;
+                    Assert.That(Left(), Is.Empty, "round " + round);
+                }
+                yield return live.UntilSameAsServer(pebbles[0].scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // Undone while this Editor was away, or taken to another object before its lock came.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsUndoneWhileAwayOrDeselectedAtOnceCanBeMovedAfterwards()
+        {
+            using (var live = new SavedSceneSession(() => { new GameObject("Marble"); new GameObject("Shell"); }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-undone-while-away");
+                var (marble, shell) = (GameObject.Find("Marble"), GameObject.Find("Shell"));
+                yield return Until(() => SharedRow(marble) != null && SharedRow(shell) != null && teammate.Rows.Count == 2, "the saved Scene to be shared");
+                var id = SharedRow(marble).ObjectId;
+                var at = 0f;
+                bool IsThere() => Mathf.Abs(teammate.Rows[id].localPosition.z - at) < 0.01f;
+                void Move(float z)
+                {
+                    Undo.IncrementCurrentGroup();
+                    Undo.RecordObject(marble.transform, "Move");
+                    marble.transform.localPosition = new Vector3(0f, 0f, z);
+                    Undo.FlushUndoRecordObjects();
+                }
+                // The connection ends before the move is sent, before its answer, and after that.
+                foreach (var seconds in new[] { 0.0, 0.15, 0.25, 0.35, 0.5, 1.0 })
+                {
+                    Selection.activeGameObject = seconds > 0.3 ? marble : null;
+                    Move(at + 5f);
+                    for (var end = EditorApplication.timeSinceStartup + seconds; EditorApplication.timeSinceStartup < end;) yield return null;
+                    yield return live.Drop();
+                    Undo.PerformUndo();
+                    Assert.That(marble.transform.localPosition.z, Is.EqualTo(at), $"undone after {seconds}");
+                    yield return live.Connect("ci-undone-while-away");
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeTransformSyncService.HasMovesToSend && IsThere(), $"the undo after {seconds}");
+                    Assert.That(marble.transform.localPosition.z, Is.EqualTo(at), $"back after {seconds}");
+                    Move(++at);
+                    yield return Until(IsThere, $"the next move after {seconds}");
+                }
+                for (var frames = 0; frames < 12; frames++)
+                {
+                    Selection.activeGameObject = marble;
+                    yield return null;
+                    Move(++at);
+                    for (var frame = 0; frame < frames; frame++) yield return null;
+                    Selection.activeGameObject = frames % 2 == 0 ? shell : null;
+                    yield return Until(IsThere, $"the move of what was deselected after {frames} frames");
+                }
+                yield return Until(() => !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "everything to be sent");
+                yield return live.UntilSameAsServer(marble.scene);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
+        // The Scene was opened again without saving, so only the draft still knows of the move.
+        [UnityTest]
+        public IEnumerator RealServer_AMoveThatOnlyADraftKnowsOfIsSharedWithOneStep([Values(false, true)] bool takesIt)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Marble"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-draft");
+                yield return Until(() => SharedRow(GameObject.Find("Marble")) != null && teammate.Rows.Count == 1, "the saved Scene to be shared");
+                var id = SharedRow(GameObject.Find("Marble")).ObjectId;
+                bool IsThereAt(float z) => Mathf.Abs(teammate.Rows[id].localPosition.z - z) < 0.01f;
+                void Move(float z)
+                {
+                    var marble = GameObject.Find("Marble").transform;
+                    Undo.RecordObject(marble, "Move");
+                    marble.localPosition = new Vector3(0f, 0f, z);
+                    Undo.FlushUndoRecordObjects();
+                }
+                // It is said again when it happens again.
+                foreach (var from in new[] { 0f, 10f })
+                {
+                    Selection.activeGameObject = GameObject.Find("Marble");
+                    Move(from + 3f);
+                    yield return Until(() => IsThereAt(from + 3f) && !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "the first move");
+                    // Nothing gets there any more, and this Editor does not know that yet.
+                    live.Drop().MoveNext();
+                    Move(from + 5f);
+                    yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the connection to be gone");
+                    yield return live.LeaveAndReopen();
+                    yield return live.Connect("ci-draft");
+                    yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeTransformSyncService.HasMovesToSend, "the Session");
+                    Assert.That(IsThereAt(from + 3f) && GameObject.Find("Marble").transform.localPosition.z == from + 3f, Is.True);
+                    if (!IsPackagedHost)
+                    {
+                        // No draft is kept of a Project that nobody published, and so nothing waits for a decision.
+                        Assert.That(TeamForgeTransformSyncService.RecoveryRows().Any(row => row.objectId == id), Is.False);
+                        Move(from + 2f);
+                        yield return Until(() => IsThereAt(from + 2f), "the next move without a draft");
+                        continue;
+                    }
+                    var draft = TeamForgeTransformSyncService.RecoveryRows().Single(row => row.objectId == id && row.needsReview);
+                    Assert.That(draft.desired.LocalPosition.z, Is.EqualTo(from + 5f));
+
+                    // Another move waits for the decision, and the window says so.
+                    Move(from + 1f);
+                    bool IsTold() => TeamForgeDifferences.Items.Any(item => item.key.StartsWith("draft of ", StringComparison.Ordinal));
+                    yield return Until(IsTold, "the notice");
+                    Assert.That(IsThereAt(from + 3f), Is.True);
+                    // In another group that position would be another place.
+                    if (!takesIt && from > 0f)
+                    {
+                        var box = new GameObject("Box");
+                        box.transform.localPosition = new Vector3(5f, 0f, 0f);
+                        Undo.RegisterCreatedObjectUndo(box, "Make");
+                        yield return Until(() => SharedRow(box) != null, "the group");
+                        Undo.SetTransformParent(GameObject.Find("Marble").transform, box.transform, "Group");
+                        yield return Until(() => teammate.Rows[id].parentObjectId == SharedRow(box).ObjectId, "the object in it");
+                        Assert.That(TeamForgeTransformSyncService.MoveToRecovery(draft.Key, out var reason), Is.False);
+                        Assert.That(reason, Does.Not.StartWith("Wait for"));
+                    }
+                    var isDone = takesIt ? TeamForgeTransformSyncService.MoveToRecovery(draft.Key, out var error) : TeamForgeTransformSyncService.DiscardRecovery(draft.Key, out error);
+                    Assert.That(isDone, Is.True, error);
+                    Assert.That(IsTold(), Is.False);
+                    if (!takesIt) Move(from + 2f);
+                    yield return Until(() => IsThereAt(from + (takesIt ? 5f : 2f)), "the move");
+                    yield return Until(() => !TeamForgeTransformSyncService.RecoveryRows().Any(row => row.objectId == id), "the answer, after which there is no draft of it");
+                }
+                yield return live.UntilSameAsServer(GameObject.Find("Marble").scene);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_WhatATooLargeSelectionOrAToolMovesIsSharedToo()
         {

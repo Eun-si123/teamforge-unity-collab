@@ -351,7 +351,7 @@ namespace EunSung.TeamForge
             Persist();
         }
 
-        internal static void RefreshSavedSceneAliases(Scene scene)
+        internal static void RefreshSavedSceneAliases(Scene scene, Func<string, bool> isShared)
         {
             if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return;
             if (scene.isDirty)
@@ -360,7 +360,7 @@ namespace EunSung.TeamForge
                 RefreshAndPersist();
                 return;
             }
-            TeamForgeSavedIdentityOwners.SceneSaved(scene);
+            TeamForgeSavedIdentityOwners.SceneSaved(scene, isShared);
             NotInFile.Clear();
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())

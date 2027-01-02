@@ -257,7 +257,8 @@ namespace EunSung.TeamForge
         {
             if (_renamePending?.OperationId != pending.OperationId) return false;
             _renamePending = null;
-            SetStatus(explanation + " The saved name remains available in Session Recovery.");
+            SetStatus(explanation + " The saved name remains available in Session Recovery.",
+                "바꾼 이름을 공유하지 못했어요. Session Recovery 창에 남아 있어요.");
             return true;
         }
 

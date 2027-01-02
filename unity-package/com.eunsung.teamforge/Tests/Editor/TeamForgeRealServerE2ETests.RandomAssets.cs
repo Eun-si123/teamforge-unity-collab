@@ -105,7 +105,7 @@ namespace EunSung.TeamForge.Tests
                     AssetDatabase.CreateAsset(new AnimationClip { frameRate = 60f }, path);
                     break;
                 default:
-                    File.WriteAllText(path, "new " + number);
+                    File.WriteAllText(path, string.Concat(Enumerable.Range(0, 8).Select(line => $"line {line} of {number}\n")));
                     AssetDatabase.ImportAsset(path);
                     break;
             }
@@ -160,9 +160,13 @@ namespace EunSung.TeamForge.Tests
                     SetRate(AssetDatabase.AssetPathToGUID(path), 10f + step);
                     return $"change and save '{name}'";
                 default:
-                    File.WriteAllText(path, "mine " + step);
+                    // What a teammate writes in another line stays.
+                    var lines = File.ReadAllLines(path);
+                    var line = step % lines.Length;
+                    lines[line] = "mine " + step;
+                    File.WriteAllText(path, string.Join("\n", lines) + "\n");
                     AssetDatabase.ImportAsset(path);
-                    return $"write '{name}'";
+                    return $"write line {line} of '{name}'";
             }
         }
 
@@ -287,7 +291,8 @@ namespace EunSung.TeamForge.Tests
 
             internal string DifferenceFrom(string folder)
             {
-                if (TeamForgeAssetEditService.HasUnsent || TeamForgeNewAssets.HasUnsent || !_teammate.IsAnswered) return "something is on its way";
+                if (TeamForgeAssetEditService.HasUnsent || TeamForgeNewAssets.HasUnsent || !_teammate.IsAnswered)
+                    return $"something is on its way: {TeamForgeAssetEditService.Pending}; {TeamForgeNewAssets.Pending}; the teammate is {(_teammate.IsAnswered ? "answered" : "waiting")}";
                 var guids = Guids();
                 foreach (var path in WorkFiles(folder))
                     if (AssetDatabase.AssetPathToGUID(path) is var guid && !guids.Contains(guid) && !TeamForgeNewAssets.IsCopy(guid)) return $"'{path}' is only here";

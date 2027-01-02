@@ -121,13 +121,18 @@ namespace EunSung.TeamForge
             if (_recoveryBlocked && canRejoin) return;
             var now = EditorApplication.timeSinceStartup;
             while (RejoinsAfterPause.Count != 0 && now - RejoinsAfterPause.Peek() > ForgetPauseSeconds) RejoinsAfterPause.Dequeue();
-            var isOver = _isPauseFinal || RejoinsAfterPause.Count >= MaximumRejoinsAfterPause;
+            var isOver = _isPauseFinal || _missingSource.Guid != null || RejoinsAfterPause.Count >= MaximumRejoinsAfterPause;
             _rejoinAfterPauseAt = isOver ? 0 : now + RejoinAfterPauseSeconds;
             SetStopped(isOver);
         }
 
         private static void RejoinAfterPause()
         {
+            if (IsStopped && _missingSource.Guid != null)
+            {
+                RejoinOnceNothingIsMissing();
+                return;
+            }
             if (!_recoveryBlocked || _rejoinAfterPauseAt == 0 || IsPlayScene || EditorApplication.timeSinceStartup < _rejoinAfterPauseAt) return;
             _rejoinAfterPauseAt = 0;
             RejoinsAfterPause.Enqueue(EditorApplication.timeSinceStartup);
@@ -156,7 +161,10 @@ namespace EunSung.TeamForge
             StoppedChanged?.Invoke();
         }
 
-        internal static string WhyStopped(bool isKorean) => isKorean
+        internal static string WhyStopped(bool isKorean) => _missingSource.Guid != null ? WhatIsMissing(isKorean) + (isKorean
+                ? " 그때까지 오브젝트 공유가 멈추고, 파일이 생기면 저절로 이어집니다. 지금 Scene에서 바꾸는 것은 그때 팀원에게 갑니다."
+                : " Sharing of objects stops until then, and goes on by itself once the file is there. What you change in the Scene now goes to teammates then.")
+            : isKorean
             ? "오브젝트 공유가 멈췄습니다. 지금 Scene에서 바꾸는 것은 팀원에게 가지 않습니다. TeamForge 창에서 '다시 연결'을 누르세요. " +
               "그래도 멈추면 저장하지 않은 작업을 따로 남겨 둔 뒤 Scene을 다시 열고 한 번 더 누르세요. 자세한 이유는 Console에 있습니다."
             : "Sharing of objects has stopped. What you change in the Scene now does not go to teammates. Press 'Connect again' in the TeamForge window. " +
@@ -166,6 +174,7 @@ namespace EunSung.TeamForge
         {
             _missesChange = false;
             _rejoinAfterPauseAt = 0;
+            _missingSource = default;
             SetStopped(false);
             if (connected)
             {
@@ -431,21 +440,29 @@ namespace EunSung.TeamForge
             var parentId = ParentIdOf(target, idOf);
             var pose = OwnPose(target, before);
             var (poseBefore, sharedPose) = (SharedPoseFor(before, target), SharedPoseFor(state, target));
+            var isOnlyMovedHere = pose != null && poseBefore != null && sharedPose != null &&
+                TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, poseBefore, sharedPose);
             if (parentId != before.ParentObjectId && state.ParentObjectId == before.ParentObjectId)
             {
                 // Its new place is shared together with where it is there.
                 row.ParentObjectId = parentId;
                 row.Transform = pose ?? row.Transform;
+                if (isOnlyMovedHere) LastShared.Plan.Poses.Add((state, target));
             }
             else if (state.ParentObjectId != before.ParentObjectId)
                 overruled |= parentId != before.ParentObjectId && parentId != state.ParentObjectId && !LastShared.MovedOut.Contains(target);
-            else if (parentId == state.ParentObjectId && pose != null && poseBefore != null && sharedPose != null &&
-                !pose.ApproximatelyEquals(poseBefore) && !pose.ApproximatelyEquals(sharedPose))
+            else if (parentId == state.ParentObjectId && pose != null && poseBefore != null && sharedPose != null)
             {
-                // Moved by both: the Transform snapshot that follows asks which one to keep.
-                row.Transform = pose;
-                if (TeamForgeTransformSyncService.OnlyMovedHere(state.SceneId, state.ObjectId, poseBefore, sharedPose))
-                    LastShared.Plan.Poses.Add((state, target));
+                // A move that got there as the connection ended can be undone here since. A file is older than it.
+                var isLive = isOnlyMovedHere && !LastShared.FromFile.Contains(state.SceneId);
+                if (!pose.ApproximatelyEquals(sharedPose) && (isLive || !pose.ApproximatelyEquals(poseBefore)))
+                {
+                    // Moved by both: the Transform snapshot that follows asks which one to keep.
+                    row.Transform = pose;
+                    if (isOnlyMovedHere) LastShared.Plan.Poses.Add((state, target));
+                }
+                // One that did not get there, and was undone here.
+                else if (isLive && TeamForgeTransformSyncService.HasDraftOf(state.SceneId, state.ObjectId)) LastShared.Plan.Poses.Add((state, target));
             }
             if (overruled) LastShared.Plan.Overruled.Add(target.name);
             return row;

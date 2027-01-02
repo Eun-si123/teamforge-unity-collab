@@ -778,9 +778,9 @@ namespace EunSung.TeamForge.Tests
                 _ = SendText(json);
             }
 
-            internal string Create(string name, string parentId, Action<HierarchyOperationMessage, string> more = null)
+            internal string Create(string name, string parentId, Action<HierarchyOperationMessage, string> more = null, string id = null)
             {
-                var id = "tf:" + Guid.NewGuid().ToString("N");
+                id ??= "tf:" + Guid.NewGuid().ToString("N");
                 Operate("create_object", id, message =>
                 {
                     message.name = name;
@@ -798,8 +798,12 @@ namespace EunSung.TeamForge.Tests
             }
 
             // As dragging a Prefab into the Scene does.
-            internal void Place(string name, GameObject asset)
+            internal void Place(string name, GameObject asset) => PlacementOf(name, asset)();
+
+            // To be done when this Editor does not have the asset anymore.
+            internal Action PlacementOf(string name, GameObject asset, Func<string, string> idOf = null)
             {
+                var rootId = idOf?.Invoke(name) ?? "tf:" + Guid.NewGuid().ToString("N");
                 var parts = new List<TeamForgePrefabPartDto>();
                 void Visit(Transform node, string nodeId)
                 {
@@ -807,7 +811,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         var part = new TeamForgePrefabPartDto
                         {
-                            objectId = "tf:" + Guid.NewGuid().ToString("N"), name = child.name, parentObjectId = nodeId, siblingIndex = child.GetSiblingIndex(),
+                            objectId = idOf?.Invoke(child.name) ?? "tf:" + Guid.NewGuid().ToString("N"), name = child.name, parentObjectId = nodeId, siblingIndex = child.GetSiblingIndex(),
                             localPosition = new TeamForgeVector3Dto { x = child.localPosition.x, y = child.localPosition.y, z = child.localPosition.z },
                             localRotation = new TeamForgeQuaternionDto { w = 1f }, localScale = new TeamForgeVector3Dto { x = 1f, y = 1f, z = 1f },
                             activeState = TeamForgeHierarchyState.Active, tag = "Untagged",
@@ -816,16 +820,17 @@ namespace EunSung.TeamForge.Tests
                         Visit(child, part.objectId);
                     }
                 }
-                Create(name, string.Empty, (message, id) =>
+                Visit(asset.transform, rootId);
+                var guid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(asset));
+                // One without parts has no order to tell.
+                var order = parts.Count == 0 ? null : (string)typeof(TeamForgeHierarchySyncService).GetMethod("PrefabSourceOrderHash",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, new object[] { asset });
+                return () => Create(name, string.Empty, (message, id) =>
                 {
-                    parts.Clear();
-                    Visit(asset.transform, id);
-                    message.prefabAssetGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(asset));
+                    message.prefabAssetGuid = guid;
                     message.prefabParts = parts.ToArray();
-                    // One without parts has no order to tell.
-                    if (parts.Count != 0) message.prefabSourceOrderHash = (string)typeof(TeamForgeHierarchySyncService).GetMethod("PrefabSourceOrderHash",
-                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, new object[] { asset });
-                });
+                    if (order != null) message.prefabSourceOrderHash = order;
+                }, rootId);
             }
 
             internal void Rename(string id, string name) => Operate("rename_object", id, message => message.name = name);

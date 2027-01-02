@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
 using UnityEditor;
@@ -263,6 +264,76 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // In the file of the Scene, or placed since it was saved.
+        [UnityTest]
+        public IEnumerator RealServer_TheListOfDeletedFilesSaysWhatTheSceneUses()
+        {
+            string prefab = null, paint = null, notes = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                prefab = AssetDatabase.GetAssetPath(SaveTower());
+                paint = AssetDatabase.GetAssetPath(NewAsset(new Material(Shader.Find("Standard")), "Paint.mat"));
+                notes = $"{TemporaryFolder}/{Guid.NewGuid():N}.txt";
+                File.WriteAllText(notes, "notes");
+                AssetDatabase.ImportAsset(notes);
+                new GameObject("Wall", typeof(MeshRenderer)).GetComponent<MeshRenderer>().sharedMaterial = AssetDatabase.LoadAssetAtPath<Material>(paint);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-deleted-in-use");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Wall")) != null, "the Session");
+                var tower = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(prefab));
+                Undo.RegisterCreatedObjectUndo(tower, "Place");
+                yield return Until(() => SharedRow(tower) != null, "the instance");
+                foreach (var path in new[] { prefab, paint, notes }) teammate.DeleteAssets((AssetDatabase.AssetPathToGUID(path), path));
+                yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 3, "the list");
+                foreach (var offer in TeamForgeSharedDeletes.Offers)
+                {
+                    Assert.That(offer.UsedIn, Is.EqualTo(offer.Path == notes ? string.Empty : tower.scene.name), offer.Path);
+                    Assert.That(TeamForgeSharedDeletes.Describe(offer, true).EndsWith("쓰고 있어요"), Is.EqualTo(offer.Path != notes));
+                }
+                Assert.That(teammate.Refusals, Is.Empty);
+                foreach (var path in new[] { prefab, paint, notes }) AssetDatabase.DeleteAsset(path);
+            }
+        }
+
+        // Found by two Editors at work. Nobody else had it yet, and then it was never shared.
+        [UnityTest]
+        public IEnumerator RealServer_ANewFileThatIsOutOfTheTrashAgainIsShared([Values(".prefab", ".mat", ".txt")] string kind)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-new-trash");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var path = $"{TemporaryFolder}/{Guid.NewGuid():N}{kind}";
+                if (kind == ".prefab")
+                {
+                    var tower = new GameObject("Tower");
+                    PrefabUtility.SaveAsPrefabAsset(tower, path);
+                    UnityEngine.Object.DestroyImmediate(tower);
+                }
+                else if (kind == ".mat") AssetDatabase.CreateAsset(new Material(Shader.Find("Standard")), path);
+                else
+                {
+                    File.WriteAllText(path, "notes");
+                    AssetDatabase.ImportAsset(path);
+                }
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                var restore = PutInTrash(path);
+                for (var end = EditorApplication.timeSinceStartup + 1.5; EditorApplication.timeSinceStartup < end;) yield return null;
+                bool Has() => teammate.Files.Exists(file => file.asset.StartsWith(guid, StringComparison.Ordinal)) || teammate.ContentsOf(guid) != null;
+                Assert.That(Has(), Is.False, "It was deleted before it was sent.");
+                restore();
+                yield return Until(() => Has() && !TeamForgeNewAssets.HasUnsent && !TeamForgeNewAssets.IsOnlyHere(guid), "the file");
+                Assert.That(teammate.Deletes, Is.Empty);
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         [UnityTest]
         public IEnumerator RealServer_AFileSomeoneDeletedComesBackOnceItIsUsedOrRestored()
         {
@@ -294,6 +365,7 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => AssetDatabase.LoadAssetAtPath<Material>(paint).GetFloat("_Metallic") == 0.75f, "the teammate's value");
                 teammate.DeleteAssets((ids[0], prefab), (ids[1], paint));
                 yield return Until(() => TeamForgeSharedDeletes.Offers.Count == 2, "the list");
+                Assert.That(TeamForgeSharedDeletes.Offers.All(offer => offer.UsedIn.Length == 0), Is.True, "Nothing in the Scene uses them.");
                 TeamForgeSharedDeletes.KeepHere(TeamForgeSharedDeletes.Offers);
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(Has(ids[0]) || Has(ids[1]), Is.False, "Nobody used them yet.");
@@ -394,7 +466,7 @@ namespace EunSung.TeamForge.Tests
                 new TeamForgeSharedDeletes.Offer { Asset = "b", Path = "Assets/B.mat", By = "Mina" } };
             Assert.That(TeamForgeSharedDeletes.Summary(offers, true), Does.StartWith("Mina: 파일 2개"));
             Assert.That(TeamForgeSharedDeletes.Summary(offers, false), Does.StartWith("Mina deleted 2 files."));
-            Assert.That(TeamForgeSharedDeletes.Describe(offers[0]), Is.EqualTo("Assets/A.mat · Mina"));
+            Assert.That(TeamForgeSharedDeletes.Describe(offers[0], false), Is.EqualTo("Assets/A.mat · Mina"));
         }
     }
 }

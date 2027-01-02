@@ -32,6 +32,8 @@ namespace EunSung.TeamForge
             // By asset path: what of a Prefab the rows of an instance repeat.
             internal static readonly Dictionary<string, (string Shape, string Order, bool HasParts)> Shapes =
                 new Dictionary<string, (string, string, bool)>(StringComparer.Ordinal);
+            // By GUID: which Prefab or model in it is not here, if any.
+            internal static readonly Dictionary<string, string> Missing = new Dictionary<string, string>(StringComparer.Ordinal);
             // Instances with overrides that are none any more. As overrides of
             // teammates, they would hide what changes in the Prefab later.
             internal static readonly HashSet<GameObject> Settled = new HashSet<GameObject>();
@@ -71,6 +73,7 @@ namespace EunSung.TeamForge
                 Outgoing.Clear();
                 EditedSince.Clear();
                 Shapes.Clear();
+                Missing.Clear();
                 Settled.Clear();
                 Applied.Clear();
                 Renewed.Clear();
@@ -92,6 +95,8 @@ namespace EunSung.TeamForge
             if (hasPrefab)
             {
                 PrefabLinks.Shapes.Clear();
+                PrefabLinks.Missing.Clear();
+                _sourcesChanged = true;
                 CompareApplied();
             }
             if (_wasConnected && (hasPrefab || _newSceneWaits)) _scanScheduled = true;
@@ -253,7 +258,8 @@ namespace EunSung.TeamForge
 
         private static bool NeedsRenewal(string key, TeamForgeHierarchyState row, string link) => link != null &&
             (IsAnotherPrefab(row, link) || (PrefabLinks.ByKey.TryGetValue(key, out var before) && before != link) ||
-             (link.Length != 0 && TeamForgeConnectionService.AssetFilesAvailable && IsOfAnotherVersion(row, AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid))));
+             (link.Length != 0 && TeamForgeConnectionService.AssetFilesAvailable && IsOfAnotherVersion(row, AssetDatabase.GUIDToAssetPath(row.PrefabAssetGuid)))) &&
+            (link.Length == 0 || MissingSourceIn(link.Substring(0, GuidLength)) == null);
 
         // The parts of the Prefab are others now than those teammates have. One without parts has no order to tell.
         private static bool IsOfAnotherVersion(TeamForgeHierarchyState row, string path) =>

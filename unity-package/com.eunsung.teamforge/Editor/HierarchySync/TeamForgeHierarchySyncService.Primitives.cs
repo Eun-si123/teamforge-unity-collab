@@ -276,9 +276,10 @@ namespace EunSung.TeamForge
             var message = "The new local " + target.name + " was NOT shared to other Editors: " + reason +
                 " The object is preserved locally with its Mesh, Renderer and Collider. " +
                 "Use GameObject > TeamForge > Share Selected Local Primitive to retry, or reconnect.";
-            SetStatus(message);
-            TeamForgeTeammateNews.Tell(message, $"새로 만든 '{target.name}'이(가) 팀원에게 가지 않았어요: {reason} 내 Scene에는 그대로 있어요. " +
-                "GameObject > TeamForge > Share Selected Local Primitive로 다시 보내거나, 다시 연결해 주세요.");
+            var korean = $"새로 만든 '{target.name}'이(가) 팀원에게 가지 않았어요: {reason} 내 Scene에는 그대로 있어요. " +
+                "GameObject > TeamForge > Share Selected Local Primitive로 다시 보내거나, 다시 연결해 주세요.";
+            SetStatus(message, korean);
+            TeamForgeTeammateNews.Tell(message, korean);
         }
 
         // Its Transform waits until the Component transaction has the exact

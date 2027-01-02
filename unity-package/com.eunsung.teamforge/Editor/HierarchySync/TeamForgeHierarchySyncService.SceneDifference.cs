@@ -112,7 +112,8 @@ namespace EunSung.TeamForge
                     if (PrefabLinks.Retired.Contains(Key(_sceneId, state.ObjectId)) &&
                         (IsTreeLockedByOther(_previous, state) || FirstTaken(_sceneId, state.ObjectId, state.ParentObjectId) != null))
                     {
-                        SetStatus($"'{state.Name}' became another kind of object here. It is shared once your teammate no longer has it selected.");
+                        SetStatus($"'{state.Name}' became another kind of object here. It is shared once your teammate no longer has it selected.",
+                            $"'{state.Name}'이(가) 여기서 다른 종류의 오브젝트가 됐어요. 팀원이 선택을 풀면 공유돼요.");
                         return true;
                     }
                     if (UnsafePrefabKeys.Contains(Key(_sceneId, state.ObjectId)) && !IsRemovedFromInstance(state))
@@ -199,12 +200,13 @@ namespace EunSung.TeamForge
                             : "Only an instance of a Prefab in Assets with supported changes, placed outside other Prefab instances, ") +
                         "is shared with compatible Editors. Dependent placements stay local. " +
                         "Publish a saved Project baseline to include the Prefab.";
-                    SetStatus(message);
+                    var korean = isOnItsWay ? "새로 놓은 Prefab은 새 모델이 팀원에게 가는 대로 공유돼요." : "새로 놓은 Prefab과 그 새 부모가 팀원에게 가지 않았어요. " +
+                        "Assets에 있는 Prefab이고 TeamForge가 보낼 수 있는 변경만 있을 때 공유돼요. 내 Scene에는 그대로 있어요.";
+                    SetStatus(message, korean);
                     if (!_componentOnlyCreationWarningIssued && !isOnItsWay)
                     {
                         _componentOnlyCreationWarningIssued = true;
-                        TeamForgeTeammateNews.Tell(message, "새로 놓은 Prefab과 그 새 부모가 팀원에게 가지 않았어요. " +
-                            "Assets에 있는 Prefab이고 TeamForge가 보낼 수 있는 변경만 있을 때 공유돼요. 내 Scene에는 그대로 있어요.");
+                        TeamForgeTeammateNews.Tell(message, korean);
                     }
                     // A withheld move still occupies its old shared slot. Do
                     // not use shifted source indices in the create pass below.
@@ -361,7 +363,8 @@ namespace EunSung.TeamForge
                     if (_incompleteSiblingGroups?.Contains(state.ParentObjectId) == true) continue;
                     if (InsertionCountsEarlierLocalComponent(state))
                     {
-                        SetStatus("This insertion stays local because an earlier local-only object changes its shared sibling index.");
+                        SetStatus("This insertion stays local because an earlier local-only object changes its shared sibling index.",
+                            "새 오브젝트 하나가 아직 공유되지 않았어요. 내 Scene에만 있는 다른 오브젝트가 그 앞에 있어요.");
                         continue;
                     }
                     if (_isMoveFirst && (state.ParentObjectId == _departing.ParentObjectId ||
@@ -440,7 +443,8 @@ namespace EunSung.TeamForge
                     {
                         if (CountsLocalPrefab(currentState))
                         {
-                            SetStatus("A local Prefab changes this move's destination index. Preserve the Scene or undo the local placement.");
+                            SetStatus("A local Prefab changes this move's destination index. Preserve the Scene or undo the local placement.",
+                                "옮긴 것 하나가 아직 공유되지 않았어요. 내 Scene에만 있는 Prefab이 그 앞에 있어요.");
                             continue;
                         }
                         // New parents that could be shared were submitted above. Do not
@@ -451,7 +455,8 @@ namespace EunSung.TeamForge
                             _objects.TryGetValue(Key(_sceneId, currentState.ObjectId), out var moving) &&
                             !HasPrefabDefinedPlacement(moving))
                         {
-                            SetStatus("This move stays local because the new parent is not shared. Undo it or choose a shared parent to resume affected sibling edits.");
+                            SetStatus("This move stays local because the new parent is not shared. Undo it or choose a shared parent to resume affected sibling edits.",
+                                "옮긴 것 하나가 아직 공유되지 않았어요. 새 부모가 공유되지 않는 오브젝트예요.");
                             continue;
                         }
                         // Nobody can move a part by itself, so this is another instance than teammates have.

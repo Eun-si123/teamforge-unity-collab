@@ -267,8 +267,8 @@ namespace EunSung.TeamForge
                     ? "No token configured. Acceptable only for a loopback development server."
                     : "No token configured for a non-loopback server.",
                 uri.IsLoopback
-                    ? "접속 코드: 없습니다. 이 PC에서만 쓰는 개발용 서버일 때만 괜찮습니다."
-                    : "접속 코드: 다른 PC에서 접속할 수 있는 서버인데 접속 코드가 없습니다."));
+                    ? "액세스 코드: 없습니다. 이 PC에서만 쓰는 개발용 서버일 때만 괜찮습니다."
+                    : "액세스 코드: 다른 PC에서 접속할 수 있는 서버인데 액세스 코드가 없습니다."));
         }
 
         internal static TeamForgeDoctorResult CaptureProjectPath(string assetsPath)

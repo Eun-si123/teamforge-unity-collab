@@ -43,6 +43,7 @@ namespace EunSung.TeamForge
             public List<string> creating = new List<string>();
             public List<HierarchyOperationMessage> changing = new List<HierarchyOperationMessage>();
             public List<string> undecidedPoses = new List<string>();
+            public List<TeamForgeTransformSyncService.UnansweredPose> unansweredPoses = new List<TeamForgeTransformSyncService.UnansweredPose>();
             public List<KeptScene> scenes = new List<KeptScene>();
             public List<KeptElsewhere> elsewhere = new List<KeptElsewhere>();
         }
@@ -155,7 +156,8 @@ namespace EunSung.TeamForge
                 NoteLastShared();
             }
             else FollowObjectsDraggedOffline();
-            var kept = new KeptLastShared { session = LastShared.Session, undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses };
+            var kept = new KeptLastShared { session = LastShared.Session, undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses,
+                unansweredPoses = TeamForgeTransformSyncService.UnansweredPoses };
             kept.deleting.AddRange(LastShared.OwnDeletions);
             kept.creating.AddRange(LastShared.OwnCreation);
             kept.changing.AddRange(LastShared.OwnEdits.Values);
@@ -286,7 +288,11 @@ namespace EunSung.TeamForge
             LastShared.OwnDeletions.UnionWith(kept.deleting.FindAll(key => LastShared.SceneIds.Contains(SplitKey(key).Item1)));
             LastShared.OwnCreation.UnionWith(kept.creating);
             foreach (var edit in kept.changing) LastShared.OwnEdits[Key(edit.sceneId, edit.objectId)] = edit;
-            if (compiled) TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;
+            if (compiled)
+            {
+                TeamForgeTransformSyncService.UndecidedPoses = kept.undecidedPoses;
+                TeamForgeTransformSyncService.RestoreUnanswered(kept.unansweredPoses);
+            }
             else
             {
                 if (KeptScenes.EditsBeforePlay == null) return;
