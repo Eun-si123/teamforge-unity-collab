@@ -184,18 +184,25 @@ namespace EunSung.TeamForge
 
         private static void KeepCopy(Change change, GameObject target)
         {
+            if (!(CopyOf(target) is { } copy)) return;
+            var (parts, copies) = (PartsOf(target), PartsOf(copy));
+            if (parts.Count == copies.Count) change.Ids = parts.ConvertAll(TeamForgeAssetReference.IdOf).ToArray();
+            change.Copy = TeamForgeTeammateChanges.PutAway(copy);
+        }
+
+        // Turned off, beside it.
+        private static GameObject CopyOf(GameObject target)
+        {
             var hasPrefab = false;
             foreach (var transform in target.GetComponentsInChildren<Transform>(true)) hasPrefab |= PrefabUtility.IsPartOfPrefabInstance(transform);
             // Instantiate makes plain objects of an instance.
             var copy = hasPrefab ? GameObjectUtility.DuplicateGameObject(target) : UnityEngine.Object.Instantiate(target, target.transform.parent);
-            if (copy == null) return;
+            if (copy == null) return null;
             // A script that runs in Edit Mode is not to go on in a copy.
             copy.SetActive(false);
             copy.name = target.name;
-            var (parts, copies) = (PartsOf(target), PartsOf(copy));
-            if (parts.Count == copies.Count) change.Ids = parts.ConvertAll(TeamForgeAssetReference.IdOf).ToArray();
             Undo.ClearUndo(copy);
-            change.Copy = TeamForgeTeammateChanges.PutAway(copy);
+            return copy;
         }
 
         private static List<UnityEngine.Object> PartsOf(GameObject root)
@@ -211,7 +218,7 @@ namespace EunSung.TeamForge
         }
 
         // The object of it as it is now, or null.
-        internal static GameObject FindChanged(Change change) => change.Kind == Kind.Deleted ? (change.IsTakenBack && change.Copy != null ? change.Copy : null)
+        internal static GameObject FindChanged(Change change) => change.Kind == Kind.Deleted ? (change.Back != null ? change.Back : null)
             : TeamForgeObjectIdentity.TryResolveGameObject(change.ObjectId, out var target) && target != null ? target : null;
 
         internal static bool IsAnyHere(List<Change> changes) => changes.Exists(change => FindChanged(change) != null);
@@ -249,6 +256,7 @@ namespace EunSung.TeamForge
                     : !TryFindLoadedScene(change.SceneId, out var scene) || !scene.isLoaded ? TakeBackResult.NoScene
                     : change.Kind == Kind.Deleted ? TakeBackDeletion(change, scene, back) : TakeBackEdit(change, isSure);
                 change.IsTakenBack = one == TakeBackResult.Done;
+                if (change.IsTakenBack) change.UndoGroup = Undo.GetCurrentGroup();
                 if (one > result) result = one;
             }
             if (back.Count != 0) AimAgain(back);
@@ -266,11 +274,13 @@ namespace EunSung.TeamForge
                 // What it was in can have been deleted too, and be back by now.
                 var above = TeamForgeObjectIdentity.TryResolveGameObject(change.ParentId, out var known) && known != null ? known : null;
                 foreach (var other in TeamForgeTeammateChanges.Changes)
-                    if (above == null && other.Kind == Kind.Deleted && other.IsTakenBack && other.ObjectId == change.ParentId && other.Copy != null) above = other.Copy;
+                    if (above == null && other.ObjectId == change.ParentId && other.Back != null) above = other.Back;
                 if (above != null && above.scene == scene) parent = above.transform;
                 if (parent != null && ParentLockedByOther(change.SceneId, change.ParentId)) return TakeBackResult.InUse;
             }
-            var target = change.Copy;
+            // The copy stays, for when the user undoes this.
+            if (!(CopyOf(change.Copy) is { } target)) return TakeBackResult.Failed;
+            change.Back = target;
             TeamForgeTeammateChanges.TakeOut(target, scene);
             if (parent != null) target.transform.SetParent(parent, false);
             // Without its parent it stays where it was in the world.

@@ -48,6 +48,9 @@ namespace EunSung.TeamForge
             // What Unity called each object and Component of it, in the order of PartsOf.
             public string[] Ids = Array.Empty<string>();
             public bool IsTakenBack;
+            // The step for Undo that took it back, and for one that was deleted, what is there again.
+            public int UndoGroup;
+            public GameObject Back;
             public int Size;
         }
 
@@ -210,8 +213,16 @@ namespace EunSung.TeamForge
 
         private static void Forget(Change change)
         {
-            if (change.Copy != null && !change.IsTakenBack) UnityEngine.Object.DestroyImmediate(change.Copy);
+            if (change.Copy != null) UnityEngine.Object.DestroyImmediate(change.Copy);
             change.Copy = null;
+        }
+
+        // What the user undoes is as the teammate left it, and can be taken back once more.
+        internal static void OnUndoRedo(in UndoRedoInfo info)
+        {
+            foreach (var change in instance._changes)
+                if (change.UndoGroup != 0 && change.UndoGroup == info.undoGroup) change.IsTakenBack = info.isRedo;
+            Version++;
         }
 
         // Where no Scene, no search and no script comes upon it.

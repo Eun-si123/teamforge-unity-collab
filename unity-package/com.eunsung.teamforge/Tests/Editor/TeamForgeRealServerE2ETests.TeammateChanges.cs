@@ -101,6 +101,7 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(probe.speed, Is.EqualTo(1f));
                 Undo.PerformUndo();
                 Assert.That(probe.speed, Is.EqualTo(6f), "Undo is for this too.");
+                Assert.That(LastChange(Kind.Values).IsTakenBack, Is.False);
                 yield return live.UntilSameAsServer(scene);
                 Assert.That(teammate.Refusals, Is.Empty);
             }
@@ -172,6 +173,10 @@ namespace EunSung.TeamForge.Tests
                 yield return Until(() => Root("Room") == null, "Undo");
                 yield return live.UntilSameAsServer(scene);
                 Assert.That(teammate.Rows.Values.Any(row => row.name == "Room"), Is.False);
+                // And once more.
+                TakeBackLast(Kind.Deleted);
+                Assert.That((Root("Room").transform.childCount, door.target), Is.EqualTo((2, Root("Room").transform.Find("Lamp").gameObject)));
+                yield return live.UntilSameAsServer(scene);
 
                 // Made anew in the same place, as Undo and a changed Prefab do: nothing is gone.
                 var listed = TeamForgeTeammateChanges.Changes.Count;
