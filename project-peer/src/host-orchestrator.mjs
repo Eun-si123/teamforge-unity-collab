@@ -1,3 +1,4 @@
+import { assertHydratedLfsSources } from "./git-lfs-source.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rename } from "node:fs/promises";
 import { createServer, isIP } from "node:net";
@@ -413,6 +414,7 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
     requireSourceDescriptor: true,
     expectedOwnerKeyId: previousPublication?.descriptor.ownerKeyId ?? "",
     retainSourceCheck: previousPublication !== null,
+    allowUnhydratedLfsReview: previousPublication !== null,
   });
   await assertGuestsCanOpen(launch.sourceProjectRoot, publication.embeddedPackages);
   const review = engine.summarizePublicationChanges(
@@ -427,6 +429,8 @@ async function buildLocalPlan(launch, { forceNewRevision = false } = {}) {
   }
   review.reuseExistingBaseline = Boolean(reuseExistingBaseline);
   review.omitted = publication.omitted;
+  review.lfsUnverifiedPaths = publication.lfsUnverifiedPaths;
+  review.lfsMissing = publication.lfsMissing;
   const selectedPublication = reuseExistingBaseline ? previousPublication : publication;
   review.requiresCompactGuest = reuseExistingBaseline
     ? assertPublicationManifestFits(selectedPublication.manifest) : publication.requiresCompactGuest;
@@ -767,6 +771,9 @@ export class TeamForgeHostOrchestrator {
       // It goes on where it ended, from the files it started from. What was saved
       // since is shared by the Host's Editor, as after a lost connection.
       const continuesChanged = Boolean(continueSessionId.trim()) && plan.mode === "publish";
+      // An unresolved new file must not prevent using the last approved
+      // Session, but it must not be published. Reject before any lifecycle mutation.
+      if (plan.mode === "publish" && !continuesChanged) assertHydratedLfsSources(plan.publication.lfsMissing);
       if (continuesChanged) {
         plan = { ...plan, mode: "existing_baseline", publication: plan.previousPublication };
         if (realtimeJoinCode !== undefined) realtimeJoinCode = await joinCodeOfPublication(realtimeJoinCode, plan.publication);

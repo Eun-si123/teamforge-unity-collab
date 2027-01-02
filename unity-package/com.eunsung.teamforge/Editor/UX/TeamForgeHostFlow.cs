@@ -85,6 +85,10 @@ namespace EunSung.TeamForge
             public bool previewTruncated;
             // What Unity has imported here and Guests do not get, by its name.
             public int omitted;
+            public int lfsMissing;
+            public string[] lfsMissingPreview;
+            public int lfsUnverified;
+            public string[] lfsUnverifiedPreview;
             public string[] omittedPreview;
 
             // Local-only checkpoint freshness pin, populated only by the

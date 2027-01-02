@@ -48,6 +48,8 @@
 
 一般的**已簽章 Collaboration Invite**不包含伺服器存取碼；預設仍建議分開私下傳送。現行原始碼在 Host Ready 後提供須明確選取的 **'Copy invite + code (sensitive)'** 選項。確認警告後，會把原始簽章邀請與**可重複使用的伺服器存取碼**一起複製成明文剪貼簿封套（`teamforge-guest-share-v1`）。Guest Launcher 必須主動選取 **'Paste invite + code…'** 並再次確認警告，存取碼僅填入遮蔽輸入欄位。簽章、Publisher 信任與 Project 啟用驗證均不略過。此封套並未加密，**不是**一次性、限時或可獨立撤銷的邀請；在 Host 更換代碼前可被重複使用。只能私下交給可信任對象，不要公開發布或存入公開日誌、檔案，並注意剪貼簿記錄與同步。一般邀請檔案匯出仍不含代碼；原始碼有此功能不代表已包含在正式發布套件中。
 
+如果 Git LFS 管理的資產仍是指標檔案而非原始內容，目前原始碼會拒絕發布新的 Baseline。請先使用現有的 Git LFS 用戶端取得原始內容，再重新檢閱分享內容；TeamForge 不會自動下載。如果先前已核准的 Baseline 及其 Session 仍可用，繼續該 Session 時使用先前已簽署的檔案，而非不完整的新提案。缺少的新資產不會因此提供給 Guest。如果無法確認 Git 屬性，檢閱會指出未經驗證的檔案，而不是聲稱原始內容存在。
+
 ## 全新 Guest 加入
 
 1. 開啟 Windows Guest Launcher，驗證內附 Runtime。

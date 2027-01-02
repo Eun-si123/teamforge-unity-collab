@@ -210,19 +210,41 @@ namespace EunSung.TeamForge
             var lastSessionId = ReviewedHostedSession(start.HostedId, start.HostedHash,
                 start.Plan.previousBaselineDescriptorHash, review.firstPublish, start.Plan.verifiedPreviousSessionId);
             start.ContinuedSessionId = string.Empty;
+            var legacySession = string.IsNullOrEmpty(start.HostedHash);
+            var recoveryText = lastSessionId.Length == 0 ? string.Empty :
+                ContinueSessionText(review, TeamForgeAssetEditService.Knows(start.Settings.projectId, lastSessionId));
+            if (lastSessionId.Length != 0 && legacySession)
+                recoveryText = T("Older settings did not record the original Baseline. A saved Session with this name exists in approved revision ",
+                    "이전 설정에는 원래 공유 버전이 기록되어 있지 않습니다. 같은 이름의 저장된 세션이 현재 승인된 버전 ") +
+                    start.Plan.previousBaselineRevision + T(". Check that this is the work you want to continue.\n\n",
+                        "에 있습니다. 이어서 할 작업이 맞는지 확인하세요.\n\n") + recoveryText;
+            var continueTitle = legacySession
+                ? T("Continue a saved Session in this Baseline?", "현재 공유 버전의 저장된 세션을 이어서 할까요?")
+                : T("Continue the last Session?", "지난 세션을 이어서 할까요?");
             bool approved;
-            if (lastSessionId.Length != 0)
+            if (review.lfsMissing > 0 && !review.reuseExistingBaseline)
             {
-                var legacySession = string.IsNullOrEmpty(start.HostedHash);
-                var recoveryText = ContinueSessionText(review, TeamForgeAssetEditService.Knows(start.Settings.projectId, lastSessionId));
-                if (legacySession)
-                    recoveryText = T("Older settings did not record the original Baseline. A saved Session with this name exists in approved revision ",
-                        "이전 설정에는 원래 공유 버전이 기록되어 있지 않습니다. 같은 이름의 저장된 세션이 현재 승인된 버전 ") +
-                        start.Plan.previousBaselineRevision + T(". Check that this is the work you want to continue.\n\n",
-                            "에 있습니다. 이어서 할 작업이 맞는지 확인하세요.\n\n") + recoveryText;
-                var choice = EditorUtility.DisplayDialogComplex(legacySession
-                        ? T("Continue a saved Session in this Baseline?", "현재 공유 버전의 저장된 세션을 이어서 할까요?")
-                        : T("Continue the last Session?", "지난 세션을 이어서 할까요?"),
+                // A new Baseline containing unresolved LFS pointers is not
+                // publishable. The prior approved Session is independent.
+                if (lastSessionId.Length == 0)
+                {
+                    var recovery = TeamForgeRecoveryUx.FromStableCode("git_lfs_source_unhydrated");
+                    var detail = recovery.Message + LfsMissingText(review);
+                    SetState(TeamForgeHostFlowState.NeedsAction, detail, "git_lfs_source_unhydrated", detail);
+                    EditorUtility.DisplayDialog(recovery.Title, detail, T("OK", "확인"));
+                    return false;
+                }
+                approved = EditorUtility.DisplayDialog(
+                    continueTitle,
+                    T("A new Baseline cannot be shared until the actual files are downloaded. Continuing uses the last approved Baseline; it does not download or repair these files.\n\n",
+                      "실제 파일을 받기 전에는 새 버전을 공유할 수 없습니다. 이어서 하기는 지난 승인된 버전으로 열며, 이 파일을 받거나 복구하지는 않습니다.\n\n") +
+                    recoveryText,
+                    T("Continue Session", "이어서 하기"), T("Cancel", "취소"));
+                if (approved) start.ContinuedSessionId = lastSessionId;
+            }
+            else if (lastSessionId.Length != 0)
+            {
+                var choice = EditorUtility.DisplayDialogComplex(continueTitle,
                     recoveryText, T("Continue Session", "이어서 하기"), T("Cancel", "취소"), T("Start New Session", "새 세션 시작"));
                 approved = choice != 1;
                 if (choice == 0) start.ContinuedSessionId = lastSessionId;

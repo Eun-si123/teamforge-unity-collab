@@ -131,6 +131,73 @@ function sessionJoinCode(fixture, {
   return `TF1.${Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")}`;
 }
 
+test("LFS review stops only a new incomplete publication and preserves the last approved Host Session", async t => {
+  try { await promisify(execFile)("git", ["--version"]); }
+  catch { t.skip("Git is optional and unavailable"); return; }
+  const root = await temporaryRoot("teamforge-lfs-host-review-");
+  const host = new TeamForgeHostOrchestrator({workspaceRoot});
+  const editors = [];
+  t.after(async () => {
+    for(const editor of editors) editor.socket.close();
+    await host.stop();
+    await cleanup(root);
+  });
+  const fixture = await hostFixture(root);
+  const git = (...args)=>promisify(execFile)("git",args,{cwd:fixture.projectRoot});
+  await git("init","--quiet");
+  const asset = path.join(fixture.projectRoot,"Assets","Terrain.wav");
+  const pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:"+"a".repeat(64)+"\nsize 12345\n";
+  await writeFile(path.join(fixture.projectRoot,".gitattributes"),"*.wav filter=lfs diff=lfs merge=lfs -text\n");
+  await writeFile(asset,pointer);
+  let previousName="";
+  const plan = ()=>host.planHost({launchSettingsPath:fixture.launchPath,previousHostedSessionId:previousName});
+  const commit = (review,extra={})=>host.commitHost({planId:review.planId,reviewFingerprint:review.reviewFingerprint,
+    confirmation:"PUBLISH",onlyThisSession:true,...extra});
+  const firstMissing = await plan();
+  assert.equal(firstMissing.state,"needs_action");
+  assert.equal(firstMissing.failure.rawCode,"git_lfs_source_unhydrated");
+  await writeFile(asset,"first actual asset bytes");
+  const A=await commit(await plan());
+  assert.equal(A.state,"host_ready",JSON.stringify(A.failure));
+  const editor=await durableEditor(fixture);
+  editors.push(editor);
+  const edit=await confirmUnsavedHostMove(editor);
+  await host.stop();
+  previousName=fixture.sessionId;
+  const launch=JSON.parse(await readFile(fixture.launchPath,"utf8"));
+  await writeFile(fixture.launchPath,JSON.stringify({...launch,sessionId:"next-day"}));
+  await writeFile(asset,pointer);
+  const review=await plan();
+  assert.equal(review.state,"awaiting_publish_confirmation",JSON.stringify(review.failure));
+  assert.equal(review.review.lfsMissing,1);
+  assert.equal(review.verifiedPreviousSessionId,fixture.sessionId);
+  assert.deepEqual(review.review.lfsMissingPreview,["Assets/Terrain.wav"]);
+  const failed=await commit(review);
+  assert.equal(failed.state,"needs_action");
+  assert.equal(failed.failure.rawCode,"git_lfs_source_unhydrated");
+  assert.equal(host.lifecycle.records.size,0,"Incomplete content must be refused before any new Host process starts.");
+  await host.stop();
+  const again=await plan();
+  assert.equal(again.review.lfsMissing,1);
+  assert.equal(again.verifiedPreviousSessionId,fixture.sessionId);
+  const restored=await commit(again,{continueSessionId:fixture.sessionId});
+  assert.equal(restored.state,"host_ready",JSON.stringify(restored.failure));
+  assert.equal(restored.baseline.descriptorHash,A.baseline.descriptorHash);
+  const observer=await durableEditor(fixture,"after-lfs-refusal");
+  editors.push(observer);
+  const shared=await observer.snapshot("hierarchy_snapshot");
+  assert.equal(observer.ack.durableSessionId,editor.ack.durableSessionId);
+  assert.equal(shared.serverRevision,edit.serverRevision);
+  assert.deepEqual(shared.objects[0]?.localPosition,{x:7,y:8,z:9});
+  await host.stop();
+  assert.equal(await readFile(asset,"utf8"),pointer);
+  await writeFile(asset,"next hydrated asset bytes");
+  const B=await commit(await plan());
+  assert.equal(B.state,"host_ready",JSON.stringify(B.failure));
+  assert.equal(B.baseline.revision,A.baseline.revision+1);
+  assert.notEqual(B.baseline.descriptorHash,A.baseline.descriptorHash);
+});
+
 test("WP3 plans, explicitly commits through the WP2 manager, returns a signed invite, and stops owned processes", async () => {
   const root = await temporaryRoot("teamforge-wp3-host-");
   const orchestrator = new TeamForgeHostOrchestrator({ workspaceRoot });
