@@ -48,7 +48,7 @@ namespace EunSung.TeamForge
             // What Unity called each object and Component of it, in the order of PartsOf.
             public string[] Ids = Array.Empty<string>();
             public bool IsTakenBack;
-            internal int Size;
+            public int Size;
         }
 
         internal const int MaximumChanges = 2000;

@@ -81,7 +81,7 @@ namespace EunSung.TeamForge
         {
             var name = TryFindLoadedScene(sceneId, out var scene) ? scene.name : ShortId(sceneId);
             var isFull = reason == "hierarchy_object_limit" || reason == "hierarchy_snapshot_size_limit" ||
-                (reason == "invalid_hierarchy_seed" && objects > 8192);
+                (reason == "invalid_hierarchy_seed" && objects > 16384);
             TeamForgeDifferences.Warn(sceneId,
                 $"Scene '{name}' is NOT shared: " + (isFull ? "it has more objects than this Session has room for." : $"the Host refused it ({reason}). Connect again to try once more."),
                 $"Scene '{name}'이(가) 공유되지 않습니다. " + (isFull ? "이 Session에 담을 수 있는 것보다 오브젝트가 많습니다." : $"Host가 받지 않았습니다({reason}). 다시 연결하면 한 번 더 시도합니다."));
