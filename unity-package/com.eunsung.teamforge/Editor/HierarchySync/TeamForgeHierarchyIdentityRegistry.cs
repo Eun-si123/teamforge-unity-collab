@@ -103,6 +103,10 @@ namespace EunSung.TeamForge
             return false;
         }
 
+        // The name that the Session has for it, whatever its file says. Asks Unity for nothing.
+        internal static bool TryGetNamed(GameObject target, out string logicalId) =>
+            LogicalByEntityId.TryGetValue(target.GetEntityId(), out logicalId) && SessionCanonicalLogicalIds.Contains(logicalId);
+
         public static bool TryGetKnownId(GameObject target, out string objectId)
         {
             objectId = string.Empty;

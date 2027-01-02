@@ -61,8 +61,21 @@ namespace EunSung.TeamForge
         // object from now on, and for teammates still the other one.
         private static void NoteReusedIdentities(Scene scene)
         {
-            if (TryGetSceneId(scene, out var sceneId))
-                TeamForgeSavedIdentityOwners.NoteReused(scene, id => Authoritative.Contains(sceneId, id) || LastShared.Rows.ContainsKey(Key(sceneId, id)));
+            if (scene.IsValid() && scene.isLoaded && TryGetSceneId(scene, out var sceneId))
+                TeamForgeSavedIdentityOwners.NoteReused(scene, id => Authoritative.Contains(sceneId, id) || LastShared.Rows.ContainsKey(Key(sceneId, id)),
+                    (target, id) => IsNamedAsAnother(sceneId, target, id));
+        }
+
+        private static bool IsNamedAsAnother(string sceneId, GameObject target, string fileId) =>
+            Authoritative.Contains(sceneId, fileId) && !IsRetired(sceneId, fileId) &&
+            TeamForgeHierarchyIdentityRegistry.TryGetNamed(target, out var name) && Authoritative.Contains(sceneId, name);
+
+        // Unity can give it that one also only after its Scene was saved.
+        private static bool HasIdentityOfAnother(string sceneId, GameObject target, string fileId)
+        {
+            if (!IsNamedAsAnother(sceneId, target, fileId)) return false;
+            TeamForgeSavedIdentityOwners.NoteReused(fileId);
+            return true;
         }
 
         private static void NoteReusedIdentities(KeptScene kept)

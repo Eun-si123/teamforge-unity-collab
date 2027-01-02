@@ -144,12 +144,14 @@ namespace EunSung.TeamForge
         internal static void NoteReused(string objectId) => Reused.Add(objectId);
         internal static void ForgetReused() => Reused.Clear();
 
-        // Right after it was saved. `isShared` is whether the Session has an object by that identity.
-        internal static void NoteReused(Scene scene, Func<string, bool> isShared)
+        // Right after it was saved. `isShared` is whether the Session has an object by that identity,
+        // and `isNamed` whether it knows both, and this one by another.
+        internal static void NoteReused(Scene scene, Func<string, bool> isShared, Func<GameObject, string, bool> isNamed)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) return;
             foreach (var (target, id) in IdsIn(scene))
-                if (ById.TryGetValue(id.ToString(), out var owner) && IsAnother(Find(owner.Entity), target, id) && isShared(id.ToString())) Reused.Add(id.ToString());
+                if ((ById.TryGetValue(id.ToString(), out var owner) && IsAnother(Find(owner.Entity), target, id) && isShared(id.ToString())) ||
+                    isNamed(target, id.ToString())) Reused.Add(id.ToString());
         }
 
         // Each has its identity from the file now, and no new object gets it before the next look.

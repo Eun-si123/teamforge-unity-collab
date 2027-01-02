@@ -407,6 +407,7 @@ namespace EunSung.TeamForge
             // Unity can publish final saved file IDs after the save callback.
             EditorApplication.delayCall += () =>
             {
+                NoteReusedIdentities(scene);
                 TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
                 NoteNewScene(scene);
             };
@@ -1101,7 +1102,7 @@ namespace EunSung.TeamForge
                     }
                 }
                 else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(gameObject, out var fileId) &&
-                         Authoritative.Contains(sceneId, fileId) && !PrefabLinks.Retired.Contains(Key(sceneId, fileId)))
+                         Authoritative.Contains(sceneId, fileId) && !IsRetired(sceneId, fileId) && !HasIdentityOfAnother(sceneId, gameObject, fileId))
                 {
                     objectId = fileId;
                 }

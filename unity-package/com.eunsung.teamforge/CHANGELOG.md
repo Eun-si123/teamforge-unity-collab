@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- A new object stays what it is when you save the Scene while something you deleted waits for the teammate who has it selected. Unity can give the new one the number of the deleted one, and TeamForge then took it for that, so for everyone the new one was gone and the deleted one had its name. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Deleting the file of a Prefab that a shared Scene uses no longer deletes its instances, with everything in them, for everyone. Unity leaves one broken object for each, and TeamForge took the rest for deleted. Now nothing is deleted for teammates: the TeamForge window says what is missing, and sharing of objects goes on once the file is back, or once you delete the broken objects too. Real server and Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - A new file that you delete at once, before teammates got it, and take out of the trash again is shared like any other. Before, it stayed in your Project alone. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - When the file of a Prefab that was broken in a Scene for everyone comes back during a Session, its instance is there once. Before, each Editor shared its own, and everyone had one for each. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
