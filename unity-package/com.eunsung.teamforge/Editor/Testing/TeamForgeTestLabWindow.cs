@@ -58,46 +58,48 @@ namespace EunSung.TeamForge
 
             AddTwoPcControls();
 
-            var localTitle = new Label("Single-PC A/B/C lab");
+            var localTitle = new Label(T("Single-PC A/B/C lab", "PC 한 대로 시험 (A/B/C)"));
             localTitle.style.fontSize = 15;
             localTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
             localTitle.style.marginTop = 18;
             _content.Add(localTitle);
 
             var description = new Label(
-                "Make a real A/B/C collaboration lab without hand-copying Projects. B joins automatically; C opens offline for Late Join by default.");
+                T("Make a real A/B/C collaboration lab without hand-copying Projects. B joins automatically; C opens offline for Late Join by default.",
+                    "Project를 직접 복사하지 않고 한 PC에서 Editor 세 개로 협업을 시험해요. B는 자동으로 참가하고, C는 나중에 참가하는 상황을 보려고 연결하지 않은 채 열려요."));
             description.style.whiteSpace = WhiteSpace.Normal;
             description.style.marginBottom = 10;
             _content.Add(description);
 
-            var quick = new Button(CreateStandardLab) { text = "Create Standard A/B/C Lab" };
+            var quick = new Button(CreateStandardLab) { text = T("Create Standard A/B/C Lab", "기본 A/B/C 시험 만들기") };
             quick.style.height = 34;
             quick.style.unityFontStyleAndWeight = FontStyle.Bold;
             _content.Add(quick);
 
             var quickNote = new HelpBox(
-                "One click: save/verify baseline → prepare a session → clone B/C → launch both → auto-connect B → keep C offline for Late Join. On Windows, Test Lab uses robocopy when available and falls back safely to managed copying.",
+                T("One click: save/verify baseline → prepare a session → clone B/C → launch both → auto-connect B → keep C offline for Late Join. On Windows, Test Lab uses robocopy when available and falls back safely to managed copying.",
+                    "한 번 누르면 저장하고 확인한 뒤 세션을 준비하고, B와 C로 복사해 둘 다 열고, B만 연결해요."),
                 HelpBoxMessageType.Info);
             quickNote.style.marginTop = 6;
             _content.Add(quickNote);
 
             var folderRow = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 6 } };
             _content.Add(folderRow);
-            AddFlexButton(folderRow, new Button(RevealLastLab) { text = "Show Last Lab Folder" });
-            AddFlexButton(folderRow, new Button(TeamForgeHomeWindow.Open) { text = "Back to Collaboration" });
+            AddFlexButton(folderRow, new Button(RevealLastLab) { text = T("Show Last Lab Folder", "마지막 시험 폴더 열기") });
+            AddFlexButton(folderRow, new Button(TeamForgeHomeWindow.Open) { text = T("Back to Collaboration", "TeamForge 창으로") });
 
-            var advanced = new Foldout { text = "Custom lab", value = false };
+            var advanced = new Foldout { text = T("Custom lab", "직접 정하기"), value = false };
             advanced.style.marginTop = 10;
             _content.Add(advanced);
 
-            _destinationField = new TextField("Clone root")
+            _destinationField = new TextField(T("Clone root", "복사할 폴더"))
             {
                 value = TeamForgeTestLab.DefaultDestinationRoot(),
                 isDelayed = true,
             };
             advanced.Add(_destinationField);
 
-            _cloneCountField = new IntegerField("Additional Editors") { value = 2 };
+            _cloneCountField = new IntegerField(T("Additional Editors", "더 열 Editor 수")) { value = 2 };
             _cloneCountField.RegisterValueChangedCallback(evt =>
             {
                 _cloneCountField.SetValueWithoutNotify(Mathf.Clamp(evt.newValue, 1, 3));
@@ -105,20 +107,20 @@ namespace EunSung.TeamForge
             });
             advanced.Add(_cloneCountField);
 
-            _launchToggle = new Toggle("Launch clones after creation") { value = true };
-            _autoConnectToggle = new Toggle("Auto-connect clones to this session") { value = true };
-            _keepLastOfflineToggle = new Toggle("Keep last clone offline for Late Join") { value = true };
+            _launchToggle = new Toggle(T("Launch clones after creation", "만든 뒤 바로 열기")) { value = true };
+            _autoConnectToggle = new Toggle(T("Auto-connect clones to this session", "이 세션에 자동으로 연결하기")) { value = true };
+            _keepLastOfflineToggle = new Toggle(T("Keep last clone offline for Late Join", "마지막 하나는 연결하지 않기 (나중 참가 시험)")) { value = true };
             _autoConnectToggle.RegisterValueChangedCallback(_ => RefreshOptionState());
             advanced.Add(_launchToggle);
             advanced.Add(_autoConnectToggle);
             advanced.Add(_keepLastOfflineToggle);
             RefreshOptionState();
 
-            var create = new Button(CreateCustomLab) { text = "Create Custom Lab" };
+            var create = new Button(CreateCustomLab) { text = T("Create Custom Lab", "정한 대로 만들기") };
             create.style.marginTop = 8;
             advanced.Add(create);
 
-            _status = new Label("Ready.");
+            _status = new Label(T("Ready.", "준비됐어요."));
             _status.style.whiteSpace = WhiteSpace.Normal;
             _status.style.marginTop = 10;
             _content.Add(_status);
@@ -126,8 +128,7 @@ namespace EunSung.TeamForge
 
         private void AddTwoPcControls()
         {
-            var heading = new Label(T("Two-PC Test Lab (inside Unity)",
-                    "두 PC 시험 (Unity 안에서)"));
+            var heading = new Label(T("Two-PC Test Lab (inside Unity)", "두 PC 시험 (Unity 안에서)"));
             heading.style.fontSize = 16;
             heading.style.unityFontStyleAndWeight = FontStyle.Bold;
             heading.style.marginTop = 10;
@@ -160,19 +161,14 @@ namespace EunSung.TeamForge
 
             var hostRow = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 6 } };
             _content.Add(hostRow);
-            AddFlexButton(hostRow, new Button(StartTwoPcHost) { text = T("1. Host: Start",
-                    "1. Host: 시작") });
-            AddFlexButton(hostRow, new Button(CopyTwoPcSessionCode) { text = T("Copy TF1",
-                    "TF1 복사") });
-            AddFlexButton(hostRow, new Button(CopyTwoPcHostAccessCode) { text = T("Copy access code",
-                    "액세스 코드 복사") });
+            AddFlexButton(hostRow, new Button(StartTwoPcHost) { text = T("1. Host: Start", "1. Host: 시작") });
+            AddFlexButton(hostRow, new Button(CopyTwoPcSessionCode) { text = T("Copy TF1", "TF1 복사") });
+            AddFlexButton(hostRow, new Button(CopyTwoPcHostAccessCode) { text = T("Copy access code", "액세스 코드 복사") });
 
-            _twoPcJoinCode = new TextField(T("2. Guest: TF1 code",
-                    "2. Guest: TF1 코드")) { isDelayed = false };
+            _twoPcJoinCode = new TextField(T("2. Guest: TF1 code", "2. Guest: TF1 코드")) { isDelayed = false };
             _twoPcJoinCode.style.marginTop = 6;
             _content.Add(_twoPcJoinCode);
-            _twoPcAccessCode = new TextField(T("Guest: access code",
-                    "Guest: 액세스 코드"))
+            _twoPcAccessCode = new TextField(T("Guest: access code", "Guest: 액세스 코드"))
             {
                 isPasswordField = true,
                 isDelayed = false,
@@ -185,16 +181,12 @@ namespace EunSung.TeamForge
             _content.Add(guestRow);
             AddFlexButton(guestRow, new Button(() => _twoPcJoinCode.value = EditorGUIUtility.systemCopyBuffer)
             {
-                text = T("Paste TF1",
-                    "TF1 붙여넣기"),
+                text = T("Paste TF1", "TF1 붙여넣기"),
             });
-            AddFlexButton(guestRow, new Button(JoinTwoPcSession) { text = T("Guest: Join & check",
-                    "Guest: 참가하고 확인") });
-            AddFlexButton(guestRow, new Button(RunTwoPcSmokeCheck) { text = T("3. Run checks",
-                    "3. 확인하기") });
+            AddFlexButton(guestRow, new Button(JoinTwoPcSession) { text = T("Guest: Join & check", "Guest: 참가하고 확인") });
+            AddFlexButton(guestRow, new Button(RunTwoPcSmokeCheck) { text = T("3. Run checks", "3. 확인하기") });
 
-            _twoPcStatus = new Label(T("NOT RUN — Start Host on PC A, then join from PC B.",
-                    "NOT RUN — PC A에서 Host를 시작하고 PC B에서 참가하세요."));
+            _twoPcStatus = new Label(T("NOT RUN — Start Host on PC A, then join from PC B.", "NOT RUN — PC A에서 Host를 시작하고 PC B에서 참가하세요."));
             _twoPcStatus.style.whiteSpace = WhiteSpace.Normal;
             _twoPcStatus.style.marginTop = 5;
             _content.Add(_twoPcStatus);
@@ -203,11 +195,9 @@ namespace EunSung.TeamForge
             _content.Add(visualRow);
             AddFlexButton(visualRow, new Button(InspectSelectedVisuals)
             {
-                text = T("Inspect selected object's visuals (local)",
-                    "선택한 오브젝트 살펴보기 (이 PC)")
+                text = T("Inspect selected object's visuals (local)", "선택한 오브젝트 살펴보기 (이 PC)")
             });
-            AddFlexButton(visualRow, new Button(TeamForgeEditComparisonWindow.Open) { text = T("Compare edits between Editors",
-                    "두 Editor의 편집 비교") });
+            AddFlexButton(visualRow, new Button(TeamForgeEditComparisonWindow.Open) { text = T("Compare edits between Editors", "두 Editor의 편집 비교") });
             _twoPcVisualStatus = new Label(T("NOT RUN — select the same Scene object on each PC to compare Inspector components.",
                     "NOT RUN — 각 PC에서 같은 Scene 오브젝트를 선택해 비교하세요."));
             _twoPcVisualStatus.style.whiteSpace = WhiteSpace.Normal;
@@ -235,8 +225,7 @@ namespace EunSung.TeamForge
                 _twoPcStatus.text = TeamForgeHostFlow.Detail;
                 return;
             }
-            _twoPcStatus.text = T("Opening the existing secure Host setup. Approve Publish review to start.",
-                    "Host를 준비해요. 올리기 확인 창에서 승인하면 시작돼요.");
+            _twoPcStatus.text = T("Opening the existing secure Host setup. Approve Publish review to start.", "Host를 준비해요. 올리기 확인 창에서 승인하면 시작돼요.");
             TeamForgeHostFlow.StartCollaboration();
         }
 
@@ -250,8 +239,7 @@ namespace EunSung.TeamForge
             }
             if (!TeamForgeJoinCode.TryCreateFresh(out var code, out var error))
             {
-                _twoPcStatus.text = T("Cannot create TF1 code: ",
-                    "TF1 코드를 만들지 못했어요: ") + error;
+                _twoPcStatus.text = T("Cannot create TF1 code: ", "TF1 코드를 만들지 못했어요: ") + error;
                 return;
             }
             EditorGUIUtility.systemCopyBuffer = code;
@@ -263,8 +251,7 @@ namespace EunSung.TeamForge
         {
             if (TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready)
             {
-                _twoPcStatus.text = T("Host must be Ready before sharing access code.",
-                    "Host가 준비된 뒤에 액세스 코드를 복사할 수 있어요.");
+                _twoPcStatus.text = T("Host must be Ready before sharing access code.", "Host가 준비된 뒤에 액세스 코드를 복사할 수 있어요.");
                 return;
             }
             var token = TeamForgeConnectionService.Settings.EffectiveAuthenticationToken;
@@ -300,8 +287,7 @@ namespace EunSung.TeamForge
             var token = _twoPcAccessCode.value ?? string.Empty;
             if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(token))
             {
-                _twoPcStatus.text = T("Guest needs TF1 code AND separate Host access code.",
-                    "TF1 코드와 Host의 액세스 코드가 둘 다 필요해요.");
+                _twoPcStatus.text = T("Guest needs TF1 code AND separate Host access code.", "TF1 코드와 Host의 액세스 코드가 둘 다 필요해요.");
                 return;
             }
             var settings = TeamForgeConnectionService.Settings;
@@ -318,22 +304,19 @@ namespace EunSung.TeamForge
                       "저장된 코드는 그대로 남아요. 다른 곳에 연결하거나 연결을 끊으면 방금 넣은 코드는 지워져요."),
                     T("Use for this join", "이번에만 쓰기"), T("Cancel", "취소")))
             {
-                _twoPcStatus.text = T("Join cancelled. The saved manual access code was not changed.",
-                    "참가를 취소했어요. 저장된 액세스 코드는 그대로예요.");
+                _twoPcStatus.text = T("Join cancelled. The saved manual access code was not changed.", "참가를 취소했어요. 저장된 액세스 코드는 그대로예요.");
                 return;
             }
             if (!TeamForgeQuickStartUtility.TryJoinCode(code, true, out var error))
             {
-                _twoPcStatus.text = T("Join refused (Project/Scene identity must match): ",
-                    "참가하지 못했어요 (Project와 Scene이 같아야 해요): ") + error;
+                _twoPcStatus.text = T("Join refused (Project/Scene identity must match): ", "참가하지 못했어요 (Project와 Scene이 같아야 해요): ") + error;
                 return;
             }
             if (!(useOneShotOverride
                     ? TeamForgeConnectionSettings.TrySetTestLabGuestAuthenticationOverride(settings, token, out error)
                     : TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken(token, out error)))
             {
-                _twoPcStatus.text = T("Access code rejected: ",
-                    "액세스 코드를 쓸 수 없어요: ") + error;
+                _twoPcStatus.text = T("Access code rejected: ", "액세스 코드를 쓸 수 없어요: ") + error;
                 return;
             }
             _twoPcAccessCode.SetValueWithoutNotify(string.Empty);
@@ -346,8 +329,7 @@ namespace EunSung.TeamForge
             CancelTwoPcCheck();
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected)
             {
-                _twoPcStatus.text = T("NOT RUN — connect to a verified Host session first.",
-                    "NOT RUN — 먼저 Host의 세션에 연결하세요.");
+                _twoPcStatus.text = T("NOT RUN — connect to a verified Host session first.", "NOT RUN — 먼저 Host의 세션에 연결하세요.");
                 return;
             }
             BeginTwoPcCheck();
@@ -390,24 +372,21 @@ namespace EunSung.TeamForge
             if (!string.IsNullOrWhiteSpace(_twoPcCheckConnectionId) &&
                 !string.Equals(_twoPcCheckConnectionId, currentConnection, StringComparison.Ordinal))
             {
-                _twoPcStatus.text = T("FAILED — connection changed during test; restart check.",
-                    "실패: 확인하는 동안 연결이 바뀌었어요. 다시 확인해 주세요.");
+                _twoPcStatus.text = T("FAILED — connection changed during test; restart check.", "실패: 확인하는 동안 연결이 바뀌었어요. 다시 확인해 주세요.");
                 CancelTwoPcCheck();
                 return;
             }
 
             if (_twoPcPingProbe != null && !_twoPcPingProbe.IsCurrent)
             {
-                _twoPcStatus.text = T("FAILED — connection changed during test; restart check.",
-                    "실패: 확인하는 동안 연결이 바뀌었어요. 다시 확인해 주세요.");
+                _twoPcStatus.text = T("FAILED — connection changed during test; restart check.", "실패: 확인하는 동안 연결이 바뀌었어요. 다시 확인해 주세요.");
                 CancelTwoPcCheck();
                 return;
             }
             if (_twoPcPingProbe == null && TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
                 !TeamForgeConnectionService.TryPing(out _twoPcPingProbe))
             {
-                _twoPcStatus.text = T("FAILED — could not send server Ping; restart check.",
-                    "실패: 서버에 신호를 보내지 못했어요. 다시 확인해 주세요.");
+                _twoPcStatus.text = T("FAILED — could not send server Ping; restart check.", "실패: 서버에 신호를 보내지 못했어요. 다시 확인해 주세요.");
                 CancelTwoPcCheck();
                 return;
             }
@@ -488,15 +467,16 @@ namespace EunSung.TeamForge
         private void CreateStandardLab()
         {
             if (!EditorUtility.DisplayDialog(
-                    "Create standard TeamForge lab?",
-                    "TeamForge will create new B/C clones in the default lab folder, launch both Editors, auto-connect B, and leave C offline for Late Join. Each run uses new folder names and keeps existing labs.",
-                    "Create",
-                    "Cancel"))
+                    T("Create standard TeamForge lab?", "기본 시험을 만들까요?"),
+                    T("TeamForge will create new B/C clones in the default lab folder, launch both Editors, auto-connect B, and leave C offline for Late Join. Each run uses new folder names and keeps existing labs.",
+                    "기본 폴더에 Project를 B와 C로 복사해 둘 다 열고 B만 연결해요. 매번 새 폴더를 쓰고, 전에 만든 것은 그대로 둬요."),
+                    T("Create", "만들기"),
+                    T("Cancel", "취소")))
             {
                 return;
             }
 
-            _status.text = "Creating A/B/C lab…";
+            _status.text = T("Creating A/B/C lab…", "A/B/C 시험을 만들고 있어요…");
             if (!TeamForgeTestLab.TryCreateStandardLab(out var paths, out var error))
             {
                 _status.text = error;
@@ -505,23 +485,25 @@ namespace EunSung.TeamForge
             }
 
             _status.text =
-                $"Ready. B will join automatically; C is intentionally offline. {paths.Count} clone(s) launched.";
+                T($"Ready. B will join automatically; C is intentionally offline. {paths.Count} clone(s) launched.",
+                    $"Editor {paths.Count}개를 열었어요. B는 자동으로 참가하고, C는 일부러 연결하지 않았어요.");
         }
 
         private void CreateCustomLab()
         {
             if (string.IsNullOrWhiteSpace(_destinationField.value))
             {
-                _status.text = "Choose a clone destination.";
+                _status.text = T("Choose a clone destination.", "복사할 폴더를 정하세요.");
                 return;
             }
 
             var count = Mathf.Clamp(_cloneCountField.value, 1, 3);
             if (!EditorUtility.DisplayDialog(
-                    "Create TeamForge Test Lab?",
-                    $"This will create {count} clean Project clone(s) under:\n{_destinationField.value}\n\nEach run uses new folder names. Existing lab folders and their edits will be kept.",
-                    "Create",
-                    "Cancel"))
+                    T("Create TeamForge Test Lab?", "시험을 만들까요?"),
+                    T($"This will create {count} clean Project clone(s) under:\n{_destinationField.value}\n\nEach run uses new folder names. Existing lab folders and their edits will be kept.",
+                        $"이 폴더에 Project를 {count}개 복사해요:\n{_destinationField.value}\n\n매번 새 폴더를 쓰고, 전에 만든 것과 거기서 고친 것은 그대로 둬요."),
+                    T("Create", "만들기"),
+                    T("Cancel", "취소")))
             {
                 return;
             }
@@ -548,10 +530,11 @@ namespace EunSung.TeamForge
             }
 
             var lateJoinText = _autoConnectToggle.value && _keepLastOfflineToggle.value && paths.Count > 1
-                ? " Last clone is intentionally offline for Late Join."
+                ? T(" Last clone is intentionally offline for Late Join.", " 마지막 하나는 일부러 연결하지 않았어요.")
                 : string.Empty;
             _status.text =
-                $"Created {paths.Count} clone(s). Session: {TeamForgeConnectionService.Settings.SessionId}.{lateJoinText}";
+                T($"Created {paths.Count} clone(s). Session: {TeamForgeConnectionService.Settings.SessionId}.",
+                    $"Project를 {paths.Count}개 복사했어요. 세션: {TeamForgeConnectionService.Settings.SessionId}.") + lateJoinText;
         }
 
         private void RevealLastLab()

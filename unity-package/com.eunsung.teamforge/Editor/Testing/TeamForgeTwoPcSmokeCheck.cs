@@ -116,8 +116,7 @@ namespace EunSung.TeamForge
             {
                 Passed = false,
                 Code = "not_connected",
-                Detail = T("Connect both Unity Editors to the same verified TeamForge session first.",
-                    "먼저 두 Unity Editor를 같은 TeamForge 세션에 연결하세요."),
+                Detail = T("Connect both Unity Editors to the same verified TeamForge session first.", "먼저 두 Unity Editor를 같은 TeamForge 세션에 연결하세요."),
                 RemoteMembers = Math.Max(0, remoteMembers),
                 RoundTripMilliseconds = roundTripMilliseconds,
             };
@@ -125,22 +124,19 @@ namespace EunSung.TeamForge
             if (!identityPresent)
             {
                 result.Code = "connection_identity_missing";
-                result.Detail = T("Connection/session identity is incomplete.",
-                    "연결이나 세션 정보가 다 오지 않았어요.");
+                result.Detail = T("Connection/session identity is incomplete.", "연결이나 세션 정보가 다 오지 않았어요.");
                 return result;
             }
             if (!presence || !transform || !hierarchy)
             {
                 result.Code = "collaboration_capability_missing";
-                result.Detail = T("Server handshake did not negotiate all collaboration features.",
-                    "이 서버에서는 협업 기능이 모두 켜지지 않았어요.");
+                result.Detail = T("Server handshake did not negotiate all collaboration features.", "이 서버에서는 협업 기능이 모두 켜지지 않았어요.");
                 return result;
             }
             if (!hierarchySnapshot)
             {
                 result.Code = "hierarchy_snapshot_missing";
-                result.Detail = T("The authoritative Hierarchy snapshot has not arrived.",
-                    "서버의 Hierarchy가 아직 오지 않았어요.");
+                result.Detail = T("The authoritative Hierarchy snapshot has not arrived.", "서버의 Hierarchy가 아직 오지 않았어요.");
                 return result;
             }
             if (!roundTripMilliseconds.HasValue ||
@@ -149,15 +145,13 @@ namespace EunSung.TeamForge
                 roundTripMilliseconds.Value < 0)
             {
                 result.Code = "roundtrip_missing";
-                result.Detail = T("Waiting for an actual server Ping/Pong round trip.",
-                    "서버의 응답을 기다리고 있어요.");
+                result.Detail = T("Waiting for an actual server Ping/Pong round trip.", "서버의 응답을 기다리고 있어요.");
                 return result;
             }
             if (remoteMembers < 1)
             {
                 result.Code = "remote_peer_missing";
-                result.Detail = T("Waiting for a different TeamForge user to appear in Presence.",
-                    "다른 사람이 접속하기를 기다리고 있어요.");
+                result.Detail = T("Waiting for a different TeamForge user to appear in Presence.", "다른 사람이 접속하기를 기다리고 있어요.");
                 return result;
             }
 
