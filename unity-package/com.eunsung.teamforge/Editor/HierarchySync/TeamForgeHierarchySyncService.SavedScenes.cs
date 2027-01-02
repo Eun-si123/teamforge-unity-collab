@@ -57,14 +57,11 @@ namespace EunSung.TeamForge
             using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(file));
         }
 
+        private static Func<string, bool> IsSharedIn(Scene scene) => id => TryGetSceneId(scene, out var sceneId) &&
+            (Authoritative.Contains(sceneId, id) || LastShared.Rows.ContainsKey(Key(sceneId, id)));
+
         // Unity gives a new object the identity of one that was deleted. In the file it is that
         // object from now on, and for teammates still the other one.
-        private static void NoteReusedIdentities(Scene scene)
-        {
-            if (TryGetSceneId(scene, out var sceneId))
-                TeamForgeSavedIdentityOwners.NoteReused(scene, id => Authoritative.Contains(sceneId, id) || LastShared.Rows.ContainsKey(Key(sceneId, id)));
-        }
-
         private static void NoteReusedIdentities(KeptScene kept)
         {
             var shared = new HashSet<string>(StringComparer.Ordinal);
@@ -261,6 +258,7 @@ namespace EunSung.TeamForge
                 var shared = new KeptLastShared();
                 shared.scenes.Add(kept);
                 shared.undecidedPoses = TeamForgeTransformSyncService.UndecidedPoses.FindAll(key => key.Contains(sceneId));
+                shared.unansweredPoses = TeamForgeTransformSyncService.UnansweredPoses.FindAll(one => one.key.StartsWith(sceneId + "\n", StringComparison.Ordinal));
                 foreach (var key in LastShared.OwnDeletions)
                     if (key.StartsWith(sceneId + "\n", StringComparison.Ordinal)) shared.deleting.Add(key);
                 foreach (var key in LastShared.OwnCreation)
@@ -421,6 +419,7 @@ namespace EunSung.TeamForge
                 var poses = TeamForgeTransformSyncService.UndecidedPoses;
                 poses.AddRange(shared.undecidedPoses);
                 TeamForgeTransformSyncService.UndecidedPoses = poses;
+                TeamForgeTransformSyncService.RestoreUnanswered(shared.unansweredPoses);
 
                 GoOnWithoutConnection(sceneId, scene);
             }

@@ -138,7 +138,8 @@ namespace EunSung.TeamForge
         {
             if (_reparentPending?.OperationId != pending.OperationId) return false;
             _reparentPending = null;
-            SetStatus(explanation + " The saved placement remains available in Session Recovery.");
+            SetStatus(explanation + " The saved placement remains available in Session Recovery.",
+                "바꾼 자리를 공유하지 못했어요. Session Recovery 창에 남아 있어요.");
             return true;
         }
 

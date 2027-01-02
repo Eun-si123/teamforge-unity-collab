@@ -70,8 +70,9 @@ namespace EunSung.TeamForge
             if (renewed.Count != 0) NoteReferencesTo(renewed);
             if (unshared == null) return;
             var message = $"'{unshared}' is now in a Scene that is not shared. Your teammates keep it where it was, and everything else is still shared.";
-            SetStatus(message);
-            TeamForgeDifferences.Warn("moved out " + unshared, message, $"'{unshared}'을(를) 공유하지 않는 Scene으로 옮겼습니다. 팀원에게는 원래 자리에 그대로 있습니다.");
+            var korean = $"'{unshared}'을(를) 공유하지 않는 Scene으로 옮겼습니다. 팀원에게는 원래 자리에 그대로 있습니다.";
+            SetStatus(message, korean);
+            TeamForgeDifferences.Warn("moved out " + unshared, message, korean);
         }
 
         private static bool IsSharedWhereItIs(GameObject target) => TryFindSharedRow(target, out _) ||
@@ -119,15 +120,17 @@ namespace EunSung.TeamForge
             if (savedId != null && TeamForgeNewAssets.IsNewScene(savedId, scene.path) && TeamForgeNewAssets.SceneText(savedId, scene.path) != null)
             {
                 var shared = $"'{scene.name}' is a new Scene, and your teammates get it too. They still have '{name}' as it was last shared.";
-                SetStatus(shared);
-                TeamForgeTeammateNews.Tell(shared, $"'{scene.name}'은(는) 새 Scene이고 팀원에게도 가요. '{name}'은(는) 팀원에게 마지막으로 공유된 그대로 있어요.", false);
+                var sharedKorean = $"'{scene.name}'은(는) 새 Scene이고 팀원에게도 가요. '{name}'은(는) 팀원에게 마지막으로 공유된 그대로 있어요.";
+                SetStatus(shared, sharedKorean);
+                TeamForgeTeammateNews.Tell(shared, sharedKorean, false);
                 return;
             }
             var message = $"'{scene.name}' is a new Scene that your teammates do not have. What you change in it stays here. " +
                 $"They still have '{name}' as it was last shared; open that one to go on together.";
-            SetStatus(message);
-            TeamForgeTeammateNews.Tell(message, $"'{scene.name}'은(는) 팀원에게 없는 새 Scene이에요. 여기서 바꾸는 것은 팀원에게 가지 않아요. " +
-                $"팀원에게는 '{name}'이(가) 마지막으로 공유된 그대로 있어요. 함께 이어서 하려면 그 Scene을 열어 주세요.");
+            var korean = $"'{scene.name}'은(는) 팀원에게 없는 새 Scene이에요. 여기서 바꾸는 것은 팀원에게 가지 않아요. " +
+                $"팀원에게는 '{name}'이(가) 마지막으로 공유된 그대로 있어요. 함께 이어서 하려면 그 Scene을 열어 주세요.";
+            SetStatus(message, korean);
+            TeamForgeTeammateNews.Tell(message, korean);
         }
 
         private static void NoteNewScene(Scene scene)

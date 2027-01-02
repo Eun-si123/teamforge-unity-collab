@@ -59,7 +59,8 @@ namespace EunSung.TeamForge
                     "내 Scene에는 그대로 있습니다. 필요 없는 오브젝트를 지우면 그때 공유됩니다.");
             }
             else return false;
-            SetStatus($"'{target.name}' stays local: the Session has no room for more objects.");
+            SetStatus($"'{target.name}' stays local: the Session has no room for more objects.",
+                $"'{target.name}'은(는) 공유되지 않아요. 이 Session에 담을 수 있는 오브젝트가 가득 찼어요.");
             _scanScheduled = true;
             RaiseChanged();
             return true;

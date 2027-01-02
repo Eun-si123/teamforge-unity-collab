@@ -67,7 +67,7 @@ public static class LauncherPaths
     }
 }
 
-public sealed record LauncherState(int SchemaVersion, string? LastProjectsRoot, string? LastUnityEditorPath)
+public sealed record LauncherState(int SchemaVersion, string? LastProjectsRoot, string? LastUnityEditorPath, string? LastOpenedProjectPath = null)
 {
     public static LauncherState Empty { get; } = new(1, null, null);
 }
@@ -103,7 +103,8 @@ public sealed class LauncherStateStore
             return new LauncherState(
                 1,
                 NormalizeRememberedAbsolutePath(state.LastProjectsRoot),
-                NormalizeRememberedAbsolutePath(state.LastUnityEditorPath));
+                NormalizeRememberedAbsolutePath(state.LastUnityEditorPath),
+                NormalizeRememberedAbsolutePath(state.LastOpenedProjectPath));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
         {
@@ -123,7 +124,8 @@ public sealed class LauncherStateStore
         var safe = new LauncherState(
             1,
             NormalizeRememberedAbsolutePath(state.LastProjectsRoot),
-            NormalizeRememberedAbsolutePath(state.LastUnityEditorPath));
+            NormalizeRememberedAbsolutePath(state.LastUnityEditorPath),
+            NormalizeRememberedAbsolutePath(state.LastOpenedProjectPath));
         var temporary = Path.Combine(_stateDirectory, $"state.{Guid.NewGuid():N}.tmp");
         try
         {

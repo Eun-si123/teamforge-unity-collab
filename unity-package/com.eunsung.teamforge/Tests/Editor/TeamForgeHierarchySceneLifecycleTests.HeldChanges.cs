@@ -33,6 +33,9 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(scenario.SentOperations, Is.Empty);
                 Assert.That(TeamForgeHierarchySyncService.SnapshotReady, Is.True, TeamForgeHierarchySyncService.Status);
                 Assert.That(TeamForgeHierarchySyncService.Status, Does.StartWith("Minji has '").And.Contain("'Crate' stays deleted in your Scene"));
+                // The TeamForge window says it in the user's language.
+                Assert.That(TeamForgeHierarchySyncService.StatusForUser(false), Is.EqualTo(TeamForgeHierarchySyncService.Status));
+                Assert.That(TeamForgeHierarchySyncService.StatusForUser(true), Does.Contain("Minji 님이 '").And.Contain("'Crate'은(는) 내 Scene에서는 지워진"));
 
                 // Everything else goes on.
                 scenario.FirstRoot.transform.GetChild(0).name = "Renamed";

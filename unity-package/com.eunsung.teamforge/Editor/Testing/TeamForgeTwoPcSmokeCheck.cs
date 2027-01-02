@@ -30,13 +30,16 @@ namespace EunSung.TeamForge
 
     public static class TeamForgeSelectedVisualCheck
     {
+        private static string T(string english, string korean) => TeamForgeEditorLanguage.T(english, korean);
+
         public static TeamForgeSelectedVisualResult Capture(GameObject selected)
         {
             if (selected == null || !selected.scene.IsValid() || !selected.scene.isLoaded)
             {
                 return new TeamForgeSelectedVisualResult
                 {
-                    Detail = "NOT RUN — select a loaded Scene GameObject (not a Project asset)."
+                    Detail = T("NOT RUN — select a loaded Scene GameObject (not a Project asset).",
+                        "NOT RUN — 열린 Scene에 있는 오브젝트를 선택하세요. Project의 파일은 안 돼요.")
                 };
             }
 
@@ -53,18 +56,21 @@ namespace EunSung.TeamForge
                 ColliderPresent = collider != null,
             };
             result.Detail =
-                "LOCAL selection — MeshFilter: " + (result.MeshFilterPresent ? "present" : "missing") +
+                T("LOCAL selection — MeshFilter: ", "이 PC에서 선택한 것 — MeshFilter: ") + (result.MeshFilterPresent ? "present" : "missing") +
                 "; mesh assigned: " + (result.MeshAssigned ? "yes" : "no") +
                 "; MeshRenderer: " + (result.MeshRendererPresent ? "present" : "missing") +
                 "; renderer enabled: " + (result.RendererEnabled ? "yes" : "no") +
                 "; Collider: " + (result.ColliderPresent ? "present" : "missing") +
-                ". Inspect the same object on both PCs. This is NOT a remote comparison or proof of material/Component synchronization.";
+                T(". Inspect the same object on both PCs. This is NOT a remote comparison or proof of material/Component synchronization.",
+                    ". 두 PC에서 같은 오브젝트를 살펴보세요. 다른 PC와 비교한 결과는 아니에요.");
             return result;
         }
     }
 
     public static class TeamForgeTwoPcSmokeCheck
     {
+        private static string T(string english, string korean) => TeamForgeEditorLanguage.T(english, korean);
+
         public static TeamForgeTwoPcSmokeResult Capture()
         {
             // Compatibility snapshot for callers inspecting the last measurement.
@@ -110,7 +116,7 @@ namespace EunSung.TeamForge
             {
                 Passed = false,
                 Code = "not_connected",
-                Detail = "Connect both Unity Editors to the same verified TeamForge session first.",
+                Detail = T("Connect both Unity Editors to the same verified TeamForge session first.", "먼저 두 Unity Editor를 같은 TeamForge 세션에 연결하세요."),
                 RemoteMembers = Math.Max(0, remoteMembers),
                 RoundTripMilliseconds = roundTripMilliseconds,
             };
@@ -118,19 +124,19 @@ namespace EunSung.TeamForge
             if (!identityPresent)
             {
                 result.Code = "connection_identity_missing";
-                result.Detail = "Connection/session identity is incomplete.";
+                result.Detail = T("Connection/session identity is incomplete.", "연결이나 세션 정보가 다 오지 않았어요.");
                 return result;
             }
             if (!presence || !transform || !hierarchy)
             {
                 result.Code = "collaboration_capability_missing";
-                result.Detail = "Server handshake did not negotiate all collaboration features.";
+                result.Detail = T("Server handshake did not negotiate all collaboration features.", "이 서버에서는 협업 기능이 모두 켜지지 않았어요.");
                 return result;
             }
             if (!hierarchySnapshot)
             {
                 result.Code = "hierarchy_snapshot_missing";
-                result.Detail = "The authoritative Hierarchy snapshot has not arrived.";
+                result.Detail = T("The authoritative Hierarchy snapshot has not arrived.", "서버의 Hierarchy가 아직 오지 않았어요.");
                 return result;
             }
             if (!roundTripMilliseconds.HasValue ||
@@ -139,19 +145,20 @@ namespace EunSung.TeamForge
                 roundTripMilliseconds.Value < 0)
             {
                 result.Code = "roundtrip_missing";
-                result.Detail = "Waiting for an actual server Ping/Pong round trip.";
+                result.Detail = T("Waiting for an actual server Ping/Pong round trip.", "서버의 응답을 기다리고 있어요.");
                 return result;
             }
             if (remoteMembers < 1)
             {
                 result.Code = "remote_peer_missing";
-                result.Detail = "Waiting for a different TeamForge user to appear in Presence.";
+                result.Detail = T("Waiting for a different TeamForge user to appear in Presence.", "다른 사람이 접속하기를 기다리고 있어요.");
                 return result;
             }
 
             result.Passed = true;
             result.Code = "smoke_passed";
-            result.Detail = "Connection, negotiated capabilities, server Ping/Pong, Hierarchy snapshot and remote Presence verified. This is NOT full two-PC Transform/Lock or Launcher E2E proof.";
+            result.Detail = T("Connection, negotiated capabilities, server Ping/Pong, Hierarchy snapshot and remote Presence verified. This is NOT full two-PC Transform/Lock or Launcher E2E proof.",
+                    "연결, 협업 기능, 서버 응답, Hierarchy, 다른 접속자를 확인했어요. 오브젝트가 실제로 같이 움직이는지와 Launcher는 확인하지 않았어요.");
             return result;
         }
     }

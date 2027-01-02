@@ -633,10 +633,12 @@ namespace EunSung.TeamForge.Tests
                 var place = target.transform.parent == null ? target.transform.GetSiblingIndex() : PlaceOf(target.transform);
                 if (target.name != row.name || parent != row.parentObjectId || place != row.siblingIndex)
                     return $"'{target.name}' at {place} is '{row.name}' at {row.siblingIndex}, or has another parent";
-                // What a layout group places is not shared.
-                var isPlaced = target.transform is RectTransform rect && rect.drivenByObject != null;
-                if (!isPlaced && Vector3.Distance(target.transform.localPosition, PositionOf(row)) > 0.001f)
-                    return $"'{target.name}' is at {target.transform.localPosition}, not {PositionOf(row)}";
+                // What a Canvas or a Layout Group places is not shared, and where the rest of a UI is depends on their sizes.
+                var isUi = target.transform is RectTransform && row.hasRectLayout;
+                var isPlaced = target.transform is RectTransform rect && (rect.drivenByObject != null ||
+                    (target.TryGetComponent<Canvas>(out var canvas) && canvas.renderMode != RenderMode.WorldSpace));
+                var (here, there) = isUi ? (((RectTransform)target.transform).anchoredPosition3D, PlaceInUiOf(row)) : (target.transform.localPosition, PositionOf(row));
+                if (!isPlaced && Vector3.Distance(here, there) > 0.001f) return $"'{target.name}' is at {here}, not {there}";
                 if (!row.hasComponentEdits) continue;
                 foreach (var edit in row.componentEdits)
                 {
@@ -650,15 +652,29 @@ namespace EunSung.TeamForge.Tests
                     var shown = TeamForgeComponentProperties.Read(component, IdOf);
                     foreach (var value in edit.values)
                         if ((!shown.TryGetValue(value.path, out var now) || now.Text != value.value) &&
-                            !(now.Text == TeamForgeComponentProperties.Missing && IsDeleted(value.value)))
+                            // Where the deletion came first it is empty.
+                            !(now.Text is TeamForgeComponentProperties.Missing or "" && (value.value.Length == 0 || IsDeleted(value.value))) &&
+                            !(IsDeleted(value.value) && IsInAnotherScene(component, value.path)))
                             return $"{value.path} of '{target.name}' is {now.Text}, not {value.value}";
                 }
             }
             return objects.Count == rows.Count ? null : $"{rows.Count} rows and {objects.Count} objects";
         }
 
+        // Moved there by whoever has it. Unity does not save that, and TeamForge says that it is not shared.
+        private static bool IsInAnotherScene(Component component, string path)
+        {
+            using var serialized = new SerializedObject(component);
+            var other = serialized.FindProperty(path)?.objectReferenceValue;
+            var target = other is Component one ? one.gameObject : other as GameObject;
+            return target != null && target.scene.IsValid() && target.scene != component.gameObject.scene;
+        }
+
         private static Vector3 PositionOf(TeamForgeHierarchyObjectRecord row) =>
             new Vector3(row.localPosition.x, row.localPosition.y, row.localPosition.z);
+
+        private static Vector3 PlaceInUiOf(TeamForgeHierarchyObjectRecord row) =>
+            new Vector3(row.rectLayout.anchoredPosition.x, row.rectLayout.anchoredPosition.y, row.rectLayout.anchoredPosition.z);
 
         // Someone in the same Session with a copy of the Hierarchy of their own.
         private sealed class ProtocolTeammate : IDisposable
@@ -734,6 +750,17 @@ namespace EunSung.TeamForge.Tests
                 }
             }
 
+            // What the user of this Editor has open, as others are told.
+            internal string OpenAsset;
+
+            internal void Open(string guid) => _ = SendText(JsonUtility.ToJson(new PresenceUpdateMessage
+            {
+                type = "presence_update", protocolVersion = TeamForgeProtocol.Version, requestId = Guid.NewGuid().ToString("N"), userId = _userId,
+                sceneId = string.Empty, sceneName = string.Empty, selectedObjectId = string.Empty, selectedObjectName = string.Empty, selectedAsset = guid,
+                cameraPosition = new TeamForgeVector3Dto(), cameraRotation = new TeamForgeQuaternionDto(), cameraPivot = new TeamForgeVector3Dto(), cameraSize = 10f,
+                activity = "Selecting",
+            }));
+
             // As opening it does.
             internal void ShareScene(string sceneId, params string[] names)
             {
@@ -751,9 +778,9 @@ namespace EunSung.TeamForge.Tests
                 _ = SendText(json);
             }
 
-            internal string Create(string name, string parentId, Action<HierarchyOperationMessage, string> more = null)
+            internal string Create(string name, string parentId, Action<HierarchyOperationMessage, string> more = null, string id = null)
             {
-                var id = "tf:" + Guid.NewGuid().ToString("N");
+                id ??= "tf:" + Guid.NewGuid().ToString("N");
                 Operate("create_object", id, message =>
                 {
                     message.name = name;
@@ -771,8 +798,12 @@ namespace EunSung.TeamForge.Tests
             }
 
             // As dragging a Prefab into the Scene does.
-            internal void Place(string name, GameObject asset)
+            internal void Place(string name, GameObject asset) => PlacementOf(name, asset)();
+
+            // To be done when this Editor does not have the asset anymore.
+            internal Action PlacementOf(string name, GameObject asset, Func<string, string> idOf = null)
             {
+                var rootId = idOf?.Invoke(name) ?? "tf:" + Guid.NewGuid().ToString("N");
                 var parts = new List<TeamForgePrefabPartDto>();
                 void Visit(Transform node, string nodeId)
                 {
@@ -780,7 +811,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         var part = new TeamForgePrefabPartDto
                         {
-                            objectId = "tf:" + Guid.NewGuid().ToString("N"), name = child.name, parentObjectId = nodeId, siblingIndex = child.GetSiblingIndex(),
+                            objectId = idOf?.Invoke(child.name) ?? "tf:" + Guid.NewGuid().ToString("N"), name = child.name, parentObjectId = nodeId, siblingIndex = child.GetSiblingIndex(),
                             localPosition = new TeamForgeVector3Dto { x = child.localPosition.x, y = child.localPosition.y, z = child.localPosition.z },
                             localRotation = new TeamForgeQuaternionDto { w = 1f }, localScale = new TeamForgeVector3Dto { x = 1f, y = 1f, z = 1f },
                             activeState = TeamForgeHierarchyState.Active, tag = "Untagged",
@@ -789,15 +820,17 @@ namespace EunSung.TeamForge.Tests
                         Visit(child, part.objectId);
                     }
                 }
-                Create(name, string.Empty, (message, id) =>
+                Visit(asset.transform, rootId);
+                var guid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(asset));
+                // One without parts has no order to tell.
+                var order = parts.Count == 0 ? null : (string)typeof(TeamForgeHierarchySyncService).GetMethod("PrefabSourceOrderHash",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, new object[] { asset });
+                return () => Create(name, string.Empty, (message, id) =>
                 {
-                    parts.Clear();
-                    Visit(asset.transform, id);
-                    message.prefabAssetGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(asset));
+                    message.prefabAssetGuid = guid;
                     message.prefabParts = parts.ToArray();
-                    message.prefabSourceOrderHash = (string)typeof(TeamForgeHierarchySyncService).GetMethod("PrefabSourceOrderHash",
-                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).Invoke(null, new object[] { asset });
-                });
+                    if (order != null) message.prefabSourceOrderHash = order;
+                }, rootId);
             }
 
             internal void Rename(string id, string name) => Operate("rename_object", id, message => message.name = name);
@@ -1021,6 +1054,10 @@ namespace EunSung.TeamForge.Tests
                 {
                     case TeamForgeMessageParts.PartType:
                         if (_parts.TryAccept(TeamForgeProtocol.Deserialize<MessagePartMessage>(json), out var whole, out _) && whole != null) Receive(whole);
+                        break;
+                    case "presence_updated":
+                        var seen = TeamForgeProtocol.Deserialize<PresenceChangedMessage>(json).presence;
+                        if (seen.userId != _userId) OpenAsset = seen.selectedAsset;
                         break;
                     case "hierarchy_snapshot":
                         var snapshot = TeamForgeProtocol.Deserialize<HierarchySnapshotMessage>(json);

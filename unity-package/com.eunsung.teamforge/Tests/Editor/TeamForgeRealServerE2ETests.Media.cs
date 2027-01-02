@@ -224,6 +224,50 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // As downloaded models come: Unity looks for the colors and the picture only when it imports the model.
+        [UnityTest]
+        public IEnumerator RealServer_AModelHasItsColorsAndPictureHowever([Values] bool isModelFirst)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-model-colors");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                var name = "Rock" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var folder = TemporaryFolder + "/" + name;
+                var picture = new Texture2D(4, 4);
+                (string Name, byte[] Bytes, string Importer)[] files =
+                {
+                    (name + ".obj", Encoding.ASCII.GetBytes($"mtllib {name}.mtl\no Rock\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Stone\nf 1/1 2/2 3/3\n"), "ModelImporter"),
+                    (name + ".mtl", Encoding.ASCII.GetBytes($"newmtl Stone\nKd 1 0 0\nmap_Kd {name}.png\n"), "DefaultImporter"),
+                    (name + ".png", picture.EncodeToPNG(), "TextureImporter"),
+                };
+                UnityEngine.Object.DestroyImmediate(picture);
+                if (!isModelFirst) Array.Reverse(files);
+                foreach (var file in files)
+                {
+                    var guid = Guid.NewGuid().ToString("N");
+                    teammate.MakeMedia(guid, folder + "/" + file.Name, file.Bytes, $"fileFormatVersion: 2\nguid: {guid}\n{file.Importer}:\n" +
+                        (file.Importer == "TextureImporter" ? "  serializedVersion: 13\n  textureType: 0\n  textureShape: 1\n"
+                        : file.Importer == "ModelImporter" ? "  serializedVersion: 22200\n  materials:\n    materialImportMode: 2\n    materialName: 0\n    materialSearch: 1\n    materialLocation: 1\n"
+                        : string.Empty) + "  userData: \n");
+                    yield return Until(() => AssetDatabase.GUIDToAssetPath(guid) == folder + "/" + file.Name && File.Exists(folder + "/" + file.Name) && !TeamForgeNewAssets.HasUnsent, file.Name);
+                }
+                Material Stone() => AssetDatabase.LoadAllAssetsAtPath($"{folder}/{name}.obj").OfType<Material>().FirstOrDefault(material => material.name == "Stone");
+                yield return Until(() => Stone() is { } stone && stone != null && stone.mainTexture != null, "the picture on the model");
+                Assert.That(teammate.Refusals, Is.Empty);
+
+                // The same from here.
+                var (mine, text) = (NewFile("Moss.mtl", Encoding.ASCII.GetBytes("newmtl Moss\nKd 0 1 0\n")), "newmtl Moss\nKd 0 1 0\n");
+                yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(mine)) != null, "my colors");
+                Assert.That(Encoding.ASCII.GetString(teammate.ContentsOf(AssetDatabase.AssetPathToGUID(mine))), Is.EqualTo(text));
+                AssetDatabase.DeleteAsset(mine);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
         // The Coordinator checks the same.
         [TestCase("Assets/A.PNG", ExpectedResult = true)]
         [TestCase("Assets/\uC18C\uB9AC/step 1.wav", ExpectedResult = true)]
@@ -232,6 +276,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Assets/a.psb", ExpectedResult = true)]
         [TestCase("Assets/a.glb", ExpectedResult = true)]
         [TestCase("Assets/a.gltf", ExpectedResult = false)]
+        [TestCase("Assets/a.mtl", ExpectedResult = true)]
         [TestCase("Assets/a.ase", ExpectedResult = true)]
         [TestCase("Assets/a.blend", ExpectedResult = false)]
         [TestCase("Assets/a.png.meta", ExpectedResult = false)]
@@ -301,8 +346,10 @@ namespace EunSung.TeamForge.Tests
         [TestCase("Tint.shader", TintShader)]
         [TestCase("Tint.hlsl", "#define TINT 1")]
         [TestCase("Intro.mp4", "\0\0\0\u0018ftypmp42\0\0\0\0mp42isom")]
+        [TestCase("Rock.mtl", "newmtl Stone\nKd 1 0 0\n")]
         [TestCase("Chair.dae", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\"/>\n")]
         [TestCase("Tint.compute", "#pragma kernel Main\n[numthreads(1,1,1)] void Main() {}\n")]
+        [TestCase("Star.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\"><rect width=\"16\" height=\"16\" fill=\"#ff0000\"/></svg>\n")]
         [TestCase("Theme.tss", "@import url(\"unity-theme://default\");\nVisualElement {}\n")]
         [TestCase("Look.uss", "VisualElement { color: red; }\n")]
         [TestCase("Panel.uxml", "<ui:UXML xmlns:ui=\"UnityEngine.UIElements\"><ui:Label text=\"Hi\" /></ui:UXML>\n")]
@@ -446,6 +493,9 @@ namespace EunSung.TeamForge.Tests
             foreach (var path in new[] { "Assets/a.dll", "Assets/a.blend", "Assets/a.preset" }) Assert.That(TeamForgeMediaFiles.IsMedia(path), Is.False, path);
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", true), Does.StartWith("'Assets/a.dll'").And.Contain("팀원"));
             Assert.That(TeamForgeNewAssets.OtherKind("Assets/a.dll", false), Does.Contain("not sent to teammates"));
+            Assert.That(TeamForgeNewAssets.OtherPlace("Packages/com.mine/a.mat", true), Does.StartWith("'Packages/com.mine/a.mat'").And.Contain("Packages 폴더"));
+            // One from Unity's server, which nobody edits.
+            Assert.That(TeamForgeSharedPackages.PackageOf("Packages/com.unity.ugui/package.json", DateTime.MinValue), Is.Null);
         }
 
         [Test]
@@ -519,6 +569,18 @@ namespace EunSung.TeamForge.Tests
             Assert.That(lines, Is.EqualTo(new[] { "int a;", "    int b; //\\u202E x\\u200B", "Evil();", "<b>가</b> 😀\\u3164\\uE0041" }));
         }
 
+        [Test]
+        public void ALookShowsWhatATeammatesVersionChanges()
+        {
+            string Shown(string own, string theirs) => string.Join("|", TeamForgeSharedScripts
+                .ChangesOf(own?.Split(' ').ToList(), theirs.Split(' ').ToList()).Select(line => $"{line.Mark}{line.Number}{line.Text}"));
+            Assert.That(Shown("a b c d", "a x c d e"), Is.EqualTo(" 1a|-0b|+2x| 3c| 4d|+5e"));
+            Assert.That(Shown("a { b } c", "a { } c"), Is.EqualTo(" 1a| 2{|-0b| 3}| 4c"));
+            Assert.That(Shown("a b", "b a"), Has.Length.EqualTo("-0a| 1b|+2a".Length), "A line that moved is one that goes and one that comes.");
+            Assert.That(Shown("a b", "a b"), Is.EqualTo(" 1a| 2b"));
+            Assert.That(Shown(null, "a b"), Is.EqualTo(" 1a| 2b"), "Nothing to compare with.");
+        }
+
         // Unity does not compile what is in StreamingAssets, so nothing is loaded again in the middle of this.
         [UnityTest]
         public IEnumerator RealServer_NothingOfATeammatesScriptIsHereBeforeItIsTaken()
@@ -578,10 +640,13 @@ namespace EunSung.TeamForge.Tests
                     AssetDatabase.ImportAsset(path);
                     yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1 && TeamForgeSharedScripts.Offers[0].IsChangedHere, "my change to be noticed");
                     Assert.That(File.ReadAllBytes(path), Is.EqualTo(Version(9)));
+                    bool IsSaidToWait() => TeamForgeDifferences.Items.Any(item => item.key == "script " + guid);
+                    yield return Until(IsSaidToWait, "the user to be told that it is not sent now");
                     TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
                     yield return Until(() => AssetDatabase.AssetPathToGUID(renamed) == guid && File.Exists(renamed), "the renamed script");
                     Assert.That(File.ReadAllBytes(renamed), Is.EqualTo(Version(3)));
                     Assert.That(File.Exists(path), Is.False);
+                    Assert.That(IsSaidToWait(), Is.False);
                     Assert.That(File.ReadAllBytes(renamed + " (mine).txt"), Is.EqualTo(Version(9)));
 
                     // Mine go out by themselves.
@@ -614,6 +679,61 @@ namespace EunSung.TeamForge.Tests
                     Assert.That(TeamForgeSharedScripts.Offers, Is.Empty);
                     Assert.That(AssetDatabase.RenameAsset(folder + "/Heroes", "People"), Is.Empty);
                     yield return Until(() => teammate.Moves.TryGetValue(guid, out var there) && there == folder + "/People/Hero.cs", "my folder with a script in it");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+                finally { AssetDatabase.DeleteAsset(hadFolder ? folder : "Assets/StreamingAssets"); }
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_AFileThatTwoPeopleWroteInHasTheWorkOfBoth([Values("Player.cs", "Notes.txt")] string name)
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var hadFolder = AssetDatabase.IsValidFolder("Assets/StreamingAssets");
+                var folder = "Assets/StreamingAssets/TeamForgeCi" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-text-of-both");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+
+                var guid = Guid.NewGuid().ToString("N");
+                var path = folder + "/" + name;
+                var meta = $"fileFormatVersion: 2\nguid: {guid}\nDefaultImporter:\n  userData: \n";
+                byte[] Player(string jump, string walk) => Encoding.UTF8.GetBytes("class Player\n{\n    // 뛰기\n    float Jump() => " + jump + ";\n\n    // 걷기\n    float Walk() => " + walk + ";\n}\n");
+                string HashOf(byte[] bytes) => TeamForgeMediaFiles.HashOf(TeamForgeMediaFiles.Sha256Of(new MemoryStream(bytes)), meta);
+                bool Has(byte[] bytes) => File.Exists(path) && File.ReadAllBytes(path).SequenceEqual(bytes);
+                // Both begin with `before`. Mine is saved here, and the teammate's is shared first.
+                IEnumerator WriteBoth(byte[] before, byte[] mine, byte[] theirs)
+                {
+                    if (mine != null) File.WriteAllBytes(path, mine);
+                    teammate.MakeMedia(guid, path, theirs, meta, before == null ? string.Empty : HashOf(before));
+                    if (!name.EndsWith(".cs", StringComparison.Ordinal)) yield break;
+                    yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the script to be offered");
+                    Assert.That(TeamForgeSharedScripts.Offers[0].IsChangedHere, Is.EqualTo(mine != null));
+                    TeamForgeSharedScripts.Take(TeamForgeSharedScripts.Offers);
+                }
+                try
+                {
+                    yield return WriteBoth(null, null, Player("1f", "2f"));
+                    yield return Until(() => AssetDatabase.AssetPathToGUID(path) == guid && Has(Player("1f", "2f")), "the file");
+                    yield return Until(() => teammate.IsAnswered, "the teammate's answer");
+
+                    // Only mine has other settings, and the teammate's still has those of before.
+                    var settings = meta.Replace("userData: ", "userData: mine");
+                    File.WriteAllText(path + ".meta", settings);
+                    yield return WriteBoth(Player("1f", "2f"), Player("5f", "2f"), Player("1f", "7f"));
+                    yield return Until(() => teammate.ContentsOf(guid) is { } shared && shared.SequenceEqual(Player("5f", "7f")), "the work of both to be shared");
+                    Assert.That(Has(Player("5f", "7f")), Is.True);
+                    Assert.That(Directory.GetFiles(folder, "*(mine)*"), Is.Empty, "Nothing of mine is missing.");
+                    Assert.That(TeamForgeNewAssets.Unpack(teammate.Media[guid].meta), Is.EqualTo(settings));
+                    Assert.That(File.ReadAllText(path + ".meta"), Is.EqualTo(settings));
+                    meta = settings;
+
+                    // And again from there. Both change one line now: nobody can tell what is meant.
+                    yield return WriteBoth(Player("5f", "7f"), Player("6f", "7f"), Player("8f", "7f"));
+                    yield return Until(() => Has(Player("8f", "7f")) && Directory.GetFiles(folder, "*(mine)*.txt").Length == 1, "both versions");
+                    Assert.That(File.ReadAllBytes(Directory.GetFiles(folder, "*(mine)*.txt")[0]), Is.EqualTo(Player("6f", "7f")));
                     Assert.That(teammate.Refusals, Is.Empty);
                 }
                 finally { AssetDatabase.DeleteAsset(hadFolder ? folder : "Assets/StreamingAssets"); }

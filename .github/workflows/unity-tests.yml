@@ -92,9 +92,9 @@ jobs:
     if: ${{ !cancelled() && !needs.tested.outputs.run }}
     runs-on: ubuntu-latest
     # Cold startup/import took over 23 minutes in the experimental lane,
-    # and the lane with URP and HDRP now needs up to 40. Reserve time for
+    # and the lane with URP and HDRP now needs close to 60. Reserve time for
     # unchanged evidence gates and artifact upload after the Editor has finished.
-    timeout-minutes: 60
+    timeout-minutes: 90
     # Every run in this repository uses the same few Unity license seats, so
     # those of all branches take turns. Nothing that waits is canceled.
     concurrency:

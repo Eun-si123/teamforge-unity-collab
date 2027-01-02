@@ -59,7 +59,7 @@ namespace EunSung.TeamForge
         // A Screen Space Canvas gives its own RectTransform the size of this
         // Editor's Game view. Unity neither saves that nor lets anyone edit it,
         // so it is no pose to share: every Editor reports the same one.
-        private static bool IsPlacedByItsCanvas(RectTransform rect) => rect.drivenByObject is Canvas;
+        private static bool IsPlacedByItsCanvas(RectTransform rect) => rect.drivenByObject is Canvas canvas && canvas.renderMode != RenderMode.WorldSpace;
 
         private static TeamForgeTransformState PlacedByItsCanvas() =>
             new TeamForgeTransformState { HasRectLayout = true, Pivot = new Vector2(0.5f, 0.5f) };
@@ -324,7 +324,14 @@ namespace EunSung.TeamForge
             rect.pivot = state.Pivot;
             rect.sizeDelta = state.SizeDelta;
             rect.anchoredPosition3D = state.AnchoredPosition;
+            // A Layout Group places it by the size of this Editor's Game view, and does not notice that it was moved.
+            if (rect.drivenByObject != null && !(rect.drivenByObject is Canvas)) LayoutAgain.Value?.Invoke(rect);
         }
+
+        // Unity's UI package is not in every Project.
+        private static readonly Lazy<Action<RectTransform>> LayoutAgain = new Lazy<Action<RectTransform>>(() =>
+            Type.GetType("UnityEngine.UI.LayoutRebuilder, UnityEngine.UI")?.GetMethod("MarkLayoutForRebuild", new[] { typeof(RectTransform) }) is { } mark
+                ? (Action<RectTransform>)Delegate.CreateDelegate(typeof(Action<RectTransform>), mark) : null);
 
         private static void ClearLocalUndo(GameObject target)
         {

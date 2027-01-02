@@ -45,6 +45,7 @@ namespace EunSung.TeamForge
             // One setting to a line, as Unity writes them: none is hidden in another or written another way.
             internal static readonly Regex Setting = new Regex(@"\A  (?:[A-Za-z_][A-Za-z0-9_]*:(?: |\z)|- |  )", RegexOptions.CultureInvariant);
             internal static readonly Regex Written = new Regex(@"\A  wrapperCodePath:(?: (?:(?!.*\.\.)[^\s/\\:""'][^\\:""'\p{C}]*\.cs)?)?\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+            internal static readonly Regex PackageScript = new Regex(@"fileID: 11500000, guid: ([0-9a-f]{32})", RegexOptions.CultureInvariant);
             internal static readonly Regex Sha256 = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
             internal static readonly Regex Guid = new Regex(@"\A(?!0{32}\z)[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
         }
@@ -58,6 +59,7 @@ namespace EunSung.TeamForge
             { ".mov", new[] { Video } },
             { ".webm", new[] { Video } },
             { ".avi", new[] { Video } },
+            { Colors, new[] { "DefaultImporter" } },
             { ".spriteatlasv2", new[] { "SpriteAtlasImporter" } },
             { ".spriteatlas", new[] { "NativeFormatImporter" } },
             { ".shader", new[] { "ShaderImporter" } },
@@ -69,6 +71,7 @@ namespace EunSung.TeamForge
             { ".uxml", new[] { Scripted, "  script: {fileID: 13804, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".uss", new[] { Scripted, "  script: {fileID: 12385, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".tss", new[] { Scripted, "  script: {fileID: 12388, guid: 0000000000000000e000000000000000, type: 0}" } },
+            { ".svg", new[] { Scripted, "  script: {fileID: 12408, guid: 0000000000000000e000000000000000, type: 0}" } },
             { ".aseprite", new[] { Scripted, Aseprite } },
             { ".ase", new[] { Scripted, Aseprite } },
             { ".psb", new[] { Scripted, "  script: {fileID: 11500000, guid: b2a9591990af98743ba3ff7cf1000886, type: 3}" } },
@@ -80,6 +83,8 @@ namespace EunSung.TeamForge
             { Actions, new[] { Scripted, "  script: {fileID: 11500000, guid: 8404be70184654265930450def6a9037, type: 3}" } },
         };
 
+        // Of an .obj, with the names of its pictures.
+        private const string Colors = ".mtl";
         private const string Actions = ".inputactions";
         // Then Unity writes a C# script from it, to a place under Assets that is
         // given from there or from the folder of the file.
@@ -103,6 +108,10 @@ namespace EunSung.TeamForge
                 : Patterns.Model.IsMatch(path) ? "ModelImporter" : IsData(path) ? "NativeFormatImporter" : Patterns.Font.IsMatch(path) ? "TrueTypeFontImporter"
                 : Patterns.Text.IsMatch(path) ? "TextScriptImporter" : Importers.TryGetValue(ExtensionOf(path), out var importer) ? importer[0] : null;
 
+        // The script, by GUID, with which a package reads this kind. Null when Unity itself does.
+        internal static string PackageImporterOf(string path) => !IsCopied(path) && Importers.TryGetValue(ExtensionOf(path), out var importer) && importer.Length > 1 &&
+            Patterns.PackageScript.Match(importer[1]) is { Success: true } script ? script.Groups[1].Value : null;
+
         // Also of a path that is none.
         private static string ExtensionOf(string path) => path.Substring(Math.Max(0, path.LastIndexOf('.')));
 
@@ -113,6 +122,12 @@ namespace EunSung.TeamForge
 
         // One that a Scene can have instances of.
         internal static bool IsModel(string path) => Patterns.Model.IsMatch(path) || Patterns.Layered.IsMatch(path) || Patterns.Gltf.IsMatch(path);
+
+        internal static bool IsPicture(string path) => Patterns.Texture.IsMatch(path);
+        internal static bool IsColors(string path) => ExtensionOf(path).Equals(Colors, StringComparison.OrdinalIgnoreCase);
+
+        // One that names the pictures and colors beside it, which Unity looks for only when it imports the model.
+        internal static bool NamesOthers(string path) => Patterns.Model.IsMatch(path);
 
         internal static bool IsData(string path) => Patterns.Data.IsMatch(path);
 
@@ -260,6 +275,7 @@ namespace EunSung.TeamForge
                         (head.Length > 64 && Array.Exists(new[] { 20, 48 }, at => Patterns.UnityVersion.IsMatch(Encoding.ASCII.GetString(head, at, Math.Min(32, head.Length - at)))));
                 case "TrueTypeFontImporter":
                     return Starts(head, "\0\u0001\0\0") || Starts(head, "true") || Starts(head, "OTTO") || Starts(head, "ttcf");
+                case "DefaultImporter":
                 case "VisualEffectImporter":
                 case "MonoImporter":
                 case "AssemblyDefinitionImporter":

@@ -389,6 +389,15 @@ async function main() {
   });
   assertSelfTestPass(baseline, "Canonical Launcher self-test");
   observations.canonicalSelfTest = { exitCode: baseline.code, stdout: baseline.stdout.trim() };
+  const hostPackage = await runChild(launcherExecutable, ["--self-test-host-package"], {
+    cwd: launcherRoot, env: safeEnvironment, timeoutMs: 60_000,
+  });
+  assert.equal(hostPackage.signal, null, "Host package verification was terminated.");
+  assert.equal(hostPackage.code, 0, "Compiled Host package pin did not verify the bundled package.");
+  assert.equal(hostPackage.stderr.trim(), "", "Host package verification wrote unexpected stderr.");
+  assert.equal(hostPackage.stdout.trim(), '{"ok":true,"code":"host_package_verified"}');
+  observations.hostPackage = { exitCode: hostPackage.code, stdout: hostPackage.stdout.trim() };
+
 
   await mkdir(scratchParent, { recursive: true });
   const tempRoot = await mkdtemp(path.join(scratchParent, "wp4-launcher-verify-"));

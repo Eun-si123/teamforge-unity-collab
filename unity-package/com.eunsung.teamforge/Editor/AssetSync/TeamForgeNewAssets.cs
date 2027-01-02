@@ -59,6 +59,8 @@ namespace EunSung.TeamForge
         // Every asset under Assets this Project had, or got since. Null outside a Session.
         private static HashSet<string> _known;
         private static DateTime _startedUtc;
+        // Those that came in this Session, whether teammates have them yet or not.
+        private static readonly HashSet<string> Made = new HashSet<string>(StringComparer.Ordinal);
         // One that is made here right now for this user alone.
         private static string _copy;
         // By GUID: such copies, as they were made. One that its user changes or renames is a new asset like any other.
@@ -101,6 +103,9 @@ namespace EunSung.TeamForge
         // Prefabs and models with an instance in a shared Scene that is not open here.
         private static readonly HashSet<string> AfterScene = new HashSet<string>(StringComparer.Ordinal);
 
+        // For the report of a test that waited in vain.
+        internal static string Pending => $"files to send {string.Join(", ", ToSend.ConvertAll(AssetDatabase.GUIDToAssetPath))}, " +
+            $"sent {string.Join(", ", new List<(string Guid, string Text, string Contents)>(SentByRequest.Values).ConvertAll(sent => AssetDatabase.GUIDToAssetPath(sent.Guid)))}";
         // Hierarchy edits wait for these: they can use what is on its way.
         internal static bool HasUnsent => TeamForgeConnectionService.AssetFilesAvailable && (ToSend.Count != 0 || SentByRequest.Count != 0);
 
@@ -139,6 +144,7 @@ namespace EunSung.TeamForge
         private static void Forget()
         {
             _known = null;
+            Made.Clear();
             Copies.Clear();
             OnlyHere.Clear();
             DeferredText.Clear();
@@ -200,6 +206,7 @@ namespace EunSung.TeamForge
         {
             public long startedUtcTicks;
             public List<string> known = new List<string>();
+            public List<string> made = new List<string>();
             public List<string> onlyHere = new List<string>();
             public List<string> copies = new List<string>();
             public List<string> copiesAsMade = new List<string>();
@@ -233,6 +240,7 @@ namespace EunSung.TeamForge
             if (_known == null) return kept;
             kept.startedUtcTicks = _startedUtc.Ticks;
             kept.known.AddRange(_known);
+            kept.made.AddRange(Made);
             kept.onlyHere.AddRange(OnlyHere);
             kept.copies.AddRange(Copies.Keys);
             kept.copiesAsMade.AddRange(Copies.Values);
@@ -277,6 +285,7 @@ namespace EunSung.TeamForge
             if (kept == null || kept.known.Count == 0) return;
             _known = new HashSet<string>(kept.known, StringComparer.Ordinal);
             _startedUtc = new DateTime(kept.startedUtcTicks, DateTimeKind.Utc);
+            if (kept.made != null) Made.UnionWith(kept.made);
             OnlyHere.UnionWith(kept.onlyHere);
             for (var index = 0; index < kept.copies.Count; index++) Copies[kept.copies[index]] = kept.copiesAsMade[index];
             if (kept.deferredText != null) DeferredText.UnionWith(kept.deferredText);
@@ -330,10 +339,23 @@ namespace EunSung.TeamForge
                 var guid = ToRead.Dequeue();
                 var path = AssetDatabase.GUIDToAssetPath(guid);
                 if (Shared.ContainsKey(guid) || OnlyHere.Contains(guid) || !(TryReadText(path) is { } text)) continue;
-                if (NoteUnread(guid, path)) continue;
-                Shared[guid] = HashOf(text);
-                KeepText(guid, text);
+                if (!NoteUnread(guid, path)) Learn(guid, text);
             }
+        }
+
+        private static void Learn(string guid, string text)
+        {
+            Shared[guid] = HashOf(text);
+            KeepText(guid, text);
+        }
+
+        // Unity is about to save it. In a large Project its turn may not have come yet, and
+        // afterwards nobody can tell what was changed in it.
+        internal static void ReadBeforeSave(string guid, string path)
+        {
+            if (!_known.Contains(guid) || OnlyHere.Contains(guid)) return;
+            if (!IsWhole(path)) TeamForgeMediaAssets.ReadBeforeSave(guid, path);
+            else if (!Shared.ContainsKey(guid) && File.GetLastWriteTimeUtc(path) <= _startedUtc && TryReadText(path) is { } text) Learn(guid, text);
         }
 
         // What it was before is not known, so nobody can tell what this replaces.
@@ -380,6 +402,9 @@ namespace EunSung.TeamForge
         }
 
         internal static bool IsFollowing => _known != null;
+
+        // False for a moment after joining. What another program writes before that cannot be shared.
+        internal static bool HasReadAll => _known != null && ToRead.Count == 0;
 
         internal static bool IsOnItsWay(string guid) => ToSend.Contains(guid) ||
             new List<(string Guid, string Text, string Contents)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
@@ -494,6 +519,8 @@ namespace EunSung.TeamForge
                 // Unity can write the new name into the file. One from outside Assets is new.
                 var changed = new HashSet<string>(imported, StringComparer.Ordinal);
                 changed.UnionWith(moved);
+                // These are shared under the name they get in a moment.
+                if (changed.RemoveWhere(TeamForgeFileNames.IsDue) != 0) TeamForgeFileNames.FixSoon();
                 Note(changed, deleted);
                 TeamForgeHierarchySyncService.NoteAssetsChanged(deleted.Length != 0 || new List<string>(changed).Exists(
                     path => IsScene(path) || AssetDatabase.GetMainAssetTypeAtPath(path) == typeof(GameObject)));
@@ -514,7 +541,12 @@ namespace EunSung.TeamForge
             var back = new List<string>();
             foreach (var path in imported)
             {
-                if (!path.StartsWith("Assets/", StringComparison.Ordinal) || AssetDatabase.IsValidFolder(path)) continue;
+                if (AssetDatabase.IsValidFolder(path)) continue;
+                if (!path.StartsWith("Assets/", StringComparison.Ordinal))
+                {
+                    if (TeamForgeSharedPackages.PackageOf(path, _startedUtc) is { } package) NoteOther(path, package, OtherPlace);
+                    continue;
+                }
                 var guid = AssetDatabase.AssetPathToGUID(path);
                 var isWrittenOutside = Patterns.Values.IsMatch(path) && TeamForgeDiskEdits.IsOutside(guid, path, _startedUtc);
                 // What a teammate's move changes in it is not an edit of this user.
@@ -543,6 +575,7 @@ namespace EunSung.TeamForge
                 }
                 if (isNew)
                 {
+                    Made.Add(guid);
                     OnlyHere.Add(guid);
                     if (Patterns.Values.IsMatch(path) || IsWhole(path)) made.Add(guid);
                     else if (!IsScene(path) && !TeamForgeMediaFiles.IsMedia(path)) NoteOtherKind(path);
@@ -582,10 +615,21 @@ namespace EunSung.TeamForge
                     ForgetDeferred(guid);
                     TeamForgeDifferences.Remove(guid);
                     TeamForgeMediaAssets.StopGetting(guid);
+                    ForgetUnshared(guid);
                 }
                 TeamForgeMediaAssets.NoteDeleted();
             }
             if (deleted.Length != 0) TakeBackDeleted();
+        }
+
+        // Deleted before teammates got it. Out of the trash again, it is a new one like any other.
+        private static void ForgetUnshared(string guid)
+        {
+            var isText = Made.Contains(guid) && !Shared.ContainsKey(guid) && !Offered.ContainsKey(guid) &&
+                !new List<(string Guid, string Text, string Contents)>(SentByRequest.Values).Exists(sent => sent.Guid == guid);
+            if (!isText && !TeamForgeMediaAssets.IsUnshared(guid)) return;
+            _known.Remove(guid);
+            OnlyHere.Remove(guid);
         }
 
         // Teammates keep theirs; who joins later does not get it any more. Again
@@ -873,11 +917,18 @@ namespace EunSung.TeamForge
             : $"{count} files were imported together and are not sent to teammates. Import {MaximumAtOnce} or fewer at a time, or select the files or their folder in the Project window and choose Assets > TeamForge > Share Selected Bulk Imports. The Host can also upload the Project again.";
 
         // Such as a library or a file that only another program can open. Once for each kind.
-        private static void NoteOtherKind(string path)
+        private static void NoteOtherKind(string path) => NoteOther(path, Path.GetExtension(path).ToLowerInvariant(), OtherKind);
+
+        // Listed for each file, and said once for all that are alike.
+        private static void NoteOther(string path, string alike, Func<string, bool, string> text)
         {
-            TeamForgeDifferences.Add(AssetDatabase.AssetPathToGUID(path), OtherKind(path, false), OtherKind(path, true));
-            if (OtherKinds.Add(Path.GetExtension(path).ToLowerInvariant())) TeamForgeTeammateNews.Tell(OtherKind(path, TeamForgeEditorLanguage.UseKorean()), true);
+            TeamForgeDifferences.Add(AssetDatabase.AssetPathToGUID(path), text(path, false), text(path, true));
+            if (OtherKinds.Add(alike)) TeamForgeTeammateNews.Tell(text(path, TeamForgeEditorLanguage.UseKorean()), true);
         }
+
+        internal static string OtherPlace(string path, bool korean) => korean
+            ? $"'{path}'은(는) 팀원에게 가지 않습니다. Packages 폴더에 있는 파일은 Session 중에 보내지 않습니다. Host가 Project를 다시 올리면 전달됩니다."
+            : $"'{path}' is not sent to teammates: files in the Packages folder are not shared during a Session. They get it once the Host uploads the Project again.";
 
         internal static string OtherKind(string path, bool korean) => korean
             ? $"'{path}'은(는) 팀원에게 가지 않습니다. TeamForge가 Session 중에 보내지 않는 종류입니다. 팀원이 직접 넣거나 Host가 Project를 다시 올리면 전달됩니다."
@@ -891,9 +942,13 @@ namespace EunSung.TeamForge
             $"'{path}'은(는) 아직 공유되지 않았습니다. {reason.Korean}. Host가 Project를 다시 올리면 전달됩니다.");
 
         // Teammates have it at `place`, where another file is here.
-        internal static void NoteOtherName(string guid, string place, string path) => TeamForgeDifferences.Warn(guid,
-            $"A teammate's '{place}' is '{path}' in your Project, because you have another file there. What looks for it by name finds yours. Rename one of the two.",
-            $"팀원의 '{place}'이(가) 내 프로젝트에는 '{path}'(으)로 들어왔습니다. 그 자리에 내 파일이 이미 있습니다. 이름으로 찾는 코드는 내 파일을 찾습니다. 둘 중 하나의 이름을 바꾸세요.");
+        internal static void NoteOtherName(string guid, string place, string path)
+        {
+            TeamForgeAssetMoves.NoteBeside(guid, place, path);
+            TeamForgeDifferences.Warn(guid,
+                $"A teammate's '{place}' is '{path}' in your Project, because you have another file there. What looks for it by name finds yours. Rename one of the two.",
+                $"팀원의 '{place}'이(가) 내 프로젝트에는 '{path}'(으)로 들어왔습니다. 그 자리에 내 파일이 이미 있습니다. 이름으로 찾는 코드는 내 파일을 찾습니다. 둘 중 하나의 이름을 바꾸세요.");
+        }
 
         // Once, and not for each file of a large pack.
         internal static void NoticeFull(string path) =>

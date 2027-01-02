@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { excludedSourceDirectories, sourceSpecs, assertReleaseTextPrivacy } from "./release-stage-source-contract.mjs";
+import { includeReleaseSourceEntry, sourceSpecs, assertReleaseTextPrivacy } from "./release-stage-source-contract.mjs";
+import { buildHostPackageInventory, hostPackageInventoryName, hostPackageInventorySha256, hostPackageRelative } from "./release-host-package-inventory.mjs";
 import { createHash } from "node:crypto";
 import { cp, lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -39,16 +40,7 @@ async function copyAllowed(source, destination, allowGeneratedRuntime = false) {
     const childSource = path.join(source, entry.name);
     const childDestination = path.join(destination, entry.name);
     const sourceRelative = portable(path.relative(root, childSource));
-    const runtimeDependency = /^(?:unity-package\/com\.eunsung\.teamforge\/Runtime~|launcher\/win-x64\/Runtime)\/backend\/(?:server|project-peer)\/node_modules(?:$|\/ws(?:$|\/))/u
-      .test(sourceRelative);
-    const insideDependencyTree = sourceRelative.split("/").includes("node_modules");
-    if (insideDependencyTree && !(allowGeneratedRuntime && runtimeDependency)) {
-      continue;
-    }
-    if (entry.isDirectory() && excludedSourceDirectories.has(entry.name) &&
-        !(allowGeneratedRuntime && runtimeDependency)) {
-      continue;
-    }
+    if (!includeReleaseSourceEntry(sourceRelative, entry.isDirectory(), allowGeneratedRuntime)) continue;
     await copyAllowed(childSource, childDestination, allowGeneratedRuntime);
   }
 }
@@ -60,6 +52,19 @@ for (const spec of sourceSpecs) {
   await copyAllowed(source, destination, spec.includes("Runtime") || spec === "unity-package/com.eunsung.teamforge" ||
     spec === "launcher/win-x64");
 }
+
+// Check the exact packaged bytes after the existing copy policy; the inventory
+// must not merely be consistent with an attacker-replaceable release manifest.
+const pinnedHostInventory = await readFile(path.join(staging, "launcher", "win-x64", hostPackageInventoryName));
+const stagedHostInventory = await buildHostPackageInventory(path.join(staging, hostPackageRelative), releaseContract.productVersion, { staged: true });
+assert.deepEqual(pinnedHostInventory, stagedHostInventory, "Host package differs from the pre-compiled inventory.");
+const compiledPinsSource = await readFile(path.join(staging, "launcher", "src", "TeamForge.Launcher", "RuntimePins.g.cs"), "utf8");
+assert(compiledPinsSource.includes('HostPackageInventorySha256 = "' + hostPackageInventorySha256(pinnedHostInventory) + '";'),
+  "Host package inventory hash differs from generated Launcher pin.");
+assert(compiledPinsSource.includes("HostPackageInventorySize = " + pinnedHostInventory.length + ";"),
+  "Host package inventory size differs from generated Launcher pin.");
+assert(compiledPinsSource.includes('HostPackageProductVersion = "' + releaseContract.productVersion + '";'),
+  "Host package product version differs from generated Launcher pin.");
 
 async function collect(directory, result = []) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {

@@ -9,10 +9,10 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 
 test("WP4 Unity Host requires a fresh TF1 code and exposes only the signed Collaboration Invite", async () => {
   const source = await readUnityHostFlow();
-  const createIndex = source.indexOf("TeamForgeJoinCode.TryCreateFresh(out var realtimeJoinCode");
+  const createIndex = source.indexOf("TeamForgeJoinCode.TryCreateFresh(out start.JoinCode");
   const commitIndex = source.indexOf("SendAsync(\"commitHost\"");
   assert(createIndex >= 0 && createIndex < commitIndex);
-  assert.match(source, /realtimeJoinCode\s*=\s*realtimeJoinCode/u);
+  assert.match(source, /realtimeJoinCode\s*=\s*start\.JoinCode/u);
   assert.match(source, /requireRealtimeBootstrap\s*=\s*true/u);
   assert.match(source, /!LooksLikeCollaborationInvite\(ready\.bootstrapInvite\)[\s\S]*StopAfterInvalidHostReadyAsync/u);
   assert.match(source, /_collaborationInvite\s*=\s*ready\.bootstrapInvite/u);

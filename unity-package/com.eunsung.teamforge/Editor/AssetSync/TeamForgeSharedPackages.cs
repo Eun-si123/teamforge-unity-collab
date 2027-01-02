@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using UnityEditor;
@@ -142,6 +143,12 @@ namespace EunSung.TeamForge
             Told.UnionWith(kept.told);
         }
 
+        // The name of the package that is in the Project itself, when someone wrote this file of it since. It was
+        // published with the Project, and nothing of it is sent after that.
+        internal static string PackageOf(string path, DateTime since) =>
+            path.StartsWith("Packages/", StringComparison.Ordinal) && PackageInfo.FindForAssetPath(path) is { source: PackageSource.Embedded } package &&
+            package.name != ThisPackage && File.GetLastWriteTimeUtc(package.resolvedPath + path.Substring(package.assetPath.Length)) > since ? package.name : null;
+
         // What this Project has when the Session starts is not news.
         internal static void Start()
         {
@@ -177,12 +184,21 @@ namespace EunSung.TeamForge
                     InFlight.Remove(pair.Key);
                 }
                 if (before.TryGetValue(pair.Key, out var version) && version == pair.Value) continue;
-                if (pair.Value.Length != 0) ToSend.Add(pair.Key);
+                if (pair.Value.Length != 0)
+                {
+                    ToSend.Add(pair.Key);
+                    TeamForgeAssetEditService.TakeBack("package " + pair.Key);
+                }
                 else TeamForgeAssetEditService.Notice("package " + pair.Key, $"Teammates are not told of the package '{pair.Key}', because it comes from a folder, a file or an address. " +
                     "They install it themselves, or get it with the next Project Baseline.",
                     $"패키지 '{pair.Key}'은(는) 팀원에게 알리지 않습니다. 폴더, 파일이나 주소에서 온 것입니다. 팀원이 직접 설치하거나 Host가 Project를 다시 올리면 전달됩니다.");
             }
-            foreach (var pair in before) if (pair.Value.Length != 0 && !now.ContainsKey(pair.Key)) ToSend.Add(pair.Key);
+            foreach (var pair in before)
+            {
+                if (now.ContainsKey(pair.Key)) continue;
+                if (pair.Value.Length != 0) ToSend.Add(pair.Key);
+                else TeamForgeAssetEditService.TakeBack("package " + pair.Key);
+            }
             // What the user took from a teammate.
             ToSend.RemoveWhere(name => Packages.TryGetValue(name, out var shared) && shared.version == VersionToSend(name));
         }

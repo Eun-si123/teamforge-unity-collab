@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107, 202, 210)] int seed)
+        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107, 202, 210, 301)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -395,8 +395,11 @@ namespace EunSung.TeamForge.Tests
             var kind = all.Length == 0 ? 0 : random.Next(seed > 100 ? 25 : 24);
             var target = all.Length == 0 ? null : all[random.Next(all.Length)];
             var other = all.Length == 0 ? null : all[random.Next(all.Length)];
+            // What is selected is also dragged, and often deselected before that is shared.
+            var hasDrags = seed > 300 && seed < 1000;
+            if (hasDrags && step % 2 == 0) Selection.activeObject = null;
             done++;
-            if (seed > 1000 && random.Next(12) == 0)
+            if (seed > 1000 && random.Next(12) == 0 && tower != null)
             {
                 // Its file is no part of Undo.
                 done--;
@@ -439,15 +442,18 @@ namespace EunSung.TeamForge.Tests
                     var before = target.name;
                     Undo.RecordObject(target, "Rename");
                     target.name = "Named " + step;
+                    KeepOnInstance(target);
                     return $"rename '{before}' to '{target.name}'";
                 case 11:
                     Undo.RecordObject(target, "Switch");
                     target.SetActive(!target.activeSelf);
+                    KeepOnInstance(target);
                     return $"switch '{target.name}' to {target.activeSelf}";
                 case 12:
                 case 13:
                     Undo.RecordObject(target.transform, "Move");
                     target.transform.localPosition = new Vector3(step, random.Next(9), 0f);
+                    KeepOnInstance(target.transform);
                     return $"move '{target.name}' to {target.transform.localPosition}";
                 case 14:
                     if (target.TryGetComponent<TeamForgeComponentEditProbe>(out var old)) Undo.DestroyObjectImmediate(old);
@@ -462,7 +468,12 @@ namespace EunSung.TeamForge.Tests
                 case 17:
                     done--;
                     Selection.activeGameObject = random.Next(3) == 0 ? null : target;
-                    return $"select '{Selection.activeGameObject?.name}'";
+                    if (!hasDrags || Selection.activeGameObject == null) return $"select '{Selection.activeGameObject?.name}'";
+                    done++;
+                    Undo.RecordObject(target.transform, "Drag");
+                    target.transform.localPosition = new Vector3(step, 5f, 0f);
+                    KeepOnInstance(target.transform);
+                    return $"select '{target.name}' and drag it to {step}";
                 case 20:
                     var cube = ObjectFactory.CreatePrimitive(PrimitiveType.Cube);
                     cube.name = "Cube " + step;
@@ -488,6 +499,7 @@ namespace EunSung.TeamForge.Tests
                     {
                         Undo.RecordObject(item.transform, "Move together");
                         item.transform.localPosition += new Vector3(0f, 0f, step);
+                        KeepOnInstance(item.transform);
                     }
                     return "move four together";
                 case 24:
@@ -518,7 +530,7 @@ namespace EunSung.TeamForge.Tests
             var path = AssetDatabase.GetAssetPath(tower);
             // Unity puts no Prefab into itself.
             bool HoldsAnother(GameObject root) => root.GetComponentsInChildren<Transform>(true).Any(item => item.gameObject != root &&
-                PrefabUtility.IsAnyPrefabInstanceRoot(item.gameObject) && PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(item.gameObject) == path);
+                PrefabUtility.IsAnyPrefabInstanceRoot(item.gameObject) && AssetDatabase.GetDependencies(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(item.gameObject), true).Contains(path));
             var instance = all.Where(item => PrefabUtility.IsOutermostPrefabInstanceRoot(item) && !HoldsAnother(item)).OrderBy(_ => random.Next()).FirstOrDefault();
             if (instance != null && random.Next(3) == 0)
             {

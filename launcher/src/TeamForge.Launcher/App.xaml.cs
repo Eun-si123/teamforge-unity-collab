@@ -35,6 +35,13 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Length == 1 && string.Equals(e.Args[0], "--self-test-host-package", StringComparison.Ordinal))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            Shutdown(await RunHostPackageSelfTestAsync());
+            return;
+        }
+
         if (e.Args.Length != 0)
         {
             Shutdown(64);
@@ -140,6 +147,7 @@ public partial class App : Application
     internal static Window? ResolveActivationTarget(Window owner) => owner switch
     {
         MainWindow { IsClosing: true } => null,
+        MainWindow { VisibleHostSetup: { } setup } => setup,
         MainWindow { VisibleProjectUpdateReview: { } review } => review,
         _ => owner,
     };
@@ -152,6 +160,26 @@ public partial class App : Application
         _instanceGate?.Dispose();
         _instanceGate = null;
         base.OnExit(e);
+    }
+
+    // Release verification calls the shipped executable, not a separate parser
+    // or the source file used to generate its trust pin. Read-only; no project writes.
+    private static async Task<int> RunHostPackageSelfTestAsync()
+    {
+        try
+        {
+            var pin = PackagedHostSetup.Pin;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            await HostPackageInventory.VerifyAsync(PackagedHostSetup.PackageRoot, pin.InventoryPath,
+                pin.Sha256, pin.Size, pin.ProductVersion, timeout.Token);
+            Console.Out.WriteLine("{\"ok\":true,\"code\":\"host_package_verified\"}");
+            return 0;
+        }
+        catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException or JsonException or ArgumentException or InvalidOperationException or OperationCanceledException)
+        {
+            Console.Out.WriteLine("{\"ok\":false,\"code\":\"host_package_invalid\"}");
+            return 2;
+        }
     }
 
     private static async Task<int> RunRuntimeSelfTestAsync()

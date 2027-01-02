@@ -230,7 +230,7 @@ namespace EunSung.TeamForge
             if (value == AccessCodeRetired)
             {
                 return korean
-                    ? "세션에서 나갈 때 접속 코드도 이 Editor에서 지워졌습니다. '수동 연결 설정'에 서버 액세스 코드를 넣고 연결하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
+                    ? "세션에서 나갈 때 액세스 코드도 이 Editor에서 지워졌습니다. '수동 연결 설정'에 서버 액세스 코드를 넣고 연결하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
                     : "The access code left this Editor together with the Session. Enter the Server access code in Manual connection settings and connect, or save, close this Unity and open the Host's invitation again in the TeamForge Launcher.";
             }
             if (value.StartsWith("Server error session_replaced:", StringComparison.Ordinal))
@@ -270,10 +270,16 @@ namespace EunSung.TeamForge
                     ? "이 Editor의 저장된 Scene이 세션이 시작된 것과 다릅니다. TeamForge Launcher에서 호스트의 Project를 다시 받은 뒤 참가하세요."
                     : "This Editor is not on the same saved Scene baseline as the session. Use the host Project copy/sync before joining.";
             }
+            if (value.StartsWith(TeamForgeConnectionService.UnusableMessage, StringComparison.Ordinal))
+            {
+                return korean
+                    ? "팀원이 바꾼 것을 여기에 넣다가 오류가 되풀이되어 연결을 끊었습니다. Scene을 저장한 뒤 다시 연결하세요. 초대로 참가했다면 이 Unity를 닫고 TeamForge Launcher에서 초대를 다시 여세요. 자세한 내용은 Console에 있습니다."
+                    : "Something went wrong again and again with what teammates did, so this Editor left the Session. Save your Scene, then connect again. If you joined with an invitation, close this Unity and open it again in the TeamForge Launcher. The Console says more.";
+            }
             if (IsUnauthorized(value))
             {
                 return korean
-                    ? "호스트가 접속 코드를 받아들이지 않았습니다. '수동 연결 설정'에서 서버 액세스 코드를 확인하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
+                    ? "호스트가 액세스 코드를 받아들이지 않았습니다. '수동 연결 설정'에서 서버 액세스 코드를 확인하거나, 저장하고 이 Unity를 닫은 뒤 TeamForge Launcher에서 호스트의 초대를 다시 여세요."
                     : "Authentication failed. The Host did not accept the access code. Check the Server access code in Manual connection settings, or save, close this Unity and open the Host's invitation again in the TeamForge Launcher.";
             }
             if (korean && value == "Unable to connect to the remote server")

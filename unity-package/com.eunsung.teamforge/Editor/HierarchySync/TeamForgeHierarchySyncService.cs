@@ -53,7 +53,7 @@ namespace EunSung.TeamForge
         private static bool _suppressLocalChanges;
         private static bool _recoveryBlocked;
         private static string _status = "Offline";
-        private static string _ordinaryStatus;
+        private static string _statusKorean;
         private static int _conflictCount;
         private static bool _hierarchyOnlyCreationNoticeIssued;
         private static bool _componentOnlyCreationWarningIssued;
@@ -91,8 +91,8 @@ namespace EunSung.TeamForge
         internal static event Action SeedReplyDelayChanged;
         internal static bool IsSeedReplyDelayed => _seedReplyDelayed;
         internal static string StatusSummary => _status;
-        // Edits go out and come in, and there is nothing else to tell the user.
-        internal static bool IsStatusOrdinary => _status == _ordinaryStatus;
+        // Null where edits go out and come in, and there is nothing else to tell the user.
+        internal static string StatusForUser(bool isKorean) => _statusKorean == null ? null : isKorean ? _statusKorean : _status;
         public static string Status => _seedReplyDelayed
             ? _status + " A Hierarchy baseline reply is delayed. New Hierarchy edits are not being sent yet; keep your local changes."
             : _status;
@@ -400,14 +400,14 @@ namespace EunSung.TeamForge
         private static void OnSceneSaved(Scene scene)
         {
             LeaveSceneSavedAsAnother(scene);
-            NoteReusedIdentities(scene);
-            TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
+            TeamForgeSavedIdentityOwners.NoteReused(scene, IsSharedIn(scene));
+            TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene, IsSharedIn(scene));
             PreserveSavedRenames(scene);
             if (!KeepSavedScene(scene) && _receivedSnapshot && TryGetSceneId(scene, out var savedId)) SavedToNote.Add(savedId);
             // Unity can publish final saved file IDs after the save callback.
             EditorApplication.delayCall += () =>
             {
-                TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
+                TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene, IsSharedIn(scene));
                 NoteNewScene(scene);
             };
             if (_wasConnected)
@@ -424,12 +424,29 @@ namespace EunSung.TeamForge
             var ready = TeamForgeColliderSyncService.IsSceneEditReady(TeamForgeConnectionService.RequiredComponentSceneId) &&
                 TeamForgeColliderSyncService.IsSceneEditReady(TeamForgeColliderSyncService.SceneId);
             if (ready && !_colliderSceneReady && _wasConnected && _receivedSnapshot && !_recoveryBlocked)
+            {
                 _scanScheduled = true;
+                SetStatus("Collider Scene admission is done; local Hierarchy edits are shared.");
+            }
             _colliderSceneReady = ready;
             ConfirmPrimitiveDeletes();
         }
 
         private static void Update()
+        {
+            try
+            {
+                Tick();
+            }
+            // It would only fail again with the next one, and nothing of this user would reach teammates.
+            catch (Exception exception) when (_wasConnected && _receivedSnapshot && !_recoveryBlocked)
+            {
+                Debug.LogException(exception);
+                PauseHierarchyRecovery("Something went wrong here.");
+            }
+        }
+
+        private static void Tick()
         {
             TeamForgeAnimationPreview.Follow();
             // Play Mode was called off before it began.
@@ -534,7 +551,7 @@ namespace EunSung.TeamForge
         {
             if (IsPlayScene)
             {
-                SetStatus("Hierarchy Sync is disabled in Play Mode.");
+                SetStatus("Changes in Play Mode are not shared.", "Play Mode에서 바꾸는 것은 공유하지 않아요.");
                 return;
             }
 
@@ -551,9 +568,10 @@ namespace EunSung.TeamForge
                 if (!TeamForgeColliderSyncService.IsSceneEditReady(sceneId))
                 {
                     _colliderSceneReady = false;
-                    SetStatus(TryFindLoadedScene(sceneId, out var waiting) && waiting != SceneManager.GetActiveScene() && string.IsNullOrEmpty(TeamForgeColliderSyncService.SceneId)
-                        ? $"Make '{waiting.name}' the active Scene once, so that TeamForge can join its Colliders and share your edits in it."
-                        : "Waiting for Collider Scene admission before sharing local Hierarchy edits.");
+                    if (TryFindLoadedScene(sceneId, out var waiting) && waiting != SceneManager.GetActiveScene() && string.IsNullOrEmpty(TeamForgeColliderSyncService.SceneId))
+                        SetStatus($"Make '{waiting.name}' the active Scene once, so that TeamForge can join its Colliders and share your edits in it.",
+                            $"'{waiting.name}'을(를) 한 번 활성 Scene으로 만들어 주세요. 그러면 그 Scene에서 바꾼 것도 공유돼요.");
+                    else SetStatus("Waiting for Collider Scene admission before sharing local Hierarchy edits.");
                     if (currentByScene.ContainsKey(sceneId) &&
                         Authoritative.SceneSnapshot(sceneId).Exists(row => !currentObjects.ContainsKey(Key(sceneId, row.ObjectId))))
                         waitingForDeletionPreflight = true;
@@ -568,6 +586,11 @@ namespace EunSung.TeamForge
                 var previous = Authoritative.SceneSnapshot(sceneId);
                 var previousById = ToDictionary(previous);
                 var currentById = ToDictionary(current);
+                if (_sourcesChanged && LostSource(sceneId, previous, row => currentById.ContainsKey(row.ObjectId), out var lost))
+                {
+                    PauseHierarchyRecovery(lost);
+                    return;
+                }
                 if (HoldChanges(sceneId, previous, previousById, currentById, currentObjects, ref current))
                 {
                     currentById = ToDictionary(current);
@@ -582,6 +605,7 @@ namespace EunSung.TeamForge
                 // Keep the original one-operation order while checking later Scenes.
                 if (pendingDeletes == null && difference.SendOne()) return;
             }
+            if (_sourcesChanged && pendingDeletes == null && !waitingForDeletionPreflight) NoteNothingMissing();
             if (pendingDeletes == null || waitingForDeletionPreflight) return;
             // One that is made anew goes alone: what a teammate changed in it just now has to be seen before.
             var isTogether = TeamForgeConnectionService.HierarchyBatchesAvailable && !pendingDeletes.Exists(row => IsRetired(row.SceneId, row.ObjectId));
@@ -780,13 +804,13 @@ namespace EunSung.TeamForge
             if (!TeamForgeConnectionService.SendHierarchy(message, "Hierarchy operation"))
             {
                 if (TeamForgeConnectionService.IsHierarchyTooLarge && pending.Kind == "create_object") NoteTooLarge(pending.ObjectId);
-                SetStatus("Hierarchy operation could not be sent; local change remains pending review.");
+                SetStatus("Hierarchy operation could not be sent; local change remains pending review.", "방금 바꾼 것을 아직 보내지 못했어요. 내 Scene에는 그대로 있어요.");
                 return false;
             }
             PendingByRequestId[pending.RequestId] = pending;
             if (_pendingOperation == null) _pendingOperation = pending;
             else PendingAfter.Enqueue(pending);
-            SetOrdinaryStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
+            SetStatus($"Waiting for authoritative {pending.Kind} acknowledgement.");
             RaiseChanged();
             return true;
         }
@@ -883,7 +907,7 @@ namespace EunSung.TeamForge
                         return;
                     }
                 }
-                SetStatus(reason);
+                SetStatus(reason, TakenBack);
             }
             catch (Exception exception)
             {
@@ -1081,7 +1105,7 @@ namespace EunSung.TeamForge
                     }
                 }
                 else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(gameObject, out var fileId) &&
-                         Authoritative.Contains(sceneId, fileId) && !PrefabLinks.Retired.Contains(Key(sceneId, fileId)))
+                         Authoritative.Contains(sceneId, fileId) && !IsRetired(sceneId, fileId))
                 {
                     objectId = fileId;
                 }
@@ -1105,7 +1129,8 @@ namespace EunSung.TeamForge
                 idsByEntity[gameObject.GetEntityId()] = objectId;
             }
             using (TeamForgeObjectIdentity.LookForAll(added.ConvertAll(one => one.FileId), true))
-                foreach (var one in added) idsByEntity[one.Target.GetEntityId()] = TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(one.Target);
+                foreach (var one in added)
+                    idsByEntity[one.Target.GetEntityId()] = TakeNameInFile(sceneId, one.Target, one.FileId) ?? TeamForgeHierarchyIdentityRegistry.GetOrCreateLogicalId(one.Target);
 
             PrefabLinks.Renewed.UnionWith(renewed);
             foreach (var gameObject in gameObjects)
@@ -1227,7 +1252,7 @@ namespace EunSung.TeamForge
                 PendingSeeds[requestId] = new SeedRequest(
                     sceneId, message.baseRevision, states, objects, EditorApplication.timeSinceStartup);
                 if (newSceneText != null) TeamForgeNewAssets.KeepScene(sceneId, newSceneText);
-                SetOrdinaryStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
+                SetStatus($"Seeding clean Hierarchy baseline for '{scene.name}'.");
             }
         }
 
@@ -1450,19 +1475,14 @@ namespace EunSung.TeamForge
             return value.Substring(0, 8) + "…" + value.Substring(value.Length - 8);
         }
 
-        private static void SetOrdinaryStatus(string status)
+        // With `korean`, it is for the user too, and the TeamForge window shows it. Without, only the Advanced window does.
+        private static void SetStatus(string status, string korean = null)
         {
-            _ordinaryStatus = status;
-            SetStatus(status);
-        }
-
-        private static void SetStatus(string status)
-        {
-            if (_status == status)
+            if (_status == status && _statusKorean == korean)
             {
                 return;
             }
-            _status = status;
+            (_status, _statusKorean) = (status, korean);
             RaiseChanged();
         }
 

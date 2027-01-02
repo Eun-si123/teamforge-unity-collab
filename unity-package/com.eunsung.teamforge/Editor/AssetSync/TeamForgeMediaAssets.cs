@@ -15,7 +15,7 @@ namespace EunSung.TeamForge
     // come down in chunks, one at a time, so that moves and other edits go in
     // between. A Terrain, NavMesh or other data goes the same way each time it is saved.
     // As with Prefabs, the first version made from another stays, and
-    // a file that was changed here too is kept as a copy. A script goes the same way,
+    // a file that was changed here too gets the work of both, or is kept as a copy. A script goes the same way,
     // but nothing of a teammate's comes here before the user takes it in TeamForgeSharedScripts.
     // TeamForgeNewAssets notices the files and calls this.
     internal static partial class TeamForgeMediaAssets
@@ -36,9 +36,12 @@ namespace EunSung.TeamForge
         // Another program, such as a virus scanner, can have a file open for a moment.
         private const int MaximumTries = 10;
         internal const int MaximumSeenBytes = 1048576;
+        // Of a model that is looked through for the names of its pictures.
+        private const long MaximumNamingBytes = 268435456;
         private const int BytesInMegabyte = 1048576;
         // Kept when scripts compile or the connection drops, to go on from there.
         private const string Folder = "Library/TeamForge/Media";
+        private const string Discarded = "Library/TeamForge/Discarded-";
 
         private sealed class SharedFile
         {
@@ -48,7 +51,7 @@ namespace EunSung.TeamForge
             internal string Here;
             // Sent or received in this Session. One that was only read when it began can be another than everyone has.
             internal bool IsInStep;
-            // Its contents are kept, to tell later what was painted on it since.
+            // Its contents are kept, to tell later what was painted or written in it since.
             internal bool HasBase;
         }
 
@@ -77,7 +80,11 @@ namespace EunSung.TeamForge
             internal string SafeStamp;
             // What was painted on the one here, for when this one is in its place.
             internal TeamForgeTerrainMerge.Work Painted;
+            // This one with what was written in the one here.
+            internal byte[] Merged;
+            internal string MergedMeta;
             internal int Tries;
+            internal bool IsToldOfPackage;
             // The place it should have, where another file is, and the one it got.
             internal (string Place, string Path)? Renamed;
             internal bool IsCode => TeamForgeMediaFiles.IsCode(File.path, Meta);
@@ -109,6 +116,8 @@ namespace EunSung.TeamForge
         private static readonly Dictionary<string, SharedFile> Shared = new Dictionary<string, SharedFile>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> Stamps = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly HashSet<string> InSession = new HashSet<string>(StringComparer.Ordinal);
+        // The names of pictures and .mtl files that came, for the models that were here before them.
+        private static readonly HashSet<string> NewToModels = new HashSet<string>(StringComparer.Ordinal);
         // Made since this Session began, and not shared yet.
         private static readonly HashSet<string> Fresh = new HashSet<string>(StringComparer.Ordinal);
         // Changed before TeamForge had read what they were.
@@ -154,7 +163,7 @@ namespace EunSung.TeamForge
         private static bool IsMedia(string path) => TeamForgeMediaFiles.IsMedia(path) && (!TeamForgeMediaFiles.IsData(path) || IsData(path)) &&
             (_hasScripts || !TeamForgeMediaFiles.IsCode(path));
 
-        internal static bool IsData(string path) => DataTypes.Contains(TypeNameOf(path));
+        internal static bool IsData(string path) => DataTypes.Contains(TypeNameOf(path)) || TeamForgeFontAssets.IsBaked(path);
 
         // Unity has no C# class for occlusion culling, and then says Object.
         internal static string TypeNameOf(string path) => !(AssetDatabase.GetMainAssetTypeAtPath(path) is { } type) ? string.Empty
@@ -166,6 +175,8 @@ namespace EunSung.TeamForge
 
         // Teammates have it, in this version or in an earlier one.
         internal static bool IsShared(string guid) => Shared.ContainsKey(guid);
+        // Made in this Session, and no teammate has it or is about to.
+        internal static bool IsUnshared(string guid) => Fresh.Contains(guid) && !Shared.ContainsKey(guid) && !ToGet.ContainsKey(guid) && _sent?.Guid != guid;
         // To teammates, or a newer one of theirs to here.
         internal static bool IsOnItsWay(string guid) => ToGet.ContainsKey(guid) || Changed.Contains(guid) || Noted.Contains(guid) ||
             _sent?.Guid == guid || ToSend.Exists(file => file.Guid == guid);
@@ -196,20 +207,40 @@ namespace EunSung.TeamForge
         {
             if (ToGet.Count == 0 || text == null) return false;
             foreach (var wanted in ToGet.Values)
-                if (TeamForgeMediaFiles.IsModel(wanted.File.path) && text.Contains(wanted.File.asset)) return true;
+                if (TeamForgeMediaFiles.IsModel(wanted.File.path) && text.Contains(wanted.File.asset) && !LacksPackage(wanted)) return true;
             return false;
         }
 
         internal static bool IsModelWaited(HashSet<string> guids)
         {
-            foreach (var guid in guids) if (ToGet.TryGetValue(guid, out var wanted) && TeamForgeMediaFiles.IsModel(wanted.File.path)) return true;
+            foreach (var guid in guids) if (ToGet.TryGetValue(guid, out var wanted) && TeamForgeMediaFiles.IsModel(wanted.File.path) && !LacksPackage(wanted)) return true;
             return false;
         }
+
+        // Unity would import it as a file of no kind, and its settings would be lost for everyone once the package is here.
+        private static bool LacksPackage(Wanted wanted) => TeamForgeMediaFiles.PackageImporterOf(wanted.File.path) is { } script && AssetDatabase.GUIDToAssetPath(script).Length == 0;
+
+        // The path of a teammate's file that waits for its package. Null when it does not.
+        internal static string PathWithoutPackage(string guid) => ToGet.TryGetValue(guid, out var wanted) && LacksPackage(wanted) ? PlaceOf(wanted) : null;
 
         internal static void Clear()
         {
             Forget();
-            try { if (Directory.Exists(Folder)) Directory.Delete(Folder, true); }
+            try
+            {
+                if (Directory.Exists(Folder)) Directory.Move(Folder, Discarded + Guid.NewGuid().ToString("N"));
+                // It can hold a copy of every script. Nobody waits until those are gone, and what an Editor that closed left goes too.
+                var parent = Path.GetFullPath(Path.GetDirectoryName(Folder));
+                var name = Path.GetFileName(Discarded) + "*";
+                if (Directory.Exists(parent) && Directory.GetDirectories(parent, name).Length != 0)
+                    Task.Run(() => { foreach (var left in Directory.GetDirectories(parent, name)) Discard(left); });
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { Discard(Folder); }
+        }
+
+        private static void Discard(string folder)
+        {
+            try { Directory.Delete(folder, true); }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException) { }
         }
 
@@ -223,6 +254,7 @@ namespace EunSung.TeamForge
             Shared.Clear();
             Stamps.Clear();
             InSession.Clear();
+            NewToModels.Clear();
             Fresh.Clear();
             Unknown.Clear();
             Changed.Clear();
@@ -274,6 +306,7 @@ namespace EunSung.TeamForge
             public List<string> stamped = new List<string>();
             public List<string> stamps = new List<string>();
             public List<string> inSession = new List<string>();
+            public List<string> newToModels = new List<string>();
             public List<string> fresh = new List<string>();
             public List<string> unknown = new List<string>();
             public List<string> changed = new List<string>();
@@ -306,6 +339,7 @@ namespace EunSung.TeamForge
             kept.stamped.AddRange(Stamps.Keys);
             kept.stamps.AddRange(Stamps.Values);
             kept.inSession.AddRange(InSession);
+            kept.newToModels.AddRange(NewToModels);
             kept.fresh.AddRange(Fresh);
             kept.unknown.AddRange(Unknown);
             kept.changed.AddRange(Changed);
@@ -333,6 +367,7 @@ namespace EunSung.TeamForge
             for (var index = 0; index < kept.takenBack.Count; index++) TakenBack[kept.takenBack[index]] = kept.takenBackHashes[index];
             for (var index = 0; index < kept.stamped.Count; index++) Stamps[kept.stamped[index]] = kept.stamps[index];
             InSession.UnionWith(kept.inSession);
+            if (kept.newToModels != null) NewToModels.UnionWith(kept.newToModels);
             Fresh.UnionWith(kept.fresh);
             Unknown.UnionWith(kept.unknown);
             Changed.UnionWith(kept.changed);
@@ -365,6 +400,15 @@ namespace EunSung.TeamForge
             ToRead.Add(guid);
         }
 
+        // A Terrain, for example, that Unity is about to save before its turn came.
+        internal static void ReadBeforeSave(string guid, string path)
+        {
+            if (!_isOn || Shared.ContainsKey(guid) || Changed.Contains(guid) || ToGet.ContainsKey(guid) || Unknown.Contains(guid) || Fresh.Contains(guid) ||
+                !Stamps.ContainsKey(guid) || !TeamForgeMediaFiles.IsData(path) || new FileInfo(path).Length > TeamForgeConnectionService.MaxAssetMediaFileBytes) return;
+            if (TeamForgeMediaFiles.Read(path) is { } version)
+                NoteRead(guid, path, version, KeepsBase(path) && TryKeepBase(BaseOf(guid), path));
+        }
+
         // False for a file that is none of these.
         internal static bool Note(string guid, string path, bool isNew)
         {
@@ -375,7 +419,12 @@ namespace EunSung.TeamForge
             var stamp = TeamForgeMediaFiles.StampOf(path);
             if (!isNew && Stamps.TryGetValue(guid, out var before) && before == stamp) return true;
             Stamps[guid] = stamp;
-            if (isNew) Fresh.Add(guid);
+            if (isNew)
+            {
+                Fresh.Add(guid);
+                // Out of the trash again, it is listed again when it cannot be shared.
+                Notices.Remove(guid);
+            }
             TeamForgeNewAssets.SetOnlyHere(guid, true);
             if (Fresh.Contains(guid) || Shared.ContainsKey(guid) || ToGet.ContainsKey(guid)) Noted.Add(guid);
             else if (Unknown.Add(guid)) NotShared(guid, path, TeamForgeNewAssets.ChangedTooSoon);
@@ -454,7 +503,7 @@ namespace EunSung.TeamForge
         internal static void StopGetting(string guid)
         {
             if (!ToGet.TryGetValue(guid, out var wanted) || TeamForgeNewAssets.IsHere(guid)) return;
-            ToGet.Remove(guid);
+            NoLongerGet(guid);
             Remove(wanted);
             TeamForgeSharedScripts.Taken.Remove(VersionOf(wanted));
             Shared[guid] = new SharedFile { Hash = wanted.Hash, Here = wanted.Hash, IsInStep = true };
@@ -489,6 +538,7 @@ namespace EunSung.TeamForge
                 _nextMessage = now + (limit > 0 ? Math.Max(0.05, (TeamForgeConnectionService.HasRoomForFiles ? 3.0 : 6.0) / limit) : 0.1);
             }
             Import(now);
+            ImportModelsAgain();
             if (!_isReleaseDue) return;
             _isReleaseDue = false;
             TeamForgeNewAssets.MediaSettled();
@@ -507,7 +557,11 @@ namespace EunSung.TeamForge
                 if (!_reading.IsCompleted) return;
                 var done = _reading;
                 _reading = null;
-                if (done.Status == TaskStatus.RanToCompletion) foreach (var file in done.Result) NoteRead(file.Guid, file.Path, file.Version, file.HasBase);
+                if (done.Status == TaskStatus.RanToCompletion)
+                    foreach (var file in done.Result)
+                        // Saved while it was read: this is what it was before.
+                        if (file.Version != null && Changed.Contains(file.Guid) && TeamForgeMediaFiles.StampOf(file.Path) != file.Version.Stamp) ToRead.Add(file.Guid);
+                        else NoteRead(file.Guid, file.Path, file.Version, file.HasBase);
             }
             if (now >= _nextRead)
             {
@@ -531,7 +585,7 @@ namespace EunSung.TeamForge
                 var size = new FileInfo(path).Length;
                 // One this large cannot be shared, nor what replaces it told from it.
                 if (!Changed.Contains(guid) && !ToGet.ContainsKey(guid) && size > TeamForgeConnectionService.MaxAssetMediaFileBytes) continue;
-                files.Add((guid, path, !Changed.Contains(guid) && !ToGet.ContainsKey(guid) && TypeNameOf(path) == TeamForgeTerrainMerge.TypeName));
+                files.Add((guid, path, !Changed.Contains(guid) && !ToGet.ContainsKey(guid) && KeepsBase(path)));
                 bytes += size;
             }
             if (files.Count == 0) return;
@@ -545,15 +599,22 @@ namespace EunSung.TeamForge
             }));
         }
 
-        // The version of a Terrain that this Project and the Session last had in common.
+        // The version of a Terrain or text that this Project and the Session last had in common.
         private static string BaseOf(string guid) => Folder + "/base-" + guid;
+
+        // What two people did to one of these can be put together.
+        private static bool KeepsBase(string path) => TeamForgeTextMerge.Takes(path)
+            ? new FileInfo(path) is { Exists: true } file && file.Length <= TeamForgeTextMerge.MaximumBytes
+            : TypeNameOf(path) == TeamForgeTerrainMerge.TypeName;
 
         private static bool TryKeepBase(string kept, string path)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(kept));
-                File.Copy(path, kept, true);
+                // A copy has the time of what it was made from.
+                var (now, before) = (new FileInfo(path), new FileInfo(kept));
+                if (!before.Exists || before.Length != now.Length || before.LastWriteTimeUtc != now.LastWriteTimeUtc) File.Copy(path, kept, true);
                 return true;
             }
             catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
@@ -562,10 +623,10 @@ namespace EunSung.TeamForge
             }
         }
 
-        // After it was sent or received, and before anyone paints on it again.
+        // After it was sent or received, and before anyone changes it again.
         private static void KeepBase(string guid, string path, string stamp)
         {
-            Shared[guid].HasBase = TypeNameOf(path) == TeamForgeTerrainMerge.TypeName && TeamForgeMediaFiles.StampOf(path) == stamp && TryKeepBase(BaseOf(guid), path);
+            Shared[guid].HasBase = KeepsBase(path) && TeamForgeMediaFiles.StampOf(path) == stamp && TryKeepBase(BaseOf(guid), path);
         }
 
         private static void NoteRead(string guid, string path, TeamForgeMediaFiles.Version version, bool hasBase)
@@ -585,8 +646,8 @@ namespace EunSung.TeamForge
             {
                 wanted.Own = version;
                 if (isChanged && IsUpToUser(wanted)) TeamForgeAssetEditService.Notice("script " + guid,
-                    $"What you change in '{path}' is not sent now, because a teammate's version of it waits in the TeamForge window. Yours is kept as a copy when you get theirs.",
-                    $"'{path}'에서 바꾼 것은 지금 보내지 않습니다. 팀원이 보낸 버전이 TeamForge 창에서 기다리고 있습니다. 그 버전을 받으면 내 것은 사본으로 남습니다.");
+                    $"What you change in '{path}' is not sent now, because a teammate's version of it waits in the TeamForge window. When you get it, it has the work of both, or yours is kept as a copy where both changed the same lines.",
+                    $"'{path}'에서 바꾼 것은 지금 보내지 않습니다. 팀원이 보낸 버전이 TeamForge 창에서 기다리고 있습니다. 그 버전을 받으면 두 사람이 한 것을 합치고, 같은 줄을 고쳤으면 내 것은 사본으로 남깁니다.");
             }
             else if (!isChanged)
             {

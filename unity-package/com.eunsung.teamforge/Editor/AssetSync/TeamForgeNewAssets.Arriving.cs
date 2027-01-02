@@ -57,9 +57,10 @@ namespace EunSung.TeamForge
                 if (!isWhole && Offered.ContainsKey(guid)) continue;
                 var isNews = !Shared.TryGetValue(guid, out var before) || before != hash;
                 Offered[guid] = file.asset;
-                // Deleted here while the connection was away, and it is still what it was then.
-                if (!IsHere(guid) && TeamForgeSharedDeletes.IsGone(guid) && !(isWhole && isNews))
+                // Deleted here while the connection was away, and it is still what it was then. Or deleted by a teammate as well.
+                if (!IsHere(guid) && TeamForgeSharedDeletes.IsGone(guid) && (!(isWhole && isNews) || TeamForgeSharedDeletes.IsGoneForBoth(guid)))
                 {
+                    if (isWhole) Shared[guid] = hash;
                     if (!ToTakeBack.Contains(guid)) ToTakeBack.Add(guid);
                     continue;
                 }
@@ -97,15 +98,14 @@ namespace EunSung.TeamForge
                         {
                             // It differs from what everyone has, so it is sent like any other change.
                             File.WriteAllText(here, Named(merged.Text, file.asset, here));
-                            TeamForgeTeammateNews.Tell($"A teammate changed '{here}' while you did. It has the work of both now.",
-                                $"'{here}'을(를) 팀원도 동시에 바꿨어요. 두 사람이 한 것을 모두 넣었어요.", false);
+                            TeamForgeTeammateNews.TellMerged(here);
                         }
                         paths.Add(here);
                         replaced |= IsPrefab(here);
                         continue;
                     }
                     // Changed by a teammate since it was deleted here, and nobody is to delete that.
-                    if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid);
+                    if (TeamForgeSharedDeletes.IsGone(guid)) TeamForgeSharedDeletes.Returned(guid, true);
                     if (!isWhole) TeamForgeAssetEditService.Forget(guid);
                     // Moved since. A new name comes after that: Unity writes it into the file.
                     var place = TeamForgeAssetMoves.PathOf(guid, file.path);

@@ -342,34 +342,25 @@ namespace EunSung.TeamForge
             before.Transform.LocalRotation.Equals(shared.Transform.LocalRotation) &&
             before.Transform.LocalScale.Equals(shared.Transform.LocalScale);
 
-        private static bool EnsureAndApplyObjectCore(
-            TeamForgeHierarchyState state,
-            out GameObject target,
-            out string error,
-            bool applyTransform,
-            bool reopenedScene,
-            string liveObjectEdit = null,
-            TeamForgeHierarchyState isolatedBefore = null,
-            bool freshInspectorEdit = false,
-            bool keepsUnsent = false,
-            bool primePrefabChildScale = false)
+        // The object of a row, here already or made for it, and where it belongs. What is
+        // made has the values it was created with; its pose and flags are the caller's.
+        private static bool TryFindOrMakeObject(TeamForgeHierarchyState state, out GameObject target, out Scene scene,
+            out Transform parentTransform, out bool exists, out string error)
         {
-            target = null;
-            error = string.Empty;
-            if (!TryFindLoadedScene(state.SceneId, out var scene))
+            (target, parentTransform, exists, error) = (null, null, false, string.Empty);
+            if (!TryFindLoadedScene(state.SceneId, out scene))
             {
                 error = $"Authoritative Scene {ShortId(state.SceneId)} is not loaded.";
                 return false;
             }
 
-            var exists = TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target);
+            exists = TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out target);
             if (exists && (!TryGetSceneId(target.scene, out var actualSceneId) || actualSceneId != state.SceneId))
             {
                 error = "Authoritative object is loaded in a different Scene; cross-Scene movement is unavailable.";
                 return false;
             }
 
-            Transform parentTransform = null;
             if (!string.IsNullOrEmpty(state.ParentObjectId))
             {
                 if (!TeamForgeObjectIdentity.TryResolveGameObject(state.ParentObjectId, out var parent) || parent == null)
@@ -427,7 +418,24 @@ namespace EunSung.TeamForge
                     EditorSceneManager.MarkSceneDirty(scene);
                 }
             }
+            return true;
+        }
 
+        private static bool EnsureAndApplyObjectCore(
+            TeamForgeHierarchyState state,
+            out GameObject target,
+            out string error,
+            bool applyTransform,
+            bool reopenedScene,
+            string liveObjectEdit = null,
+            TeamForgeHierarchyState isolatedBefore = null,
+            bool freshInspectorEdit = false,
+            bool keepsUnsent = false,
+            bool primePrefabChildScale = false)
+        {
+            target = null;
+            error = string.Empty;
+            if (!TryFindOrMakeObject(state, out target, out var scene, out var parentTransform, out var exists, out error)) return false;
             if (parentTransform != null && (!exists || target.transform.parent != parentTransform)) KeepFromUndo(parentTransform);
 
             // The scene-open Transform callback already held this local pose
@@ -454,34 +462,84 @@ namespace EunSung.TeamForge
             var transformChanged =
                 (applyTransform && capturedTransform != null && !capturedTransform.ApproximatelyEquals(transformState)) ||
                 (initialChildScale && !target.transform.localScale.Equals(transformState.LocalScale));
-            var nameChanged = NameOf(target) != state.Name && target.name != state.Name;
-            var parentChanged = target.transform.parent != parentTransform;
+            var changes = new ObjectChanges
+            {
+                Name = NameOf(target) != state.Name && target.name != state.Name,
+                Parent = target.transform.parent != parentTransform,
+                Pose = transformChanged,
+                IsActive = target.activeSelf,
+                Settings = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target),
+                SettingsToApply = state,
+            };
             // An object the Prefab defines moves only as others come and go
             // beside it. Its place is checked once they all have.
-            var siblingChanged = SiblingIndexOf(target.transform) != state.SiblingIndex &&
-                (parentChanged || !HasPrefabDefinedPlacement(target));
-            var desiredActive = target.activeSelf;
-            var activeChanged = TeamForgeConnectionService.HierarchyActiveStateAvailable &&
-                                TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out desiredActive) &&
-                                target.activeSelf != desiredActive && !(exists && TeamForgeAnimationPreview.DrivesActive(target));
-            var settingsChanged = TeamForgeConnectionService.HierarchyObjectSettingsAvailable && state.ObjectSettingsDiffer(target);
-            // Refuse before changing anything else, so no partial object is left.
-            if (settingsChanged && !state.CanApplyObjectSettings(out error)) return false;
-            var settingsToApply = state;
-            if (exists && keepsUnsent && (nameChanged || activeChanged || settingsChanged) && sharedBefore != null &&
-                sharedBefore.CreatedRevision == state.CreatedRevision &&
-                LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var mine) && mine == target)
+            changes.Sibling = SiblingIndexOf(target.transform) != state.SiblingIndex && (changes.Parent || !HasPrefabDefinedPlacement(target));
+            if (TeamForgeConnectionService.HierarchyActiveStateAvailable && TeamForgeHierarchyState.TryGetActiveSelf(state.ActiveState, out var isActive))
             {
-                if (sharedBefore.Name == state.Name && TeamForgeHierarchyRenameRecoveryRow.ValidName(NameOf(target))) nameChanged = false;
-                if (sharedBefore.ActiveState == state.ActiveState) activeChanged = false;
-                if (settingsChanged && sharedBefore.TracksObjectSettings)
-                {
-                    settingsToApply = ProjectIndependentInspectorEdits(sharedBefore, state, target);
-                    settingsChanged = settingsToApply.ObjectSettingsDiffer(target);
-                }
+                changes.IsActive = isActive;
+                changes.Active = target.activeSelf != isActive && !(exists && TeamForgeAnimationPreview.DrivesActive(target));
             }
+            // Refuse before changing anything else, so no partial object is left.
+            if (changes.Settings && !state.CanApplyObjectSettings(out error)) return false;
+            if (exists && keepsUnsent) KeepUnsentEdits(state, target, sharedBefore, ref changes);
+            if (isolatedBefore != null && exists)
+                KeepIndependentEdits(state, target, isolatedBefore, capturedTransform, liveObjectEdit, freshInspectorEdit, ref changes);
+            ApplySharedComponentValues(state, target, exists);
+            if (exists) FindUnsentComponents(state, target);
+            ReadSharedComponentEdits(state);
+            if (exists && (changes.Parent || changes.Sibling) && HasPrefabDefinedPlacement(target))
+            {
+                error = $"Authoritative placement of {ShortId(state.ObjectId)} would restructure a Prefab instance or Prefab Mode object.";
+                return false;
+            }
+            if (changes.IsAny)
+            {
+                if (exists && changes.Name && !_receivedSnapshot) KeepNewerDraftName(state, target);
+                if (keepLocalPose || (exists && !applyTransform && IsObjectEditOnly(state, target, isolatedBefore, capturedTransform, liveObjectEdit, changes)))
+                    Undo.ClearUndo(target);
+                else ClearLocalUndo(target);
+                WriteObject(state, target, parentTransform, changes, applyTransform, initialChildScale, exists);
+                EditorSceneManager.MarkSceneDirty(scene);
+            }
+            if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId)) TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
+            return true;
+        }
+
+        // What of a shared row is not so in the Scene yet.
+        private struct ObjectChanges
+        {
+            internal bool Name, Parent, Sibling, Pose, Active, Settings;
+            internal bool IsActive;
+            internal TeamForgeHierarchyState SettingsToApply;
+
+            internal bool IsAny => Name || Parent || Sibling || Pose || Active || Settings;
+        }
+
+        // What the row did not change stays as the user has it here, and is shared after this.
+        private static void KeepUnsentEdits(TeamForgeHierarchyState state, GameObject target, TeamForgeHierarchyState sharedBefore, ref ObjectChanges changes)
+        {
+            if ((!changes.Name && !changes.Active && !changes.Settings) || sharedBefore == null ||
+                sharedBefore.CreatedRevision != state.CreatedRevision ||
+                !LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var mine) || mine != target) return;
+            if (sharedBefore.Name == state.Name && TeamForgeHierarchyRenameRecoveryRow.ValidName(NameOf(target))) changes.Name = false;
+            if (sharedBefore.ActiveState == state.ActiveState) changes.Active = false;
+            if (!changes.Settings || !sharedBefore.TracksObjectSettings) return;
+            changes.SettingsToApply = ProjectIndependentInspectorEdits(sharedBefore, state, target);
+            changes.Settings = changes.SettingsToApply.ObjectSettingsDiffer(target);
+        }
+
+        // The same for one live edit of a single object.
+        private static void KeepIndependentEdits(
+            TeamForgeHierarchyState state,
+            GameObject target,
+            TeamForgeHierarchyState isolatedBefore,
+            TeamForgeTransformState capturedTransform,
+            string liveObjectEdit,
+            bool freshInspectorEdit,
+            ref ObjectChanges changes)
+        {
             var sameInspectorPose = freshInspectorEdit && capturedTransform != null &&
-                capturedTransform.ApproximatelyEquals(transformState);
+                capturedTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState());
             var canProjectSettings = freshInspectorEdit && _wasConnected && SnapshotReady &&
                 AuthoritativeSceneIds.Contains(state.SceneId) && !ReopenedSceneIds.Contains(state.SceneId) &&
                 TeamForgeColliderSyncService.IsSceneEditReady(state.SceneId);
@@ -490,12 +548,12 @@ namespace EunSung.TeamForge
             // Hierarchy rows carry localPosition but not the authored UI layout.
             // A different Game view or a local Rect edit must not erase a separate
             // Inspector choice. This receipt applies neither a pose nor a rename.
-            var uiSettings = !nameChanged && liveObjectEdit == "set_object_settings" &&
+            var uiSettings = !changes.Name && liveObjectEdit == "set_object_settings" &&
                 capturedTransform?.HasRectLayout == true && TeamForgeConnectionService.RectTransformLayoutAvailable;
-            var independentMove = canProjectSettings && !sameInspectorPose && (nameChanged || _pendingOperation != null || uiSettings) &&
+            var independentMove = canProjectSettings && !sameInspectorPose && (changes.Name || _pendingOperation != null || uiSettings) &&
                 capturedTransform != null && CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform);
-            if (isolatedBefore != null && exists && !parentChanged && !siblingChanged &&
-                (!nameChanged || NameOf(target) == isolatedBefore.Name ||
+            if (!changes.Parent && !changes.Sibling &&
+                (!changes.Name || NameOf(target) == isolatedBefore.Name ||
                  ((sameInspectorPose || independentMove) && TeamForgeHierarchyRenameRecoveryRow.ValidName(NameOf(target)) &&
                   (freshInspectorEdit || (canProjectSettings && TryRenameTarget(isolatedBefore, out var exact) && exact == target)))) &&
                 !IsUnsafePrefabContext(target) && LocalObjectByKey.TryGetValue(Key(state.SceneId, state.ObjectId), out var known) &&
@@ -505,100 +563,81 @@ namespace EunSung.TeamForge
                 // A saved object can also have a local move awaiting its own
                 // Transform path. A settings-only receipt neither approves nor
                 // publishes that pose. A rename still requires the stricter guard above.
-                if (canProjectSettings && liveObjectEdit == "set_object_settings" && settingsChanged &&
-                    (sameInspectorPose || independentMove || (!nameChanged && _pendingOperation == null &&
+                if (canProjectSettings && liveObjectEdit == "set_object_settings" && changes.Settings &&
+                    (sameInspectorPose || independentMove || (!changes.Name && _pendingOperation == null &&
                      capturedTransform != null && !capturedTransform.HasRectLayout && capturedTransform.IsValidPose() &&
                      !TeamForgeTransformSyncService.HasProtectedUnsavedReopenPose(state.SceneId, state.ObjectId) &&
                      TeamForgeObjectIdentity.TryGetGlobalObjectId(target, out var savedId) && savedId == state.ObjectId)))
-                    settingsToApply = ProjectIndependentInspectorEdits(isolatedBefore, state, target);
-                if (freshInspectorEdit) nameChanged = false;
-                if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") settingsChanged = false;
-                if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") activeChanged = false;
+                    changes.SettingsToApply = ProjectIndependentInspectorEdits(isolatedBefore, state, target);
+                if (freshInspectorEdit) changes.Name = false;
+                if (liveObjectEdit == "set_active_state" || liveObjectEdit == "rename_object") changes.Settings = false;
+                if (liveObjectEdit == "set_object_settings" || liveObjectEdit == "rename_object") changes.Active = false;
             }
-            ApplySharedComponentValues(state, target, exists);
-            if (exists) FindUnsentComponents(state, target);
-            ReadSharedComponentEdits(state);
-            var changed = nameChanged || parentChanged || siblingChanged || transformChanged || activeChanged || settingsChanged;
-            if (exists && (parentChanged || siblingChanged) && HasPrefabDefinedPlacement(target))
-            {
-                error = $"Authoritative placement of {ShortId(state.ObjectId)} would restructure a Prefab instance or Prefab Mode object.";
-                return false;
-            }
-            if (!changed)
-            {
-                if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
-                {
-                    TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
-                }
-                return true;
-            }
+        }
 
-            if (exists && nameChanged && !_receivedSnapshot) KeepNewerDraftName(state, target);
-            // A live name or flag edit replaces GameObject history, not the
-            // user's own Transform move. A rename must be a single live edit with
-            // unchanged placement and shared pose.
-            // Its isolated baseline already excludes competing pending requests;
-            // waiting on a different object's edit does not invalidate a local move.
-            var objectOnly = liveObjectEdit != null && exists && !applyTransform && !parentChanged && !siblingChanged &&
-                (liveObjectEdit == "rename_object"
-                    ? nameChanged && !activeChanged && !settingsChanged && capturedTransform != null &&
-                        (capturedTransform.ApproximatelyEquals(transformState) ||
-                         (CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform) &&
-                          NameOf(target) == isolatedBefore.Name))
-                    : !nameChanged && (activeChanged || settingsChanged));
-            if (keepLocalPose || objectOnly)
-                Undo.ClearUndo(target);
-            else ClearLocalUndo(target);
-            if (nameChanged)
+        // A live name or flag edit replaces GameObject history, not the
+        // user's own Transform move. A rename must be a single live edit with
+        // unchanged placement and shared pose.
+        // Its isolated baseline already excludes competing pending requests;
+        // waiting on a different object's edit does not invalidate a local move.
+        private static bool IsObjectEditOnly(TeamForgeHierarchyState state, GameObject target, TeamForgeHierarchyState isolatedBefore,
+            TeamForgeTransformState capturedTransform, string liveObjectEdit, in ObjectChanges changes)
+        {
+            if (liveObjectEdit == null || changes.Parent || changes.Sibling) return false;
+            if (liveObjectEdit != "rename_object") return !changes.Name && (changes.Active || changes.Settings);
+            return changes.Name && !changes.Active && !changes.Settings && capturedTransform != null &&
+                (capturedTransform.ApproximatelyEquals(state.Transform ?? new TeamForgeTransformState()) ||
+                 (CanIsolatePersonalMove(isolatedBefore, state, target, capturedTransform) && NameOf(target) == isolatedBefore.Name));
+        }
+
+        private static void WriteObject(TeamForgeHierarchyState state, GameObject target, Transform parentTransform, in ObjectChanges changes,
+            bool applyTransform, bool initialChildScale, bool exists)
+        {
+            if (changes.Name)
             {
                 target.name = state.Name;
                 RecordPrefabOverride(target, target);
             }
-            if (parentChanged)
+            if (changes.Parent)
             {
                 target.transform.SetParent(parentTransform, false);
             }
+            var pose = state.Transform ?? new TeamForgeTransformState();
             if (applyTransform)
             {
-                transformState.WritePose(target.transform);
+                pose.WritePose(target.transform);
             }
             else if (initialChildScale)
             {
-                target.transform.localScale = transformState.LocalScale;
+                target.transform.localScale = pose.LocalScale;
             }
             // SetParent can change the index even when the old index matched.
-            if (parentChanged ? SiblingIndexOf(target.transform) != state.SiblingIndex : siblingChanged)
+            if (changes.Parent ? SiblingIndexOf(target.transform) != state.SiblingIndex : changes.Sibling)
             {
                 SetSiblingIndexOf(target.transform, Mathf.Max(0, state.SiblingIndex));
             }
-            var reopening = exists && (activeChanged || settingsChanged) && ReopenedSceneIds.Contains(state.SceneId) &&
+            var reopening = exists && (changes.Active || changes.Settings) && ReopenedSceneIds.Contains(state.SceneId) &&
                 ClosedInspectorFlags.TryGetValue(state.SceneId, out var saved) && saved.Rows.ContainsKey(state.ObjectId) ? saved : null;
-            if (activeChanged)
+            if (changes.Active)
             {
-                var applying = reopening != null && target.activeSelf != desiredActive;
-                target.SetActive(desiredActive);
+                var applying = reopening != null && target.activeSelf != changes.IsActive;
+                target.SetActive(changes.IsActive);
                 if (applying) reopening.Applied(state.ObjectId, nameof(state.ActiveState));
             }
             if (PrefabUtility.IsPartOfPrefabInstance(target) &&
-                (parentChanged || siblingChanged || transformChanged))
+                (changes.Parent || changes.Sibling || changes.Pose))
             {
                 PrefabUtility.RecordPrefabInstancePropertyModifications(target.transform);
             }
-            if (settingsChanged)
+            if (changes.Settings)
             {
                 if (reopening != null) reopening.ApplySettings(state, target);
-                else settingsToApply.ApplyObjectSettings(target);
+                else changes.SettingsToApply.ApplyObjectSettings(target);
             }
-            if ((activeChanged || settingsChanged) && PrefabUtility.IsPartOfPrefabInstance(target))
+            if ((changes.Active || changes.Settings) && PrefabUtility.IsPartOfPrefabInstance(target))
             {
                 PrefabUtility.RecordPrefabInstancePropertyModifications(target);
             }
-            EditorSceneManager.MarkSceneDirty(scene);
-            if (TeamForgeHierarchyIdentityRegistry.IsLogicalId(state.ObjectId))
-            {
-                TeamForgeHierarchyIdentityRegistry.BindLogical(state.ObjectId, target);
-            }
-            return true;
         }
     }
 }

@@ -105,6 +105,55 @@ public partial class MainWindow
         return true;
     }
 
+    // A receipt is only a local path, never a reusable launch or join capability.
+    // Keep it separate from the expiring ready project and access code.
+    private void ShowLastOpenedProject(string canonicalActivePath)
+    {
+        LastOpenedProjectPath.Text = canonicalActivePath;
+        LastOpenedProjectMessage.Text = string.Empty;
+        LastOpenedProjectPanel.Visibility = Visibility.Visible;
+    }
+
+    private void RememberLastOpenedProject(string canonicalActivePath)
+    {
+        ShowLastOpenedProject(canonicalActivePath);
+        try
+        {
+            _stateStore.Save(_stateStore.Load() with { LastOpenedProjectPath = canonicalActivePath });
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            // A preference write must not turn an already started Unity into a failed launch.
+            LastOpenedProjectMessage.Text = Of("TeamForge could not remember this folder for the next Launcher session. Copy the path before closing.");
+        }
+    }
+
+    private void ShowLastOpenedProject_Click(object sender, RoutedEventArgs e)
+    {
+        var path = LastOpenedProjectPath.Text;
+        if (_closing || string.IsNullOrEmpty(path)) return;
+        if (!Directory.Exists(path))
+        {
+            LastOpenedProjectMessage.Text = Of("The last project folder is no longer available at this location.");
+            return;
+        }
+        try
+        {
+            // Navigate Explorer to a folder; do not shell-execute the project path.
+            var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!Path.IsPathFullyQualified(windows)) throw new InvalidOperationException("Windows directory unavailable.");
+            var info = new ProcessStartInfo(Path.Combine(windows, "explorer.exe"))
+            { UseShellExecute = false };
+            info.ArgumentList.Add(path);
+            using var explorer = Process.Start(info);
+            LastOpenedProjectMessage.Text = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
+        {
+            LastOpenedProjectMessage.Text = Of("Windows could not show the project folder. You can copy its path instead.");
+        }
+    }
+
     private async Task TryOpenExistingProjectAsync()
     {
         if (_closing || _receiving || _unityOperation is not null) return;
@@ -131,6 +180,7 @@ public partial class MainWindow
             if (!IsCurrentUnityOperation(operation)) return;
             var startInfo = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, existing, preparedPath);
             using var unity = _unityLaunchOperations.StartProcess(startInfo) ?? throw new InvalidOperationException("Unity did not start.");
+            RememberLastOpenedProject(existing.ActivePath);
             ClearPendingAccessCode();
             StatusText.Text = T($"Unity {existing.UnityVersion} started for the existing verified project. Wait for Unity to finish loading. This launch does not join the failed session.",
                 $"Unity {existing.UnityVersion}을(를) 켰습니다. 이미 받은 Project가 다 열릴 때까지 기다리세요. 세션에는 참가하지 않습니다.");
@@ -185,6 +235,7 @@ public partial class MainWindow
             var openedVersion = sourceProject.UnityVersion;
             ClearPendingAccessCode();
             InvalidateReadyProject();
+            RememberLastOpenedProject(launchProject.ActivePath);
             StatusText.Text = T($"Unity {openedVersion} started for the verified project. Wait for Unity to finish loading, then check the collaboration connection in TeamForge Home.",
                 $"Unity {openedVersion}을(를) 켰습니다. 다 불러올 때까지 기다린 뒤, TeamForge 창에서 협업이 연결됐는지 확인하세요.");
             _diagnosticContext = _diagnosticContext with { Operation = "unity_open_started", StableErrorCode = "none" };

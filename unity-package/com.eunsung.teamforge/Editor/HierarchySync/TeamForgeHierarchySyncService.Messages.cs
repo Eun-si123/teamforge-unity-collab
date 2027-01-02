@@ -104,13 +104,21 @@ namespace EunSung.TeamForge
                 return;
             }
 
+            if (!_receivedSnapshot)
+                foreach (var sceneId in snapshotSceneIds)
+                {
+                    if (!LostSource(sceneId, states.FindAll(state => state.SceneId == sceneId), state => TeamForgeObjectIdentity.TryResolveGameObject(state.ObjectId, out _), out var lost)) continue;
+                    RejectSnapshot(lost);
+                    return;
+                }
+
             // Initial and later snapshots can carry unrelated authoritative
             // tombstones. Check loaded Prefab identity before either path
             // destroys anything. Retain the existing materialization check
             // afterward because native delete callbacks can change live state.
             if (snapshot.tombstones.Length != 0 &&
                 states.Exists(state => !string.IsNullOrEmpty(state.PrefabAssetGuid) || state.PrefabChildScale || state.PrefabChildActive) &&
-                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _)), out var prefabError))
+                !TryValidatePrefabRows(states.FindAll(state => TryFindLoadedScene(state.SceneId, out _) && !IsGivenUp(state)), out var prefabError))
             {
                 RejectSnapshot(prefabError);
                 return;
@@ -175,16 +183,18 @@ namespace EunSung.TeamForge
             ClosedInspectorFlags.Clear();
             ReopenedSceneIds.Clear();
             _receivedSnapshot = true;
+            _sourcesChanged = true;
             NoteOpenScenesJoined();
             _appliedHierarchyRevision = snapshot.serverRevision;
             TeamForgeAuthorityView.ObserveRevision(snapshot.serverRevision);
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(states, string.Empty, null);
             if (firstSnapshot) FinishRejoin();
+            TeamForgeTransformSyncService.ForgetUnanswered();
             ConfirmPrimitiveDeletes();
             (ComponentEdits.Kept, ComponentEdits.AtConnection) = (null, null);
             ObserveSelectedComponents();
             RecordAllComponents();
-            SetOrdinaryStatus(
+            SetStatus(
                 $"Hierarchy snapshot ready at revision {snapshot.serverRevision} " +
                 $"({states.Count} object(s), {snapshot.tombstones.Length} tombstone(s)).");
             foreach (var sceneId in snapshotSceneIds)
@@ -217,7 +227,7 @@ namespace EunSung.TeamForge
             TeamForgeTransformSyncService.ApplyHierarchyAuthoritativeState(pending.States, pending.SceneId, null);
             RecordAllComponents();
             if (TryFindLoadedScene(pending.SceneId, out var seeded)) KeepSavedSceneAsJoined(seeded);
-            SetOrdinaryStatus(message.idempotent
+            SetStatus(message.idempotent
                 ? $"Hierarchy baseline for {ShortId(pending.SceneId)} already matched the server."
                 : $"Hierarchy baseline for {ShortId(pending.SceneId)} was seeded.");
             ResumeAfterSeedBatch();
@@ -307,7 +317,8 @@ namespace EunSung.TeamForge
             {
                 PlayEdits.Clear();
                 KeptScenes.RejoinsAfterPlay = true;
-                SetStatus("A teammate changed the Scene. It is brought up to date when you leave Play Mode.");
+                SetStatus("A teammate changed the Scene. It is brought up to date when you leave Play Mode.",
+                    "팀원이 Scene을 바꿨어요. Play Mode를 끝내면 내 Scene에도 들어와요.");
                 return;
             }
 
@@ -446,7 +457,7 @@ namespace EunSung.TeamForge
                 LocalObjectByKey.Remove(Key(message.sceneId, deletedObjectId));
                 UnsafePrefabKeys.Remove(Key(message.sceneId, deletedObjectId));
                 PrefabLinks.Forget(Key(message.sceneId, deletedObjectId));
-                TeamForgeDifferences.RemoveOf(DifferenceOf(Key(message.sceneId, deletedObjectId), string.Empty));
+                TeamForgeDifferences.RemoveOf(Key(message.sceneId, deletedObjectId));
                 // Undone here before the Coordinator answered.
                 if (ownPending && TeamForgeObjectIdentity.TryResolveGameObject(deletedObjectId, out var back))
                 {
@@ -486,7 +497,7 @@ namespace EunSung.TeamForge
                     completed.SceneId,
                     completed.ObjectId);
             }
-            SetOrdinaryStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
+            SetStatus($"Hierarchy synchronized at revision {message.serverRevision}: {message.kind}.");
             if (!_scanScheduled && ownPending && LastLook.CanGoOn(message, isRenewal)) LastLook.GoesOn = true;
             else if (ownPending || !isWritten || !LastLook.WaitsAfterTeammate()) _scanScheduled = true;
             RaiseChanged();
@@ -677,6 +688,8 @@ namespace EunSung.TeamForge
             }
         }
 
+        private const string TakenBack = "방금 바꾼 것 하나를 공유하지 못해서 원래대로 되돌렸어요. 자세한 이유는 고급 창에 있어요.";
+
         private static void RevertLastLocalHierarchyChange(TeamForgePendingHierarchyOperation pending, string reason)
         {
             try
@@ -692,7 +705,7 @@ namespace EunSung.TeamForge
                 }
                 SetStatus(
                     $"Local {pending.Kind} was rejected ({reason}) and its authoritative target was restored. " +
-                    "Review the authoritative Hierarchy before retrying.");
+                    "Review the authoritative Hierarchy before retrying.", TakenBack);
             }
             catch (Exception exception)
             {

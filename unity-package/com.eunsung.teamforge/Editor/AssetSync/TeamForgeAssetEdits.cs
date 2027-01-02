@@ -25,7 +25,7 @@ namespace EunSung.TeamForge
             EditorUtility.IsPersistent(asset) && (asset.hideFlags & (HideFlags.NotEditable | HideFlags.DontSaveInEditor)) == 0 &&
             AssetDatabase.GetAssetPath(asset) is { } path && path.StartsWith("Assets/", StringComparison.Ordinal) && !AssetDatabase.IsForeignAsset(asset) &&
             // A Timeline, or a script in an Animator Controller, changes with its file.
-            !TeamForgeNewAssets.IsWhole(path);
+            !TeamForgeNewAssets.IsWhole(path) && !TeamForgeFontAssets.IsBaked(asset);
 
         // Null when it has more values than can be shared.
         internal static Dictionary<string, TeamForgePropertyValue> Read(Object asset) =>
@@ -50,12 +50,14 @@ namespace EunSung.TeamForge
         // What cannot be written here stays as it is and is returned by path with the reason.
         internal static Dictionary<string, string> Write(Object asset, IReadOnlyList<TeamForgeComponentValueDto> values)
         {
+            var drawing = TeamForgeFontAssets.Is(asset) ? TeamForgeFontAssets.DrawingOf(asset) : null;
             var refused = asset is Material material
                 ? TeamForgeMaterialValues.Write(material, values)
                 : TeamForgeLayerNames.Is(asset) ? TeamForgeLayerNames.Write(asset, values)
                 : TeamForgeProjectSettings.Is(asset) ? TeamForgeProjectSettings.Write(asset, values)
                 : asset is LightmapSettings ? TeamForgeSceneEnvironment.WriteLighting(values) : TeamForgeComponentProperties.Write(asset, values, null);
             if (refused.Count == values.Count) return refused;
+            if (drawing != null) TeamForgeFontAssets.DrawAgain(asset, drawing);
             if (TeamForgeSceneEnvironment.Is(asset)) TeamForgeSceneEnvironment.AfterWrite();
             else EditorUtility.SetDirty(asset);
             return refused;

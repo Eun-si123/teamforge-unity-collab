@@ -249,6 +249,7 @@ namespace EunSung.TeamForge
                 SceneName = presenceScene.IsValid() ? TrimPrintable(presenceScene.name, 128) : string.Empty,
                 SelectedObjectId = selectedObjectId,
                 SelectedObjectName = selectedObjectName,
+                SelectedAsset = TeamForgeProjectMarks.OpenAsset(),
                 Activity = EditorApplication.isPlayingOrWillChangePlaymode
                     ? "Play Mode"
                     : selected != null ? "Selecting" : "Viewing",
@@ -280,6 +281,7 @@ namespace EunSung.TeamForge
                 left.SceneName != right.SceneName ||
                 left.SelectedObjectId != right.SelectedObjectId ||
                 left.SelectedObjectName != right.SelectedObjectName ||
+                left.SelectedAsset != right.SelectedAsset ||
                 left.Activity != right.Activity ||
                 left.HasSceneView != right.HasSceneView ||
                 left.CameraOrthographic != right.CameraOrthographic)
@@ -494,6 +496,7 @@ namespace EunSung.TeamForge
             public string SceneName;
             public string SelectedObjectId;
             public string SelectedObjectName;
+            public string SelectedAsset;
             public bool HasSceneView;
             public Vector3 CameraPosition;
             public Quaternion CameraRotation;
@@ -514,6 +517,7 @@ namespace EunSung.TeamForge
                     sceneName = SceneName,
                     selectedObjectId = SelectedObjectId,
                     selectedObjectName = SelectedObjectName,
+                    selectedAsset = SelectedAsset,
                     hasSceneView = HasSceneView,
                     cameraPosition = FromVector3(CameraPosition),
                     cameraRotation = FromQuaternion(CameraRotation),

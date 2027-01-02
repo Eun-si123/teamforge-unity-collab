@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAXIMUM_FILE_BYTES, hasLiveAssetReference, isAssetPath, isReplacedList, replacedHashes, textOf } from "./asset-files.mjs";
+import { MAXIMUM_FILE_BYTES, hasLiveAssetReference, isAssetPath, isReplacedList, noteWithdrawn, replacedHashes, textOf, versionsBefore } from "./asset-files.mjs";
 import { validateEnvelope, validateText } from "./protocol.mjs";
 
 // Images, sounds, videos, models, fonts, Sprite Atlases, text and shaders someone puts into the Project
@@ -76,6 +76,8 @@ const KINDS = [
   { path: /\.spriteatlas$/i, importer: "NativeFormatImporter", isKind: isAtlas },
   // Lines of plain text, with nothing they have to begin with.
   { path: /\.(?:obj|dae)$/i, importer: "ModelImporter", isKind: isPlainText },
+  // The colors and pictures of an .obj.
+  { path: /\.mtl$/i, importer: "DefaultImporter", isKind: isPlainText },
   { path: /\.asset$/i, importer: "NativeFormatImporter", isKind: isData },
   { path: /\.[to]tf$/i, importer: "TrueTypeFontImporter", isKind: startsWith("\0\x01\0\0", "true", "OTTO", "ttcf") },
   // Whatever is in these is only read, by the Project's own scripts or for the graphics card.
@@ -88,6 +90,8 @@ const KINDS = [
   { path: /\.uxml$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(13804, "0000000000000000e000000000000000", 0)] },
   { path: /\.uss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12385, "0000000000000000e000000000000000", 0)] },
   { path: /\.tss$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12388, "0000000000000000e000000000000000", 0)] },
+  // Unity reads this one itself since 6.3.
+  { path: /\.svg$/i, importer: SCRIPTED, isKind: isAny, settings: [madeBy(12408, "0000000000000000e000000000000000", 0)] },
   // Drawn in layers, for the 2D packages, which make a Prefab of the Sprites in one.
   { path: /\.ase(?:prite)?$/i, importer: SCRIPTED, isKind: head => startsWith("\xe0\xa5")(head.subarray(4)), settings: [madeBy(11500000, "62a9f0aa5b59740cfbadc7e5f9823bb0", 3)] },
   { path: /\.psb$/i, importer: SCRIPTED, isKind: startsWith("8BPS\0\x02"), settings: [madeBy(11500000, "b2a9591990af98743ba3ff7cf1000886", 3)] },
@@ -194,11 +198,14 @@ export function assetMediaOutcome(session, message, { maxAssetMediaFileBytes, ma
     // A local deletion cannot retire a texture, model or other data still
     // needed by a live edit. Keep the existing withdrawal policy for code.
     if (!isCode(prior) && hasLiveAssetReference(session, message.asset)) return "kept";
-    if (commit) put(session, message.asset, prior, null);
+    if (commit) {
+      put(session, message.asset, prior, null);
+      noteWithdrawn(session, message.asset, prior, assetMediaHash(prior));
+    }
     return "removed";
   }
   const by = isCode(message) ? session.members.get(message.userId)?.presence.displayName : undefined;
-  let file = copyOf({ ...message, by, replaces: message.changedFrom ? [message.changedFrom] : undefined });
+  let file = copyOf({ ...message, by, replaces: versionsBefore(session, message.asset, message.changedFrom) });
   if (prior) {
     const was = assetMediaHash(prior);
     if (assetMediaHash(message) === was) return session.mediaStore.has(prior.sha256, prior.size) ? "kept" : "wanted";

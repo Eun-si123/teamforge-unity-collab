@@ -37,6 +37,35 @@ namespace EunSung.TeamForge.Tests
             finally { Object.DestroyImmediate(canvas.gameObject); }
         }
 
+        // A teammate's Game view has another size, and so have the places that their Layout Group gives.
+        [Test]
+        public void WhatALayoutGroupPlacesStaysWhereTheGroupOfThisEditorPutsIt()
+        {
+            var canvas = new GameObject("Canvas", typeof(Canvas));
+            try
+            {
+                canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+                var group = new GameObject("Group", typeof(RectTransform), System.Type.GetType("UnityEngine.UI.VerticalLayoutGroup, UnityEngine.UI", true));
+                group.transform.SetParent(canvas.transform, false);
+                ((RectTransform)group.transform).sizeDelta = new Vector2(300f, 200f);
+                var parts = new RectTransform[3];
+                for (var index = 0; index < parts.Length; index++)
+                {
+                    parts[index] = (RectTransform)new GameObject("Part " + index, typeof(RectTransform)).transform;
+                    parts[index].SetParent(group.transform, false);
+                }
+                Canvas.ForceUpdateCanvases();
+                Assume.That(parts[1].drivenByObject, Is.Not.Null);
+                var here = parts[1].anchoredPosition;
+                var theirs = TeamForgeTransformState.Capture(parts[1]);
+                theirs.AnchoredPosition += new Vector3(40f, -25f, 0f);
+                theirs.WritePose(parts[1]);
+                Canvas.ForceUpdateCanvases();
+                Assert.That(Vector2.Distance(parts[1].anchoredPosition, here), Is.LessThan(0.01f));
+            }
+            finally { Object.DestroyImmediate(canvas); }
+        }
+
         [Test]
         public void CaptureKeepsTheLayoutOfAUiObjectAndNotOfAPlainOne()
         {

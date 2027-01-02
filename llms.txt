@@ -6,7 +6,7 @@ This is the v2-compatible discovery index for the TeamForge GitHub Pages project
 
 Retrieval and evidence contract: use current source plus tests for implementation facts, `STATUS` for current capability and release readiness, `release-contract.json` for exact current runtime/protocol/release identity, and the exact Release filename plus SHA-256 for packaged byte identity. Do not treat roadmap or historical notes as implemented behavior.
 
-Current source contract: product `0.5.1`, release ID `0.5.1-wp5.1-path-resilience`, state `FIELD_BLOCKED`. Current `main` can be newer than the latest published packaged candidate while remaining in the same product/release lineage.
+Current source contract: product `0.5.1`, release ID `0.5.1-wp5.1-path-resilience`, state `FIELD_BLOCKED`. Current `main` can be newer than the latest published packaged candidate while remaining in the same product/release lineage. TeamForge is an experimental preview; test with a disposable project copy or verified backup. Check the selected packaged candidate and supported workflows in STATUS before installing.
 
 `P2P` currently means direct Project Peer payload transfer. It does not imply automatic discovery, WebRTC/ICE/STUN/TURN, relay transport, or automatic Internet NAT traversal.
 
@@ -15,6 +15,8 @@ Current source contract: product `0.5.1`, release ID `0.5.1-wp5.1-path-resilienc
 - [Project overview](https://eun-si123.github.io/teamforge-unity-collab/index.md): Human-oriented project overview mirrored as clean Markdown.
 - [Current status](https://eun-si123.github.io/teamforge-unity-collab/status/index.md): Current capabilities, validation state, limitations, source-versus-package boundary, blockers, and release readiness.
 - [How TeamForge works](https://eun-si123.github.io/teamforge-unity-collab/how-it-works/index.md): End-to-end Host, Guest, direct project transfer, realtime authority, reconnect, and recovery flow. Canonical source: `docs/HOW_IT_WORKS.md`.
+- [Compatibility](https://eun-si123.github.io/teamforge-unity-collab/compatibility/index.md): Supported and unverified Unity versions, platforms, network requirements, and actual validation scope.
+- [Published release candidates](https://github.com/Eun-si123/teamforge-unity-collab/releases): Select the actual test package using the current status and exact release notes; do not infer package features from newer main.
 - [Release contract](https://eun-si123.github.io/teamforge-unity-collab/release-contract.json): Exact current product, release, runtime, protocol, and target identity.
 - [Project metadata](https://eun-si123.github.io/teamforge-unity-collab/project.json): Generated Pages snapshot metadata, source commit, and discovery routes.
 - [Repository manifest](https://eun-si123.github.io/teamforge-unity-collab/repository-manifest.json): Exhaustive git-tracked file inventory for the exact Pages source commit.
@@ -34,13 +36,14 @@ Current source contract: product `0.5.1`, release ID `0.5.1-wp5.1-path-resilienc
 - [Unity Editor package](https://eun-si123.github.io/teamforge-unity-collab/modules/unity-package.txt): Unity Editor client, collaboration services, Host UX, and Editor tests.
 - [Realtime coordination server](https://eun-si123.github.io/teamforge-unity-collab/modules/server.txt): Authoritative realtime/session coordination and signed Project metadata coordination.
 - [Project Peer](https://eun-si123.github.io/teamforge-unity-collab/modules/project-peer.txt): Direct Project Transfer v1, Host/Guest orchestration, trust, and activation backend.
-- [Windows Guest Launcher](https://eun-si123.github.io/teamforge-unity-collab/modules/launcher.txt): Guest Launcher, bundled runtime verification, diagnostics, trust UX, and Unity handoff.
+- [Windows Launcher](https://eun-si123.github.io/teamforge-unity-collab/modules/launcher.txt): Host project setup and Guest transfer/open workflows in current source, including package verification, diagnostics, trust UX, and Unity handoff. Refer to current status for packaged availability.
 
 ## Localized documentation
 
 - [한국어 프로젝트 개요](https://eun-si123.github.io/teamforge-unity-collab/ko/index.md): Maintained Korean project overview.
 - [한국어 현재 상태](https://eun-si123.github.io/teamforge-unity-collab/ko/status/index.md): Maintained Korean current-status document.
 - [한국어 작동 방식](https://eun-si123.github.io/teamforge-unity-collab/ko/how-it-works/index.md): Maintained Korean end-to-end explanation.
+- [한국어 호환성](https://eun-si123.github.io/teamforge-unity-collab/ko/compatibility/index.md): Korean compatibility guidance; check translation freshness against the canonical English source.
 - [Korean roadmap](https://eun-si123.github.io/teamforge-unity-collab/roadmap.ko.txt): Korean roadmap mirror; plans are not implementation or release promises.
 
 ## History and planning

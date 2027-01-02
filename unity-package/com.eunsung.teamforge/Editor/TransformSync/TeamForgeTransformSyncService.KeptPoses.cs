@@ -24,7 +24,8 @@ namespace EunSung.TeamForge
             internal static readonly HashSet<GameObject> Moved = new HashSet<GameObject>();
             internal static double NextLookAt, NextStartAt;
             // When the connection ended: poses it had not answered, which the
-            // Session may have, and objects whose pose waited for a decision.
+            // Session may have, until the Hierarchy is brought together with
+            // it, and objects whose pose waited for a decision.
             internal static readonly Dictionary<string, List<TeamForgeTransformState>> Unanswered =
                 new Dictionary<string, List<TeamForgeTransformState>>(StringComparer.Ordinal);
             internal static readonly HashSet<string> Undecided = new HashSet<string>(StringComparer.Ordinal);
@@ -37,6 +38,8 @@ namespace EunSung.TeamForge
             internal const int EnoughWaiting = 8 * ItemsPerRateUnit;
             internal static bool IsIdle => Waiting.Count == 0 && Moved.Count == 0 && !Array.Exists(Sending, target => target.Object != null);
         }
+
+        internal static bool HasDraftOf(string sceneId, string objectId) => _transformRecovery.Count > 0 && HasRecoveryReview(sceneId, objectId);
 
         internal static bool HasMovesToSend => !KeptPoses.IsIdle;
 
@@ -51,16 +54,46 @@ namespace EunSung.TeamForge
             KeptPoses.NotBefore = 0;
             foreach (var target in TrackedTargetSnapshot()) target.KeptPose = false;
             if (!_recoverySnapshotReady) return; // Nothing newer than at the last end.
-            KeptPoses.Unanswered.Clear();
             KeptPoses.Undecided.Clear();
             KeptPoses.Undecided.UnionWith(ProtectedConflictKeys);
             foreach (var pending in PendingOperationByRequestId.Values)
+                if (pending.Desired != null) NoteUnanswered(ObjectKey(pending.SceneId, pending.ObjectId), pending.Desired);
+        }
+
+        private static void NoteUnanswered(string key, TeamForgeTransformState pose)
+        {
+            if (!KeptPoses.Unanswered.TryGetValue(key, out var poses)) KeptPoses.Unanswered.Add(key, poses = new List<TeamForgeTransformState>());
+            poses.Add(pose);
+        }
+
+        // The Hierarchy is as the Session has it, so these are in it or never got there.
+        internal static void ForgetUnanswered() => KeptPoses.Unanswered.Clear();
+
+        [Serializable]
+        internal sealed class UnansweredPose
+        {
+            public string key;
+            public TeamForgeTransformState pose;
+        }
+
+        // For what is written down when scripts compile or a Scene is saved.
+        internal static List<UnansweredPose> UnansweredPoses
+        {
+            get
             {
-                if (pending.Desired == null) continue;
-                var key = ObjectKey(pending.SceneId, pending.ObjectId);
-                if (!KeptPoses.Unanswered.TryGetValue(key, out var poses)) KeptPoses.Unanswered.Add(key, poses = new List<TeamForgeTransformState>());
-                poses.Add(pending.Desired);
+                var unanswered = new List<UnansweredPose>();
+                foreach (var pair in KeptPoses.Unanswered)
+                    foreach (var pose in pair.Value) unanswered.Add(new UnansweredPose { key = pair.Key, pose = pose });
+                foreach (var pending in PendingOperationByRequestId.Values)
+                    if (pending.Desired != null) unanswered.Add(new UnansweredPose { key = ObjectKey(pending.SceneId, pending.ObjectId), pose = pending.Desired });
+                return unanswered;
             }
+        }
+
+        internal static void RestoreUnanswered(List<UnansweredPose> kept)
+        {
+            // An earlier version wrote none down.
+            if (kept != null) foreach (var one in kept) NoteUnanswered(one.key, one.pose);
         }
 
         // Compiling forgets these, and nobody should lose the choice by that.
@@ -87,11 +120,13 @@ namespace EunSung.TeamForge
         internal static void ShareKeptPose(TeamForgeHierarchyState shared, GameObject target)
         {
             // The draft kept when the connection ended has nothing to be
-            // compared with: the shared pose did not change.
+            // compared with: the shared pose did not change. Left there, it
+            // would hold back every later move.
             if (TryRecoveryScope(out var scope) && !_transformRecovery.Remove(
                     TeamForgeTransformRecoveryStore.TargetKey(scope.Key, shared.SceneId, shared.ObjectId), out var error))
                 TeamForgeDiagnostics.Warning(error);
             var pose = TeamForgeHierarchySyncService.SharedPoseFor(shared, target);
+            if (pose.ApproximatelyEquals(OwnPose(target, pose))) return;
             KeptPoses.Waiting[ObjectKey(shared.SceneId, shared.ObjectId)] = (target, pose);
             if (!(TargetFor(target) is { } selected)) return;
             using (FocusOn(selected))
@@ -198,6 +233,13 @@ namespace EunSung.TeamForge
             return Authority.Locks.TryGet(sceneId, objectId, out var held) && held.ownerConnectionId != Authority.ConnectionId;
         }
 
+        // Deselected before its lock came, or before it could be sent.
+        private static void NoteUnsentMove()
+        {
+            if (_wasConnected && !PlayModeActive && !IsSendingKeptPose && _selectedObject != null && _lastObservedState != null &&
+                !_lastObservedState.ApproximatelyEquals(OwnPose())) KeptPoses.Moved.Add(_selectedObject);
+        }
+
         private static void WaitWithKeptPose()
         {
             var (target, shared, key) = (_selectedObject, _lastConfirmedState ?? _lastObservedState, ObjectKey(_selectedSceneId, _selectedObjectId));
@@ -214,7 +256,8 @@ namespace EunSung.TeamForge
                 {
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var change);
-                        if (TeamForgeHierarchySyncService.ObjectOf(change) is Transform moved) KeptPoses.Moved.Add(moved.gameObject);
+                        // A Canvas that goes into the world keeps the size and place that this Editor's Game view gave it.
+                        if (TeamForgeHierarchySyncService.ObjectOf(change) is Component moved && (moved is Transform || moved is Canvas)) KeptPoses.Moved.Add(moved.gameObject);
                         break;
                     case ObjectChangeKind.ChangeGameObjectStructure:
                         // Its first UI Component gives it a layout, and not always the same one:
@@ -260,7 +303,14 @@ namespace EunSung.TeamForge
             var pose = OwnPose(target, before);
             // What needs a decision keeps its draft.
             if (before.ApproximatelyEquals(pose) || ProtectedConflictKeys.Contains(key) ||
-                RecoverableTransformConflicts.IsKeepingLocal(shared.SceneId, shared.ObjectId) || HasRecoveryReview(shared.SceneId, shared.ObjectId)) return true;
+                RecoverableTransformConflicts.IsKeepingLocal(shared.SceneId, shared.ObjectId)) return true;
+            if (HasRecoveryReview(shared.SceneId, shared.ObjectId))
+            {
+                TeamForgeAssetEditService.Notice(TeamForgeTransformRecoveryStore.NoticeOf(shared.SceneId, shared.ObjectId),
+                    $"'{target.name}' is not shared: an earlier move of it never reached teammates and waits for you in Window → TeamForge → Session Recovery.",
+                    $"'{target.name}'은(는) 공유되지 않고 있어요. 전에 옮겼다가 팀원에게 못 보낸 위치가 남아 있어요. Window → TeamForge → Session Recovery에서 그 위치로 옮기거나 그 기록을 버리면 다시 공유돼요.");
+                return true;
+            }
             if (TargetFor(target) is { } tracked)
             {
                 // Moved and selected in one step, so tracking took it for the shared pose.

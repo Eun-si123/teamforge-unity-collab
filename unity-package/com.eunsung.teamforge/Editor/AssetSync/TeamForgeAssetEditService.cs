@@ -794,7 +794,7 @@ namespace EunSung.TeamForge
             var isLayers = edit.asset == TeamForgeLayerNames.Reference;
             var isSettings = isLayers || TeamForgeProjectSettings.IsReference(edit.asset);
             if (isSettings) NoteUnseen(edit.asset);
-            var now = (isSettings || TeamForgeAssetEdits.IsShareable(asset)) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == TeamForgeScriptClasses.NowCalled(edit.assetType)
+            var now = (isSettings || TeamForgeAssetEdits.IsShareable(asset) || TeamForgeFontAssets.Is(asset)) && TeamForgeComponentProperties.TypeNameOf(asset.GetType()) == TeamForgeScriptClasses.NowCalled(edit.assetType)
                 ? TeamForgeAssetEdits.Read(asset) : null;
             if (now == null)
             {
@@ -893,7 +893,7 @@ namespace EunSung.TeamForge
                     break;
                 }
             }
-            else if (!Waiting.ContainsKey(edit.asset) && Notices.Remove("theirs " + edit.asset)) TeamForgeDifferences.Remove("theirs " + edit.asset);
+            else if (!Waiting.ContainsKey(edit.asset)) TakeBack("theirs " + edit.asset);
             SceneView.RepaintAll();
         }
 
@@ -928,6 +928,12 @@ namespace EunSung.TeamForge
         internal static void Notice(string reference, string english, string korean, string listedAs = null)
         {
             if (Notices.Add(reference)) TeamForgeDifferences.Warn(listedAs ?? reference, english, korean);
+        }
+
+        // It is settled, and is said again when it happens again.
+        internal static void TakeBack(string reference)
+        {
+            if (Notices.Remove(reference)) TeamForgeDifferences.Remove(reference);
         }
 
         private static Dictionary<string, TeamForgeComponentValueDto> ByPath(IEnumerable<TeamForgeComponentValueDto> values)

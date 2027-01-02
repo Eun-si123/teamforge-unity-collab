@@ -259,6 +259,55 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A teammate put something in the deleted one just then, so its deletion is refused
+        // once, and the Session still has it when it looks at what is new. Unity can give that
+        // the number of the deleted one, also after a save. It does not each time, so the log
+        // says what it gave.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsNewIsNotWhatWasDeletedJustBefore()
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                for (var index = 0; index < 3; index++) new GameObject("Lamp " + index);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-number-of-another");
+                var scene = GameObject.Find("Rock").scene;
+                yield return Until(() => SharedRow(GameObject.Find("Lamp 2")) != null && teammate.Rows.Count == 4, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
+                for (var index = 0; index < 3; index++)
+                {
+                    var lampId = SharedRow(GameObject.Find("Lamp " + index)).ObjectId;
+                    live.Paused = true;
+                    teammate.Create("Inside " + index, lampId);
+                    yield return Until(() => teammate.IsAnswered, "the teammate's object");
+                    Undo.IncrementCurrentGroup();
+                    Undo.DestroyObjectImmediate(GameObject.Find("Lamp " + index));
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    var mine = new GameObject("Mine " + index);
+                    Undo.RegisterCreatedObjectUndo(mine, "Create");
+                    Debug.Log($"For Unity it is {GlobalObjectId.GetGlobalObjectIdSlow(mine)}, and the deleted one was {lampId}.");
+                    for (var frame = 0; frame < 5; frame++) yield return null;
+                    live.Paused = false;
+                    yield return Until(() => teammate.Rows.Values.Any(row => row.name == mine.name), "the new object to be shared");
+                    yield return Until(() => !teammate.Rows.ContainsKey(lampId), "the deletion to be shared");
+                    yield return live.UntilSameAsServer(scene);
+                    Assert.That(teammate.Rows.Values.Count(row => row.name == mine.name), Is.EqualTo(1));
+                    Assert.That(teammate.Rows[SharedRow(mine).ObjectId].name, Is.EqualTo(mine.name));
+                }
+                Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-number-of-another");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
+                yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
+                Assert.That(Enumerable.Range(0, 3).All(index => GameObject.Find("Lamp " + index) == null && GameObject.Find("Mine " + index) != null), Is.True);
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // The file says that this was changed while disconnected. It was shared since.
         [UnityTest]
         public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
@@ -614,6 +663,68 @@ namespace EunSung.TeamForge.Tests
                 renderer.flipY = true;
                 yield return Until(() => Shared("Jar", "SpriteRenderer").values.Any(value => value.path == "m_FlipY" && value.value == "1") && teammate.IsAnswered,
                     "what was changed as it was opened again");
+                yield return live.UntilSameAsServer(cave);
+                Assert.That(teammate.Refusals, Is.Empty);
+                EditorSceneManager.CloseScene(cave, true);
+                AssetDatabase.DeleteAsset(cavePath);
+            }
+        }
+
+        // It was turned as the connection ended, and the Scene is closed before that could be sent.
+        [UnityTest]
+        public IEnumerator RealServer_ATurnJustBeforeADropIsSharedWhenItsSceneIsClosedRightAfter()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-turned-at-drop");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var cavePath = $"{live.Folder}/Cave.unity";
+                var cave = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                SceneManager.MoveGameObjectToScene(new GameObject("Jar"), cave);
+                Assert.That(EditorSceneManager.SaveScene(cave, cavePath), Is.True);
+                yield return Until(() => SharedRow(GameObject.Find("Jar")) != null && teammate.IsAnswered, "the second Scene to be shared");
+                var id = SharedRow(GameObject.Find("Jar")).ObjectId;
+                var turn = 0;
+                foreach (var isAnswered in new[] { true, false })
+                    // At -1 the next connection ends too, when it has told where everything is and not yet what there is.
+                    // At -2 the Scene stays open.
+                    foreach (var frames in new[] { 0, 2, 8, 30, -1, -2 })
+                    {
+                        var what = $"{(isAnswered ? "answered" : "unanswered")}, closed after {frames} frames";
+                        turn++;
+                        var jar = GameObject.Find("Jar").transform;
+                        Undo.RecordObject(jar, "Move");
+                        jar.localPosition = new Vector3(0f, 0f, turn);
+                        Undo.FlushUndoRecordObjects();
+                        yield return Until(() => Mathf.Abs(teammate.Rows[id].localPosition.z - turn) < 0.01f, "the move, " + what);
+                        // The teammate has it at once, and the answer to this Editor takes its time.
+                        if (isAnswered) yield return Until(() => !TeamForgeTransformSyncService.HasMovesToSend, "the answer, " + what);
+                        Undo.RecordObject(jar, "Turn");
+                        jar.localRotation = Quaternion.Euler(0f, turn * 20f, 0f);
+                        Undo.FlushUndoRecordObjects();
+                        yield return null;
+                        Assert.That(TeamForgeTransformSyncService.HasMovesToSend, Is.True, what);
+                        yield return live.Drop();
+                        if (frames < 0) live.BreaksBefore = "hierarchy_snapshot";
+                        yield return live.Connect("ci-turned-at-drop");
+                        for (var frame = 0; frame < frames; frame++) yield return null;
+                        if (frames < 0) yield return Until(() => TeamForgeConnectionService.State != TeamForgeConnectionState.Connected, "the second drop, " + what);
+                        if (frames != -2)
+                        {
+                            Assert.That(EditorSceneManager.SaveScene(cave), Is.True);
+                            Assert.That(EditorSceneManager.CloseScene(cave, true), Is.True);
+                            for (var end = EditorApplication.timeSinceStartup + 0.3; EditorApplication.timeSinceStartup < end;) yield return null;
+                            cave = EditorSceneManager.OpenScene(cavePath, OpenSceneMode.Additive);
+                        }
+                        live.BreaksBefore = null;
+                        if (frames < 0 && TeamForgeConnectionService.State != TeamForgeConnectionState.Connected) yield return live.Connect("ci-turned-at-drop");
+                        yield return Until(() => teammate.Rows[id].localRotation is var now &&
+                            Quaternion.Angle(new Quaternion(now.x, now.y, now.z, now.w), Quaternion.Euler(0f, turn * 20f, 0f)) < 0.1f, "the turn, " + what);
+                        yield return Until(() => !TeamForgeTransformSyncService.HasMovesToSend && teammate.IsAnswered, "everything to be sent, " + what);
+                        Assert.That(Quaternion.Angle(GameObject.Find("Jar").transform.localRotation, Quaternion.Euler(0f, turn * 20f, 0f)), Is.LessThan(0.1f), what);
+                    }
                 yield return live.UntilSameAsServer(cave);
                 Assert.That(teammate.Refusals, Is.Empty);
                 EditorSceneManager.CloseScene(cave, true);

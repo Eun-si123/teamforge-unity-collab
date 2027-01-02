@@ -83,7 +83,7 @@ namespace EunSung.TeamForge
                 if (!TryCaptureAllLoadedScenes(false, out ByScene, out Objects, out var error))
                 {
                     Clear();
-                    SetStatus(error);
+                    SetStatus(error, "지금 바꾸는 것을 아직 공유하지 못하고 있어요. 자세한 이유는 고급 창에 있어요.");
                     return false;
                 }
                 IsAsFound = true;

@@ -99,6 +99,25 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(File.ReadAllBytes(takenPath), Is.EqualTo(Image(8, 21)));
                 Assert.That(AssetDatabase.IsValidFolder(newFolder), Is.True, "The teammate has it still, although it is empty.");
 
+                // The same for a new one, until the file that is there leaves.
+                var secondPath = NewFile("Second.txt", new byte[] { 65 });
+                var secondGuid = AssetDatabase.AssetPathToGUID(secondPath);
+                yield return Until(() => teammate.ContentsOf(secondGuid) != null, "the second file");
+                var newGuid = Guid.NewGuid().ToString("N");
+                teammate.MakeMedia(newGuid, secondPath, new byte[] { 66 }, TeamForgeMediaFiles.ReadMeta(secondPath).Replace(secondGuid, newGuid));
+                yield return Until(() => PlaceOf(newGuid) == secondPath.Insert(secondPath.LastIndexOf('.'), " 1"), "the new file beside the other");
+                bool IsListed() => System.Linq.Enumerable.Any(TeamForgeDifferences.Items, item => item.english.Contains(secondPath));
+                Assert.That(IsListed(), Is.True);
+                heard = teammate.MovesHeard;
+                Assert.That(AssetDatabase.MoveAsset(secondPath, live.Folder + "/Second mine.txt"), Is.Empty);
+                yield return Until(() => PlaceOf(newGuid) == secondPath, "the new file at its place");
+                Assert.That(File.ReadAllBytes(secondPath), Is.EqualTo(new byte[] { 66 }));
+                yield return Until(() => SharedPlaceOf(secondGuid) == live.Folder + "/Second mine.txt" && !IsListed(), "the other one's new name");
+                for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                Assert.That(teammate.MovesHeard, Is.EqualTo(heard + 1), "Teammates have the new one there already.");
+                Assert.That(teammate.Moves.ContainsKey(newGuid), Is.False);
+                foreach (var guid in new[] { secondGuid, newGuid }) AssetDatabase.DeleteAsset(PlaceOf(guid));
+
                 // Both go on while the connection is gone.
                 yield return live.Drop();
                 var minePath = live.Folder + "/Mine.anim";
@@ -123,6 +142,8 @@ namespace EunSung.TeamForge.Tests
                 for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                 Assert.That(PlaceOf(imageGuid), Is.EqualTo(takenPath.Insert(takenPath.LastIndexOf('.'), " 1")), "It does not get another number.");
                 Assert.That((teammate.Files.Count, teammate.MovesHeard), Is.EqualTo((files, heard)));
+                Assert.That(AssetDatabase.DeleteAsset(takenPath), Is.True);
+                yield return Until(() => PlaceOf(imageGuid) == takenPath, "the image at its place, which is free now");
                 Assert.That(teammate.Refusals, Is.Empty);
                 foreach (var guid in new[] { paintGuid, clipGuid, imageGuid, takenGuid }) AssetDatabase.DeleteAsset(PlaceOf(guid));
                 foreach (var folder in new[] { newFolder, theirFolder }) AssetDatabase.DeleteAsset(folder);
@@ -191,6 +212,42 @@ namespace EunSung.TeamForge.Tests
                 AssetDatabase.DeleteAsset(stages);
                 Assert.That(AssetDatabase.MoveAsset(newHome, homePath), Is.Empty);
                 AssetDatabase.DeleteAsset(live.Folder + "/Cavern.unity");
+            }
+        }
+
+        // The files of a large Project are read little by little after joining, and nobody waits for that.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsSavedRightAfterJoiningReachesEveryone()
+        {
+            const int Count = 40;
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Ground");
+                for (var index = 0; index < Count; index++) AssetDatabase.CreateAsset(new AnimationClip { frameRate = 60f }, $"{TemporaryFolder}/Early {index}.anim");
+                AssetDatabase.CreateAsset(new TerrainData { size = new Vector3(10f, 5f, 10f) }, TemporaryFolder + "/Early hills.asset");
+            }))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-early");
+                yield return Until(() => TeamForgeNewAssets.IsFollowing, "the Session's files");
+                Debug.Log($"All files were read before the first change: {TeamForgeNewAssets.HasReadAll}");
+                for (var index = 0; index < Count; index++)
+                {
+                    var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>($"{live.Folder}/Early {index}.anim");
+                    clip.frameRate = 24f;
+                    EditorUtility.SetDirty(clip);
+                }
+                var hills = AssetDatabase.LoadAssetAtPath<TerrainData>(live.Folder + "/Early hills.asset");
+                hills.size = new Vector3(20f, 5f, 20f);
+                EditorUtility.SetDirty(hills);
+                AssetDatabase.SaveAssets();
+                yield return Until(() => teammate.Files.Where(file => TeamForgeNewAssets.Unpack(file.data).Contains("m_SampleRate: 24")).Select(file => file.asset).Distinct().Count() == Count,
+                    "the clips");
+                yield return Until(() => teammate.ContentsOf(AssetDatabase.AssetPathToGUID(live.Folder + "/Early hills.asset")) != null, "the Terrain");
+                yield return Until(() => !TeamForgeNewAssets.HasUnsent, "nothing left to send");
+                for (var index = 0; index < Count; index++) AssetDatabase.DeleteAsset($"{live.Folder}/Early {index}.anim");
+                AssetDatabase.DeleteAsset(live.Folder + "/Early hills.asset");
             }
         }
 
