@@ -340,8 +340,22 @@ namespace EunSung.TeamForge
                 TeamForgeTeammateNews.Tell(isKorean ? "Play Mode를 끝낸 뒤 다시 눌러 주세요." : "Press it again after Play Mode.");
                 return;
             }
+            var shown = offers.ToArray();
+            if (shown.Length == 0) return;
+            // A Package Manager change or a newer teammate message can arrive
+            // before the next UI refresh. Consent only covers the actual offer shown.
+            if (_known != null) Look();
+            if (_known == null || shown.Any(offer => !Packages.TryGetValue(offer.Name, out var package) ||
+                !SameChoice(offer, OfferOf(package))))
+            {
+                _nextCheck = 0;
+                Refresh();
+                TeamForgeTeammateNews.Tell(isKorean ? "패키지 변경 내용이 달라졌어요. 목록을 다시 확인해 주세요."
+                    : "Package information changed. Review the updated list before applying.");
+                return;
+            }
             var (added, removed) = (new List<string>(), new List<string>());
-            foreach (var offer in offers)
+            foreach (var offer in shown)
                 if (offer.Version.Length == 0) removed.Add(offer.Name);
                 else added.Add(offer.Name.StartsWith(ModulePrefix, StringComparison.Ordinal) ? offer.Name : KeyOf(offer));
             if (added.Count + removed.Count == 0) return;
@@ -365,10 +379,14 @@ namespace EunSung.TeamForge
                 : $"Unity could not change the packages: {reason} Install them in the Package Manager, or ask the Host to upload the Project again.", true);
         }
 
+        private static bool SameChoice(Offer shown, Offer current) => current != null &&
+            shown.Name == current.Name && shown.Version == current.Version && shown.Here == current.Here &&
+            shown.HereIsIndirect == current.HereIsIndirect && shown.By == current.By;
+
         private static bool IsSame(List<Offer> offers)
         {
             if (offers.Count != Offers.Count) return false;
-            for (var index = 0; index < offers.Count; index++) if (Describe(offers[index], false) != Describe(Offers[index], false)) return false;
+            for (var index = 0; index < offers.Count; index++) if (!SameChoice(Offers[index], offers[index])) return false;
             return true;
         }
     }

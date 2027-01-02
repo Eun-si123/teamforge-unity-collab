@@ -135,6 +135,54 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        public IEnumerator RealServer_PackageConsentIsRefreshedWhenTheProjectOrOfferChanges()
+        {
+            const string owned = "com.example.owned";
+            const string other = "com.example.other";
+            var installed = new Dictionary<string, TeamForgeSharedPackages.Installed>
+                { [owned] = FromRegistry("1.0.0") };
+            var asked = new List<string>();
+            var (read, apply) = (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply);
+            TeamForgeSharedPackages.Read = () => new Dictionary<string, TeamForgeSharedPackages.Installed>(installed);
+            TeamForgeSharedPackages.Apply = (added, removed) => asked.Add(string.Join(" ", added) + " | " + string.Join(" ", removed));
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-package-fresh-consent");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                    teammate.ChangePackages((owned, "2.0.0"), (other, "2.0.0"));
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 2, "both offers");
+                    var shown = new List<TeamForgeSharedPackages.Offer>(TeamForgeSharedPackages.Offers);
+                    // The Package Manager changed the source before its notification refreshed the window.
+                    installed[owned] = new TeamForgeSharedPackages.Installed { Version = "file:../owned", IsDirect = true };
+                    TeamForgeSharedPackages.Take(shown);
+                    Assert.That(asked, Is.Empty, "The stale batch must not replace the local package or apply only part of the choice.");
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 1 && TeamForgeSharedPackages.Offers[0].Name == other, "the current offer");
+                    var previous = TeamForgeSharedPackages.Offers[0];
+                    teammate.ChangePackages((other, "3.0.0"));
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 1 && TeamForgeSharedPackages.Offers[0].Version == "3.0.0", "the newer offer");
+                    TeamForgeSharedPackages.Take(new[] { previous });
+                    Assert.That(asked, Is.Empty, "A new version cannot be applied under an old confirmation.");
+                    TeamForgeSharedPackages.Take(TeamForgeSharedPackages.Offers);
+                    Assert.That(asked, Is.EqualTo(new[] { other + "@3.0.0 | " }));
+                    Assert.That(installed[owned].Version, Is.EqualTo("file:../owned"));
+                    installed[other] = FromRegistry("3.0.0");
+                    TeamForgeSharedPackages.NoteChanged();
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 0, "the accepted current offer");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply) = (read, apply);
+                TeamForgeSharedPackages.NoteChanged();
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_AQueuedRegistryPackageSwitchToLocalDoesNotAskOthersToRemoveIt()
         {
             const string package = "com.example.changed";
