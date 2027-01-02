@@ -35,7 +35,7 @@ namespace EunSung.TeamForge
             }
             if (!ValidateRecoverablePrimitiveLeaf(shared, target, out error)) return false;
             if (!PreservePrimitiveDelete(_renameScope, shared, target, false, out error)) return false;
-            SetStatus("Deletion was preserved for review in Session Recovery.");
+            SetStatus("Deletion was preserved for review in Session Recovery.", "지운 것을 Session Recovery 창에 남겨 뒀어요.");
             return true;
         }
 

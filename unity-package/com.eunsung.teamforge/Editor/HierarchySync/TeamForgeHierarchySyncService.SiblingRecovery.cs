@@ -146,7 +146,8 @@ namespace EunSung.TeamForge
         {
             if (_siblingPending?.OperationId != pending.OperationId) return false;
             _siblingPending = null;
-            SetStatus(explanation + " The saved order remains available in Session Recovery.");
+            SetStatus(explanation + " The saved order remains available in Session Recovery.",
+                "바꾼 순서를 공유하지 못했어요. Session Recovery 창에 남아 있어요.");
             return true;
         }
 

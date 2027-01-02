@@ -949,8 +949,9 @@ namespace EunSung.TeamForge
                     TeamForgeHierarchySyncService.SnapshotReady, TeamForgeHierarchySyncService.StatusSummary, UseKorean());
                 _headline.text = status.Headline;
                 _detail.text = TeamForgeConnectionService.HierarchySyncAvailable && TeamForgeConnectionService.TransformSyncAvailable &&
-                    TeamForgeHierarchySyncService.SnapshotReady && TeamForgeHierarchySyncService.IsStatusOrdinary
-                        ? T("What you change goes to your teammates right away.", "바꾸는 내용이 팀원에게 바로 전해집니다.") : status.Detail;
+                    TeamForgeHierarchySyncService.SnapshotReady
+                        ? TeamForgeHierarchySyncService.StatusForUser(UseKorean()) ??
+                            T("What you change goes to your teammates right away.", "바꾸는 내용이 팀원에게 바로 전해집니다.") : status.Detail;
             }
             else if (busy)
             {

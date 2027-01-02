@@ -351,7 +351,7 @@ namespace EunSung.TeamForge
             Held.Told.RemoveWhere(key => key.StartsWith(sceneId + "\n", StringComparison.Ordinal) && !keys.Contains(key));
             if (message == null) return;
             if (more != 0) (message, korean) = (message + $" The same goes for {more} other change(s).", korean + $" 다른 변경 {more}개도 마찬가지예요.");
-            SetStatus(message);
+            SetStatus(message, korean);
             TeamForgeTeammateNews.Tell(message, korean);
         }
 
@@ -401,7 +401,8 @@ namespace EunSung.TeamForge
                 foreach (var row in ready) Previewed.Before[Key(row.SceneId, row.ObjectId)] = null;
             if (!ApplyAuthoritativeSnapshot(ready.ConvertAll(AtItsPlaceHere), Array.Empty<TeamForgeHierarchyTombstoneRecord>(), false, out var error))
             {
-                SetStatus("What a teammate changed in an object you brought back could not be applied: " + error);
+                SetStatus("What a teammate changed in an object you brought back could not be applied: " + error,
+                    "되살린 오브젝트에 팀원이 그동안 바꾼 것을 넣지 못했어요. 자세한 이유는 고급 창에 있어요.");
                 return;
             }
             foreach (var row in ready)
