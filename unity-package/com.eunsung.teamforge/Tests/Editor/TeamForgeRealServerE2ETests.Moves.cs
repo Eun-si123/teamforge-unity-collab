@@ -66,7 +66,7 @@ namespace EunSung.TeamForge.Tests
 
         // Undone while this Editor was away, or taken to another object before its lock came.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsUndoneWhileAwayOrDeselectedAtOnceCanBeMovedAfterwards()
+        [Category("Trial")] public IEnumerator RealServer_WhatIsUndoneWhileAwayOrDeselectedAtOnceCanBeMovedAfterwards()
         {
             using (var live = new SavedSceneSession(() => { new GameObject("Marble"); new GameObject("Shell"); }, delayMilliseconds: 60))
             {

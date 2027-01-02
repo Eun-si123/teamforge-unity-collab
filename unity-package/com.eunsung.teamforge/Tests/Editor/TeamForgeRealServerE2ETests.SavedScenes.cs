@@ -17,7 +17,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
+        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -79,7 +79,7 @@ namespace EunSung.TeamForge.Tests
 
         // A teammate has its parent selected, so it waited here.
         [UnityTest]
-        public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
+        [Category("Trial")] public IEnumerator RealServer_WhatWaitedForATeammateIsSharedAfterTheSceneWasClosed()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Group")))
             {
@@ -262,7 +262,7 @@ namespace EunSung.TeamForge.Tests
         // Unity can give what is new the number of what was deleted. That one is still there
         // for the teammate who has it selected, and the new one was taken for it.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsNewStaysWhatItIsWhileADeletionWaits([Values] bool isSavedBefore)
+        [Category("Trial")] public IEnumerator RealServer_WhatIsNewStaysWhatItIsWhileADeletionWaits([Values] bool isSavedBefore)
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -313,7 +313,7 @@ namespace EunSung.TeamForge.Tests
 
         // The file says that this was changed while disconnected. It was shared since.
         [UnityTest]
-        public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
+        [Category("Trial")] public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Jar", typeof(SpriteRenderer)), delayMilliseconds: 1))
             {
@@ -737,7 +737,7 @@ namespace EunSung.TeamForge.Tests
 
         // The other Scene stays open and connected all the time.
         [UnityTest]
-        public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
+        [Category("Trial")] public IEnumerator RealServer_WhatWaitedInASceneGoesOnWhenItIsOpenedAgainWhileConnected()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {
@@ -797,7 +797,7 @@ namespace EunSung.TeamForge.Tests
 
         // It was closed before there was a connection again, and what it has came with its file alone.
         [UnityTest]
-        public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
+        [Category("Trial")] public IEnumerator RealServer_WhatWasSavedWithoutAConnectionInASceneOpenedLaterIsShared()
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground")))
             {

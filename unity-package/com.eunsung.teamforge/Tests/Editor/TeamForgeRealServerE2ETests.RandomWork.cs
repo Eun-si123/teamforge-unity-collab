@@ -20,7 +20,7 @@ namespace EunSung.TeamForge.Tests
     public sealed partial class TeamForgeRealServerE2ETests
     {
         [UnityTest]
-        public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107, 202, 210, 301)] int seed)
+        [Category("Trial")] public IEnumerator RealServer_RandomWorkOfTwoPeopleEndsWithTheSameScene([Values(5, 19, 103, 107, 202, 210, 301)] int seed)
         {
             GameObject tower = null;
             using (var live = new SavedSceneSession(() =>
@@ -298,7 +298,7 @@ namespace EunSung.TeamForge.Tests
         // Deleted, brought back by Undo and deleted again before that was shared: the file of
         // the Scene still has the first one, and opening it again ended the collaboration.
         [UnityTest]
-        public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
+        [Category("Trial")] public IEnumerator RealServer_ASceneCanBeOpenedAgainAfterADeletionThatWasUndoneAndRepeated()
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -333,7 +333,7 @@ namespace EunSung.TeamForge.Tests
 
         // The Session deleted it and this Editor has not heard of that yet, so it comes back as another object.
         [UnityTest]
-        public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
+        [Category("Trial")] public IEnumerator RealServer_WhatRefersToAnObjectStillDoesWhenItsDeletionIsUndoneAndTheConnectionIsLost()
         {
             using (var live = new SavedSceneSession(() =>
             {

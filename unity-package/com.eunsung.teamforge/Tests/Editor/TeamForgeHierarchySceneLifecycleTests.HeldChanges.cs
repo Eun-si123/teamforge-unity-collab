@@ -18,7 +18,7 @@ namespace EunSung.TeamForge.Tests
         [TestCase("itself")]
         [TestCase("parent")]
         [TestCase("child")]
-        public void DeletingWhatATeammateHasSelectedWaitsUntilItIsFree(string selected)
+        [Category("Trial")] public void DeletingWhatATeammateHasSelectedWaitsUntilItIsFree(string selected)
         {
             using (new NegotiatedCapability("HierarchyActiveStateAvailable"))
             using (new NegotiatedCapability("HierarchyObjectSettingsAvailable"))
