@@ -87,6 +87,102 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
+        public IEnumerator RealServer_ATeammatesDirectDependencyIsOfferedEvenWhenIndirectlyInstalledHere()
+        {
+            const string indirect = "com.example.indirect";
+            const string direct = "com.example.direct";
+            const string version = "1.0.0";
+            var installed = new Dictionary<string, TeamForgeSharedPackages.Installed>
+            {
+                [indirect] = FromRegistry(version, isDirect: false),
+                [direct] = FromRegistry(version),
+            };
+            var asked = new List<string>();
+            var (read, apply) = (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply);
+            TeamForgeSharedPackages.Read = () => new Dictionary<string, TeamForgeSharedPackages.Installed>(installed);
+            TeamForgeSharedPackages.Apply = (added, removed) => asked.Add(string.Join(" ", added) + " | " + string.Join(" ", removed));
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-package-direct-dependency");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                    Assert.That(teammate.Packages, Is.Empty, "Existing and indirect dependencies are not announcements.");
+                    teammate.ChangePackages((indirect, version), (direct, version));
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 1, "the explicit dependency the Project has only indirectly");
+                    var offer = TeamForgeSharedPackages.Offers[0];
+                    Assert.That(offer.Name, Is.EqualTo(indirect), "The already-direct dependency needs no action.");
+                    Assert.That(offer.Here, Is.EqualTo(version));
+                    Assert.That(offer.HereIsIndirect, Is.True);
+                    Assert.That(TeamForgeSharedPackages.Describe(offer, false), Does.Contain("another package's dependency"));
+                    Assert.That(asked, Is.Empty, "An explicit dependency still needs the user's approval.");
+                    TeamForgeSharedPackages.Take(new[] { offer });
+                    Assert.That(asked, Is.EqualTo(new[] { indirect + "@" + version + " | " }));
+                    installed[indirect] = FromRegistry(version);
+                    TeamForgeSharedPackages.NoteChanged();
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 0, "the accepted dependency to be direct here");
+                    Assert.That(teammate.Packages[indirect], Is.EqualTo(version));
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply) = (read, apply);
+                TeamForgeSharedPackages.NoteChanged();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator RealServer_PackageConsentIsRefreshedWhenTheProjectOrOfferChanges()
+        {
+            const string owned = "com.example.owned";
+            const string other = "com.example.other";
+            var installed = new Dictionary<string, TeamForgeSharedPackages.Installed>
+                { [owned] = FromRegistry("1.0.0") };
+            var asked = new List<string>();
+            var (read, apply) = (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply);
+            TeamForgeSharedPackages.Read = () => new Dictionary<string, TeamForgeSharedPackages.Installed>(installed);
+            TeamForgeSharedPackages.Apply = (added, removed) => asked.Add(string.Join(" ", added) + " | " + string.Join(" ", removed));
+            try
+            {
+                using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+                {
+                    var teammate = live.Teammate;
+                    yield return live.JoinTeammate();
+                    yield return live.Connect("ci-package-fresh-consent");
+                    yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                    teammate.ChangePackages((owned, "2.0.0"), (other, "2.0.0"));
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 2, "both offers");
+                    var shown = new List<TeamForgeSharedPackages.Offer>(TeamForgeSharedPackages.Offers);
+                    // The Package Manager changed the source before its notification refreshed the window.
+                    installed[owned] = new TeamForgeSharedPackages.Installed { Version = "file:../owned", IsDirect = true };
+                    TeamForgeSharedPackages.Take(shown);
+                    Assert.That(asked, Is.Empty, "The stale batch must not replace the local package or apply only part of the choice.");
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 1 && TeamForgeSharedPackages.Offers[0].Name == other, "the current offer");
+                    var previous = TeamForgeSharedPackages.Offers[0];
+                    teammate.ChangePackages((other, "3.0.0"));
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 1 && TeamForgeSharedPackages.Offers[0].Version == "3.0.0", "the newer offer");
+                    TeamForgeSharedPackages.Take(new[] { previous });
+                    Assert.That(asked, Is.Empty, "A new version cannot be applied under an old confirmation.");
+                    TeamForgeSharedPackages.Take(TeamForgeSharedPackages.Offers);
+                    Assert.That(asked, Is.EqualTo(new[] { other + "@3.0.0 | " }));
+                    Assert.That(installed[owned].Version, Is.EqualTo("file:../owned"));
+                    installed[other] = FromRegistry("3.0.0");
+                    TeamForgeSharedPackages.NoteChanged();
+                    yield return Until(() => TeamForgeSharedPackages.Offers.Count == 0, "the accepted current offer");
+                    Assert.That(teammate.Refusals, Is.Empty);
+                }
+            }
+            finally
+            {
+                (TeamForgeSharedPackages.Read, TeamForgeSharedPackages.Apply) = (read, apply);
+                TeamForgeSharedPackages.NoteChanged();
+            }
+        }
+
+        [UnityTest]
         public IEnumerator RealServer_AQueuedRegistryPackageSwitchToLocalDoesNotAskOthersToRemoveIt()
         {
             const string package = "com.example.changed";
