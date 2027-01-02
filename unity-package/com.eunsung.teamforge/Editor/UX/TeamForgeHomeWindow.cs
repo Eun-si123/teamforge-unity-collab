@@ -930,7 +930,9 @@ namespace EunSung.TeamForge
                 _headline.text = ReadyHostHeadline(state,
                     TeamForgeConnectionService.HierarchySyncAvailable && TeamForgeConnectionService.TransformSyncAvailable,
                     connected && TeamForgeHierarchySyncService.SnapshotReady, UseKorean());
-                _detail.text = TeamForgeHostFlow.Detail;
+                // Below is the same detail of the Host.
+                _detail.text = (connected && TeamForgeHierarchySyncService.SnapshotReady ? TeamForgeHierarchySyncService.StatusForUser(UseKorean()) : null) ??
+                    TeamForgeHostFlow.Detail;
             }
             else if (TeamForgeHostFlow.IsBusy)
             {
