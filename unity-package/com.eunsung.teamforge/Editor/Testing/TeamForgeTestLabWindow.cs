@@ -143,7 +143,7 @@ namespace EunSung.TeamForge
                   "두 PC에서 모두 이 창을 여세요. Git, Node.js, SSH는 필요 없어요. " +
                   "두 Editor에 같은 Project와 Scene(저장한 것), 같은 TeamForge 패키지가 있어야 해요. " +
                   "Launcher로 이미 참가한 사람은 초대 코드 없이 바로 3번을 누르면 돼요. " +
-                  "아니라면 Host가 준 TF1 코드와 접속 코드를 따로 받아 넣으세요. " +
+                  "아니라면 Host가 준 TF1 코드와 액세스 코드를 따로 받아 넣으세요. " +
                   "여기서는 연결과 접속자만 확인해요. 오브젝트가 실제로 같이 움직이는지는 직접 봐 주세요."),
                 HelpBoxMessageType.Info);
             note.style.marginTop = 5;
@@ -165,19 +165,19 @@ namespace EunSung.TeamForge
             AddFlexButton(hostRow, new Button(CopyTwoPcSessionCode) { text = T("Copy TF1",
                     "TF1 복사") });
             AddFlexButton(hostRow, new Button(CopyTwoPcHostAccessCode) { text = T("Copy access code",
-                    "접속 코드 복사") });
+                    "액세스 코드 복사") });
 
             _twoPcJoinCode = new TextField(T("2. Guest: TF1 code",
                     "2. Guest: TF1 코드")) { isDelayed = false };
             _twoPcJoinCode.style.marginTop = 6;
             _content.Add(_twoPcJoinCode);
             _twoPcAccessCode = new TextField(T("Guest: access code",
-                    "Guest: 접속 코드"))
+                    "Guest: 액세스 코드"))
             {
                 isPasswordField = true,
                 isDelayed = false,
                 tooltip = T("Share separately from the TF1 session code. Not written to disk or diagnostics by Test Lab.",
-                    "TF1 코드와 따로 전하세요. 이 창은 접속 코드를 디스크나 진단 기록에 남기지 않아요."),
+                    "TF1 코드와 따로 전하세요. 이 창은 액세스 코드를 디스크나 진단 기록에 남기지 않아요."),
             };
             _content.Add(_twoPcAccessCode);
 
@@ -221,7 +221,7 @@ namespace EunSung.TeamForge
             if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
             {
                 _twoPcStatus.text = T("Host is already Ready. Copy TF1 and access code separately to the Guest.",
-                    "Host가 이미 준비됐어요. TF1과 접속 코드를 따로 복사해 Guest에게 전하세요.");
+                    "Host가 이미 준비됐어요. TF1과 액세스 코드를 따로 복사해 Guest에게 전하세요.");
                 return;
             }
             if (TeamForgeHostFlow.IsBusy)
@@ -256,7 +256,7 @@ namespace EunSung.TeamForge
             }
             EditorGUIUtility.systemCopyBuffer = code;
             _twoPcStatus.text = T("TF1 code copied. Share with Guest, then copy access code separately.",
-                    "TF1 코드를 복사했어요. Guest에게 전한 뒤 접속 코드를 따로 복사하세요.");
+                    "TF1 코드를 복사했어요. Guest에게 전한 뒤 액세스 코드를 따로 복사하세요.");
         }
 
         private void CopyTwoPcHostAccessCode()
@@ -264,19 +264,19 @@ namespace EunSung.TeamForge
             if (TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready)
             {
                 _twoPcStatus.text = T("Host must be Ready before sharing access code.",
-                    "Host가 준비된 뒤에 접속 코드를 복사할 수 있어요.");
+                    "Host가 준비된 뒤에 액세스 코드를 복사할 수 있어요.");
                 return;
             }
             var token = TeamForgeConnectionService.Settings.EffectiveAuthenticationToken;
             if (string.IsNullOrWhiteSpace(token))
             {
                 _twoPcStatus.text = T("No Host access code. LAN Host setup must enable authentication.",
-                    "Host의 접속 코드가 없어요. LAN으로 Host를 열 때 인증을 켜야 해요.");
+                    "Host의 액세스 코드가 없어요. LAN으로 Host를 열 때 인증을 켜야 해요.");
                 return;
             }
             EditorGUIUtility.systemCopyBuffer = token;
             _twoPcStatus.text = T("Access code copied separately. Treat it like a password; not included in TF1.",
-                    "접속 코드를 복사했어요. TF1에는 들어 있지 않으니 비밀번호처럼 다루세요.");
+                    "액세스 코드를 복사했어요. TF1에는 들어 있지 않으니 비밀번호처럼 다루세요.");
         }
 
         private void JoinTwoPcSession()
@@ -301,7 +301,7 @@ namespace EunSung.TeamForge
             if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(token))
             {
                 _twoPcStatus.text = T("Guest needs TF1 code AND separate Host access code.",
-                    "TF1 코드와 Host의 접속 코드가 둘 다 필요해요.");
+                    "TF1 코드와 Host의 액세스 코드가 둘 다 필요해요.");
                 return;
             }
             var settings = TeamForgeConnectionService.Settings;
@@ -309,17 +309,17 @@ namespace EunSung.TeamForge
             var useOneShotOverride = !string.IsNullOrWhiteSpace(existingCode) &&
                 !string.Equals(existingCode, token, StringComparison.Ordinal);
             if (useOneShotOverride && !EditorUtility.DisplayDialog(
-                    T("Use a one-time Guest access code?", "이번에만 이 접속 코드를 쓸까요?"),
+                    T("Use a one-time Guest access code?", "이번에만 이 액세스 코드를 쓸까요?"),
                     T("A different manual access code is saved for this Unity Project. " +
                       "Use the supplied Host code ONLY for the session being joined? " +
                       "The existing saved credential will remain unchanged. " +
                       "A different target or explicit Disconnect clears the temporary authorization.",
-                      "이 Unity Project에는 다른 접속 코드가 저장돼 있어요. 방금 넣은 코드를 이번 참가에만 쓸까요? " +
+                      "이 Unity Project에는 다른 액세스 코드가 저장돼 있어요. 방금 넣은 코드를 이번 참가에만 쓸까요? " +
                       "저장된 코드는 그대로 남아요. 다른 곳에 연결하거나 연결을 끊으면 방금 넣은 코드는 지워져요."),
                     T("Use for this join", "이번에만 쓰기"), T("Cancel", "취소")))
             {
                 _twoPcStatus.text = T("Join cancelled. The saved manual access code was not changed.",
-                    "참가를 취소했어요. 저장된 접속 코드는 그대로예요.");
+                    "참가를 취소했어요. 저장된 액세스 코드는 그대로예요.");
                 return;
             }
             if (!TeamForgeQuickStartUtility.TryJoinCode(code, true, out var error))
@@ -333,7 +333,7 @@ namespace EunSung.TeamForge
                     : TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken(token, out error)))
             {
                 _twoPcStatus.text = T("Access code rejected: ",
-                    "접속 코드를 쓸 수 없어요: ") + error;
+                    "액세스 코드를 쓸 수 없어요: ") + error;
                 return;
             }
             _twoPcAccessCode.SetValueWithoutNotify(string.Empty);
