@@ -400,15 +400,14 @@ namespace EunSung.TeamForge
         private static void OnSceneSaved(Scene scene)
         {
             LeaveSceneSavedAsAnother(scene);
-            NoteReusedIdentities(scene);
-            TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
+            TeamForgeSavedIdentityOwners.NoteReused(scene, IsSharedIn(scene));
+            TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene, IsSharedIn(scene));
             PreserveSavedRenames(scene);
             if (!KeepSavedScene(scene) && _receivedSnapshot && TryGetSceneId(scene, out var savedId)) SavedToNote.Add(savedId);
             // Unity can publish final saved file IDs after the save callback.
             EditorApplication.delayCall += () =>
             {
-                NoteReusedIdentities(scene);
-                TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene);
+                TeamForgeHierarchyIdentityRegistry.RefreshSavedSceneAliases(scene, IsSharedIn(scene));
                 NoteNewScene(scene);
             };
             if (_wasConnected)
@@ -1106,7 +1105,7 @@ namespace EunSung.TeamForge
                     }
                 }
                 else if (TeamForgeObjectIdentity.TryGetGlobalObjectId(gameObject, out var fileId) &&
-                         Authoritative.Contains(sceneId, fileId) && !IsRetired(sceneId, fileId) && !HasIdentityOfAnother(sceneId, gameObject, fileId))
+                         Authoritative.Contains(sceneId, fileId) && !IsRetired(sceneId, fileId))
                 {
                     objectId = fileId;
                 }

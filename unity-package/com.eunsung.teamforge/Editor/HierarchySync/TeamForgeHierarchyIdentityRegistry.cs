@@ -103,10 +103,6 @@ namespace EunSung.TeamForge
             return false;
         }
 
-        // The name that the Session has for it, whatever its file says. Asks Unity for nothing.
-        internal static bool TryGetNamed(GameObject target, out string logicalId) =>
-            LogicalByEntityId.TryGetValue(target.GetEntityId(), out logicalId) && SessionCanonicalLogicalIds.Contains(logicalId);
-
         public static bool TryGetKnownId(GameObject target, out string objectId)
         {
             objectId = string.Empty;
@@ -355,7 +351,7 @@ namespace EunSung.TeamForge
             Persist();
         }
 
-        internal static void RefreshSavedSceneAliases(Scene scene)
+        internal static void RefreshSavedSceneAliases(Scene scene, Func<string, bool> isShared)
         {
             if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return;
             if (scene.isDirty)
@@ -364,7 +360,7 @@ namespace EunSung.TeamForge
                 RefreshAndPersist();
                 return;
             }
-            TeamForgeSavedIdentityOwners.SceneSaved(scene);
+            TeamForgeSavedIdentityOwners.SceneSaved(scene, isShared);
             NotInFile.Clear();
             var changed = false;
             foreach (var root in scene.GetRootGameObjects())

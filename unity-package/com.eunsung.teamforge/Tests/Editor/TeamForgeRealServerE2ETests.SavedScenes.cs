@@ -262,7 +262,7 @@ namespace EunSung.TeamForge.Tests
         // Unity can give what is new the number of what was deleted. That one is still there
         // for the teammate who has it selected, and the new one was taken for it.
         [UnityTest]
-        public IEnumerator RealServer_WhatIsNewStaysWhatItIsWhenItIsSavedWhileADeletionWaits()
+        public IEnumerator RealServer_WhatIsNewStaysWhatItIsWhileADeletionWaits([Values] bool isSavedBefore)
         {
             using (var live = new SavedSceneSession(() =>
             {
@@ -283,11 +283,13 @@ namespace EunSung.TeamForge.Tests
                     teammate.Select(lampId);
                     yield return Until(() => teammate.IsAnswered, "the teammate's selection");
                     Undo.DestroyObjectImmediate(GameObject.Find("Lamp " + index));
+                    if (isSavedBefore) Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
                     yield return null;
                     teammate.Create(theirs, string.Empty);
                     Undo.RegisterCreatedObjectUndo(new GameObject(mine), "Create");
                     yield return Until(() => SharedRow(GameObject.Find(theirs)) != null && teammate.Rows.Values.Any(row => row.name == mine), "the new objects");
                     var ids = new[] { theirs, mine }.Select(name => teammate.Rows.Values.Single(row => row.name == name).objectId).ToArray();
+                    Debug.Log("Numbers: " + string.Join(", ", new[] { theirs, mine }.Select(name => GlobalObjectId.GetGlobalObjectIdSlow(GameObject.Find(name)))) + " after " + lampId);
                     Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
                     for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
                     teammate.Rename(ids[0], "Renamed " + index);
