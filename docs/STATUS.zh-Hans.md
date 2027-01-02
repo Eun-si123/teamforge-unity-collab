@@ -2,6 +2,10 @@
 
 **[v0.5.1-prealpha-wp5.1-r12](https://github.com/Eun-si123/teamforge-unity-collab/releases/tag/v0.5.1-prealpha-wp5.1-r12) · 2026-12-26 UTC** — 这是 Windows 测试预发行版，尚未在两台真实 Windows 电脑上完成协作验证。 **FIELD BLOCKED**. [Exact Release Validation](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51951473831)
 
+**2026-12-27 UTC 源码更新（未包含在 r12 内）：** 后续合并扩大了明确接受后的脚本移动、资源包提议与已安装包通知，以及合适的视频、Sprite Atlas 和 .dae 模型共享。部分项目设置（构建 Scene、输入、质量、时间、渲染管线和排序）、Prefab 覆盖的应用与还原、子资源和长列表也扩大了支持范围。最近两项改动通过两个 Unity 6.3 LTS 及实验 Editor 的自动化检查。这不代表所有资源或工具兼容、实时视频播放、自动安装包、新 ZIP 或两台实体 PC 验证。 **FIELD BLOCKED**. [#1632](https://github.com/Eun-si123/teamforge-unity-collab/pull/1632) [#1633](https://github.com/Eun-si123/teamforge-unity-collab/pull/1633) [#1634](https://github.com/Eun-si123/teamforge-unity-collab/pull/1634) [#1640](https://github.com/Eun-si123/teamforge-unity-collab/pull/1640) [#1641](https://github.com/Eun-si123/teamforge-unity-collab/pull/1641) · [#1640 CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/52071309096) · [#1641 CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/52076774718)
+
+**2026-12-26 UTC 源码更新（未包含在 r12 中）：** [#1626](https://github.com/Eun-si123/teamforge-unity-collab/pull/1626) 减少独立同级对象组并行编辑时不必要的 Hierarchy 修订冲突，真正的冲突仍需协调。[#1629](https://github.com/Eun-si123/teamforge-unity-collab/pull/1629) 添加实时脚本共享提议：接收者可以预览代码并明确接受所提议的确切版本；新版本需重新确认。协商支持的连接可共享脚本和程序集定义；DLL、包、删除和仅移动脚本不属于此实时功能。[决策与限制](decisions/live-scripts.md)。实际测试的合并树与各自 main 合并提交一致。[#1626 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51956289791) 与 [#1629 Unity CI](https://github.com/Eun-si123/teamforge-unity-collab/actions/runs/51976333750) 的六项实时与锁定 Editor 检查均通过；后者的三个 EditMode 结果确认脚本提议、接受和重新编译前后的编辑合并用例在两个 Unity 6.3 LTS 及实验 Editor 均通过。这是源码和自动化证据，而非新 ZIP 或两台实体 PC 的验证。发布仍为 **FIELD BLOCKED**。
+
 > 历史记录（r11 及更早版本） ↓
 
 **2026-12-25 UTC:** 源码更新（不是新发行版）：#1615 已合并，本地删除但仍在共享 Hierarchy 中的 Scene 源文件可供后续加入者获取。 #1569 保留加入后创建并保存的对象在私有 Play Mode 期间收到的队友编辑，退出后应用到正确对象。 并非新安装包或两台实体 PC 的验证。详情及限制见 [STATUS](STATUS.md)。FIELD BLOCKED。
