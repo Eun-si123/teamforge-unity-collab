@@ -148,6 +148,14 @@ namespace EunSung.TeamForge.Tests
                     yield return live.Connect("ci-draft");
                     yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady && !TeamForgeTransformSyncService.HasMovesToSend, "the Session");
                     Assert.That(IsThereAt(from + 3f) && GameObject.Find("Marble").transform.localPosition.z == from + 3f, Is.True);
+                    if (!IsPackagedHost)
+                    {
+                        // No draft is kept of a Project that nobody published, and so nothing waits for a decision.
+                        Assert.That(TeamForgeTransformSyncService.RecoveryRows().Any(row => row.objectId == id), Is.False);
+                        Move(from + 2f);
+                        yield return Until(() => IsThereAt(from + 2f), "the next move without a draft");
+                        continue;
+                    }
                     var draft = TeamForgeTransformSyncService.RecoveryRows().Single(row => row.objectId == id && row.needsReview);
                     Assert.That(draft.desired.LocalPosition.z, Is.EqualTo(from + 5f));
 
