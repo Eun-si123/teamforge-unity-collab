@@ -269,20 +269,30 @@ internal static partial class UnityLaunchTests
     public static void InviteAfterRefresh(Action pump)
     {
         using var f = new Fixture(pump);
-        var refreshed = UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(f.Project).GetAwaiter().GetResult();
-        f.Refreshed = refreshed;
-        var gate = f.Gate(refreshed);
-        f.ValidateActive = (_, _, _, _) => Task.FromResult(f.Project);
-        f.Refresh = (_, _) => gate.Task;
+        // Refresh must be reached by this operation. Pre-creating it would
+        // retire the source before the asynchronous current-project preflight.
+        TaskCompletionSource<VerifiedActiveProject>? gate = null;
+        f.Refresh = async (project, token) =>
+        {
+            var refreshed = await UnityLaunchPolicy.RefreshHandoffForUnityLaunchAsync(project, cancellationToken: token);
+            f.Refreshed = refreshed;
+            gate = f.Gate(refreshed);
+            return await gate.Task;
+        };
         f.Install();
         var task = f.OpenActive();
+        WaitUntil(() => gate is not null, pump, "Open did not reach an actual refreshed handoff.");
+        var refreshed = f.Refreshed!;
+        Require(f.Starts == 0 && File.Exists(refreshed.HandoffPath) && !File.Exists(f.Project.HandoffPath),
+            "Refresh must create its owned handoff and retire only its verified source before cancellation.");
         f.ChangeContext();
-        gate.SetResult(refreshed);
+        gate!.SetResult(refreshed);
         f.Wait(task);
         Require(f.Starts == 0 && !File.Exists(refreshed.HandoffPath),
             "Cancelled launch started or retained its unused refreshed handoff.");
         Require(File.Exists(f.UnrelatedHandoff) && Directory.Exists(f.Project.ActivePath),
             "Cancellation removed unrelated handoff or Active data.");
+        Require(f.Status.Text == "new public context", "Cancelled refresh overwrote the replacement context.");
     }
 
     public static void InviteDuringPathPreparation(Action pump)
@@ -404,6 +414,95 @@ internal static partial class UnityLaunchTests
             && ((Border)f.Window.FindName("FailureBorder")).Visibility != Visibility.Visible,
             "A new verified receive must clear the failure and permit exactly one launch.");
         Require(!f.TokenSeen, "The new launch must not inherit the failed attempt's transient code.");
+    }
+
+    public static void AmbiguousStartupKeepsHandoff(Action pump)
+    {
+        using var f = new Fixture(pump);
+        f.Install(_ => throw new GuestStartupOutcomeUnknownException());
+        f.Wait(f.OpenActive());
+        Require(f.Starts == 1 && f.Refreshed is not null && File.Exists(f.Refreshed.HandoffPath),
+            "Potentially started child must keep its refreshed handoff.");
+        Require(Get(f.Window, "_pendingAccessCode") is null && Get(f.Window, "_readyProject") is null &&
+            f.LastStartInfo is not null && !f.LastStartInfo.Environment.ContainsKey(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable),
+            "Unknown outcome must retire launch capability and transient credentials.");
+        Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: unity_startup_unknown",
+            "Unknown startup must not be presented as a confirmed failed launch.");
+        AssertStartupReminder(f, pump, "unity_startup_unknown");
+    }
+
+    public static void PreviousStartupBlockedRemainsDistinct(Action pump)
+    {
+        using var f = new Fixture(pump);
+        var store = (LauncherStateStore)Get(f.Window, "_stateStore")!;
+        var old = f.Project.ActivePath + "-previous";
+        store.Save(store.Load() with { LastOpenedProjectPath = old, LastOpenedRetainedProjectPath = old });
+        f.BlockStartup = true;
+        f.Install();
+        f.Wait(f.OpenActive());
+        Require(f.Starts == 0 && f.Refreshed is not null && !File.Exists(f.Refreshed.HandoffPath) &&
+            Get(f.Window, "_pendingAccessCode") is null && Get(f.Window, "_readyProject") is null,
+            "Blocked previous startup means no new process; retire only the unused new handoff and credentials.");
+        Require(store.Load().LastOpenedProjectPath == old && store.Load().LastOpenedRetainedProjectPath == old,
+            "An unresolved startup must not overwrite confirmed folder preferences.");
+        AssertStartupReminder(f, pump, "unity_startup_unresolved");
+    }
+
+    public static void StartedWithoutReceiptStillShowsLocalRecovery(Action pump)
+    {
+        using var f = new Fixture(pump);
+        var store = (LauncherStateStore)Get(f.Window, "_stateStore")!;
+        f.RecordStartup = false;
+        f.Install();
+        f.Wait(f.OpenExisting());
+        Require(f.Starts == 1 && store.Load().LastOpenedProjectPath == f.Project.ActivePath &&
+            store.Load().UnconfirmedStartupPath == f.Project.ActivePath &&
+            ((StackPanel)f.Window.FindName("StartupCheckPanel")).Visibility == Visibility.Visible &&
+            f.Status.Text.Contains("started") && f.Status.Text.Contains("could not be confirmed"),
+            "A known process start with uncertain receipt must remain successful and expose recovery.");
+        // Control: a later verified same-path successful launch can clear the
+        // path-only reminder. Native receipt ownership is tested separately.
+        f.RecordStartup = true;
+        f.Install();
+        f.Wait(f.OpenExisting());
+        Require(f.Starts == 2 && store.Load().LastOpenedProjectPath == f.Project.ActivePath &&
+            store.Load().UnconfirmedStartupPath is null &&
+            ((StackPanel)f.Window.FindName("StartupCheckPanel")).Visibility == Visibility.Collapsed,
+            "A later verified same-path start clears only the reminder.");
+    }
+
+    private static void AssertStartupReminder(Fixture f, Action pump, string code)
+    {
+        var paths = (LauncherUserPaths)Get(f.Window, "_userPaths")!;
+        var store = new LauncherStateStore(paths);
+        Require(((TextBlock)f.Window.FindName("FailureCodeText")).Text == "Code: " + code &&
+            ((TextBox)f.Window.FindName("StartupCheckPath")).Text == f.Project.ActivePath &&
+            ((StackPanel)f.Window.FindName("StartupCheckPanel")).Visibility == Visibility.Visible &&
+            ((Button)f.Window.FindName("RetryButton")).Visibility == Visibility.Collapsed &&
+            ((Button)f.Window.FindName("OpenExistingProjectButton")).Visibility == Visibility.Collapsed &&
+            store.Load().UnconfirmedStartupPath == f.Project.ActivePath,
+            "The exact unconfirmed folder must be findable, without an ordinary retry or offline launch offer.");
+        var reopened = new MainWindow(paths);
+        bool closed = false;
+        reopened.Closed += (_, _) => closed = true;
+        try
+        {
+            Require(((TextBox)reopened.FindName("StartupCheckPath")).Text == f.Project.ActivePath &&
+                ((StackPanel)reopened.FindName("StartupCheckPanel")).Visibility == Visibility.Visible &&
+                Get(reopened, "_readyProject") is null && Get(reopened, "_pendingAccessCode") is null,
+                "A fresh Launcher recalls the folder only, not launch authority.");
+            // Hide is only a preference. A test-owned file standing in for a
+            // startup marker must remain unchanged; no marker is inspected or removed by this action.
+            var marker = UnityLaunchPolicy.StartupReservationPath(f.Existing);
+            Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+            File.WriteAllText(marker, "fixture unresolved marker");
+            typeof(MainWindow).GetMethod("HideStartupCheck_Click", Private)!.Invoke(reopened,
+                new object[] { reopened, new RoutedEventArgs() });
+            Require(store.Load().UnconfirmedStartupPath is null && File.ReadAllText(marker) == "fixture unresolved marker" &&
+                ((StackPanel)reopened.FindName("StartupCheckPanel")).Visibility == Visibility.Collapsed,
+                "Hiding the reminder must never clear the startup record.");
+        }
+        finally { reopened.Close(); WaitUntil(() => closed, pump, "Restored startup reminder did not close."); }
     }
 
     public static void LaunchFailureRedactsWorkingCode(Action pump, bool afterRefresh)
@@ -827,6 +926,9 @@ internal static partial class UnityLaunchTests
         public ProcessStartInfo? LastStartInfo { get; private set; }
         public VerifiedActiveProject? Refreshed { get; set; }
         public PreparedUnityLaunchPath? PreparedOnline { get; private set; }
+        public bool UseNativeLaunchLease { get; set; }
+        public bool BlockStartup { get; set; }
+        public bool RecordStartup { get; set; } = true;
         public Func<string, string, JsonElement, CancellationToken, Task<VerifiedActiveProject>> ValidateActive { get; set; }
         public Func<VerifiedExistingProject, CancellationToken, Task<VerifiedExistingProject>> ValidateExisting { get; set; }
         public Func<string, CancellationToken, Task<VerifiedUnityEditor?>> FindEditor { get; set; }
@@ -861,6 +963,7 @@ internal static partial class UnityLaunchTests
             Project = UnityLaunchPolicy.ValidateActiveResultAsync(projects, state, Result.RootElement).GetAwaiter().GetResult();
             Existing = UnityLaunchPolicy.ValidateExistingActiveAsync(projects, active, Version, Project.ProjectUuid,
                 3, new string('a', 64)).GetAwaiter().GetResult();
+            WriteCurrentPointer(3);
             var editorPath = useTestChild ? Environment.ProcessPath! : Path.Combine(_root, "Unity.exe");
             if (!useTestChild) File.WriteAllText(editorPath, "public probe stub - never executed");
             Editor = (VerifiedUnityEditor)typeof(VerifiedUnityEditor).GetConstructor(Private, null,
@@ -957,11 +1060,11 @@ internal static partial class UnityLaunchTests
             _release.Add(() => gate.TrySetResult(value));
             return gate;
         }
-        public void Install(Func<ProcessStartInfo, Process?>? startChild = null)
+        public void Install(Func<ProcessStartInfo, Process?>? startChild = null, MainWindow? window = null)
         {
             var type = typeof(MainWindow).GetNestedType("UnityLaunchOperations", BindingFlags.NonPublic)!;
             var constructor = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                .Single(c => c.GetParameters().Length == 8);
+                .Single(c => c.GetParameters().Length == 10);
             Func<ProcessStartInfo, Process?> start = info =>
             {
                 Starts++;
@@ -970,9 +1073,41 @@ internal static partial class UnityLaunchTests
                 if (startChild is not null) return startChild(info);
                 return Process.GetCurrentProcess(); // Stand-in only; no Unity process is launched.
             };
-            Set(Window, "_unityLaunchOperations", constructor.Invoke(new object[]
-            { ValidateActive, ValidateExisting, FindEditor, VerifyEditor, Refresh, PrepareActive, PrepareExisting, start }));
+            var production = type.GetProperty("Production")!.GetValue(null)!;
+            var realInspect = (Func<BridgeClient?, string, string, string, bool, bool, CancellationToken, Task<JsonElement>>)
+                type.GetProperty("InspectLocal")!.GetValue(production)!;
+            Task<JsonElement> inspect(BridgeClient? bridge, string root, string state, string active, bool retained, bool prepare, CancellationToken token)
+            {
+                if (bridge is not null) return realInspect(bridge, root, state, active, retained, prepare, token);
+                // Synthetic UI ordering fixtures have no signed Node store.
+                // Their inspection seam only recognizes their exact owned A.
+                Require(!UseNativeLaunchLease && root == Project.ProjectsRoot && active == Project.ActivePath,
+                    "Synthetic fixture must not substitute a different revision.");
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { activePath = active,
+                    projectUuid = Project.ProjectUuid, activeRevision = Project.BaselineRevision,
+                    activeUnityVersion = Project.UnityVersion, activeManifestHash = Project.ManifestSha256,
+                    descriptorHash = Project.DescriptorSha256, isCurrent = true }));
+            }
+            Func<VerifiedExistingProject, string, IGuestLaunchLease> acquire = UseNativeLaunchLease
+                ? WindowsPrivateStorage.AcquireGuestLaunchLease : (_, _) => new SyntheticLaunchLease(BlockStartup, RecordStartup);
+            Set(window ?? Window, "_unityLaunchOperations", constructor.Invoke(new object[]
+            { ValidateActive, ValidateExisting, FindEditor, VerifyEditor, Refresh, PrepareActive, PrepareExisting, start,
+              (Func<BridgeClient?, string, string, string, bool, bool, CancellationToken, Task<JsonElement>>)inspect, acquire }));
         }
+        private sealed class SyntheticLaunchLease(bool blocked, bool recorded) : IGuestLaunchLease
+        {
+            private bool _disposed;
+            public GuestLaunchCommit ReserveAndStart(VerifiedExistingProject selected, string descriptor, ProcessStartInfo info,
+                Func<ProcessStartInfo, Process?> start)
+            {
+                Require(!_disposed, "UI start must occur within its final lease");
+                if (blocked) throw new GuestStartupBlockedException();
+                return new GuestLaunchCommit(start(info) ?? throw new GuestStartupOutcomeUnknownException(), recorded);
+            }
+            public void Dispose() => _disposed = true;
+        }
+
         private Task Invoke(string method, params object[] args)
         {
             var task = (Task)typeof(MainWindow).GetMethod(method, Private)!.Invoke(Window, args)!;

@@ -61,6 +61,10 @@ La **Collaboration Invite signée ordinaire** ne contient pas le code d’accès
 
 Un répertoire partiellement téléchargé ne devient pas arbitrairement le projet courant. L’Active précédent vérifié peut subsister pendant une nouvelle réception ou un échec d’activation.
 
+### Rouvrir un projet déjà reçu
+
+Dans le code source actuel, après confirmation par le Launcher du démarrage du processus Unity Editor pour le projet reçu, le Launcher mémorise le dossier local du projet, et non une invitation de session ou un code d'accès. Choisissez **Last project sent to Unity → Open this local project in Unity** pour travailler sur la copie actuellement approuvée sans la télécharger à nouveau. Le Launcher revérifie l'approbation enregistrée, la révision actuelle signée, l'identité du projet et la version exacte de Unity ; il n'écrase pas les modifications locales ni ne transmet d'identifiants de session. Ce lancement local ne rejoint pas de lui-même une session en direct et ne garantit pas que Unity reste hors ligne : les paramètres Unity existants et le package installé peuvent encore se reconnecter. Un chemin mémorisé obsolète ou déplacé n'est pas automatiquement remplacé par un autre projet. Consultez le [guide du Launcher](../launcher/README.md#reopen-the-last-received-guest-project) pour les actions prises en charge. Si le démarrage de Unity ne peut être confirmé, **Create copy of saved work…** permet de copier le contenu Unity enregistré dans un dossier séparé choisi par l'utilisateur, sans modifier le projet d'origine, lancer Unity ni rejoindre une session. Ce n'est pas une sauvegarde complète et le travail non enregistré n'est pas inclus ; vérifiez la copie dans Unity avant de l'utiliser.
+
 ### Reprise fondée sur la vérification
 
 Après interruption, le contenu déjà vérifié peut être réutilisé lorsque le contrat le permet. Ce n’est pas faire confiance à n’importe quel fichier présent : hashes et contrat d’activation restent déterminants.

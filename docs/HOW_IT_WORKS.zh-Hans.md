@@ -133,6 +133,10 @@ Guest 流程被刻意划分为多个阶段：
 
 TeamForge 有意避免把任意一个部分下载的目录当作当前项目。在接收更新的修订版本期间，或在激活失败的情况下，先前已验证的 Active 修订版本仍可保持可用。
 
+### 重新打开已接收的项目
+
+在当前源代码中，Launcher 确认已接收项目的 Unity Editor 进程已经启动后，Launcher 只记住本地项目文件夹，而不是会话邀请或访问码。选择 **Last project sent to Unity → Open this local project in Unity**，无需重新下载即可使用当前已批准的副本。Launcher 会重新检查已保存的批准信息、签名的当前修订版、项目身份和准确的 Unity 版本；不会覆盖本地编辑或提供会话凭据。此本地启动本身不会加入实时会话，也不保证 Unity 处于离线状态：现有 Unity 设置和已安装的包仍可能重新连接。过期或已移动的记忆路径不会自动替换成另一个项目。支持的操作见 [Launcher 指南](../launcher/README.md#reopen-the-last-received-guest-project)。 如果无法确认 Unity 已启动，可以通过 **Create copy of saved work…** 将已保存的 Unity 内容复制到用户选定的独立文件夹，不更改原始项目、不启动 Unity，也不加入会话。这不是完整备份，不包含未保存的工作；使用前请在 Unity 中检查副本。
+
 ### 断点续传是感知验证的（verification-aware）
 
 当传输中断时，在传输契约允许的情况下，TeamForge 可以复用已验证的内容。复用并不意味着“信任磁盘上碰巧存在的任何文件”；哈希与激活契约仍然具有权威性。

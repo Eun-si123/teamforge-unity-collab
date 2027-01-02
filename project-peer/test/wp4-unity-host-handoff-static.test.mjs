@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { assertVerifiedActiveLaunchWiringContract } from "../../scripts/release-csharp-contract.mjs";
 import { readUnityHostFlow } from "./helpers.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -124,26 +125,12 @@ test("WP4 Launcher retains the optional access code only in memory until exact U
   assert(bridgeIndex < bridgeSendIndex && bridgeSendIndex < localRemoveIndex);
   assert.match(receiveBody, /catch \(BridgeException exception\)[\s\S]*ClearPendingAccessCode\(\)/u);
 
-  const launchBody = unitySource.slice(
-    unitySource.indexOf("private async Task TryOpenUnityAsync"),
-    unitySource.indexOf("    // Private asynchronous stage seams"),
-  );
-  const revalidateIndex = launchBody.indexOf("_unityLaunchOperations.ValidateActive(");
-  const refreshIndex = launchBody.indexOf("_unityLaunchOperations.RefreshHandoff(sourceProject,");
-  const preparePathIndex = launchBody.indexOf("_unityLaunchOperations.PrepareActive(launchProject,");
-  const startInfoIndex = launchBody.indexOf("CreateUnityOpenStartInfo(editor, launchProject, _pendingAccessCode, preparedPath)");
-  const processIndex = launchBody.indexOf("_unityLaunchOperations.StartProcess(startInfo)");
-  const clearIndex = launchBody.indexOf("ClearPendingAccessCode()");
+  const core = await readFile(path.join(repositoryRoot, "launcher/src/TeamForge.Launcher.Core/UnityLaunchPolicy.Remembered.cs"), "utf8");
+  const storage = await readFile(path.join(repositoryRoot, "launcher/src/TeamForge.Launcher.Core/WindowsPrivateStorage.GuestLaunch.cs"), "utf8");
+  assertVerifiedActiveLaunchWiringContract(unitySource, core, storage);
   assert.match(unitySource, /UnityLaunchPolicy\.ValidateActiveResultAsync\(projects, state, result, token\)/u);
   assert.match(unitySource, /UnityLaunchPolicy\.RefreshHandoffForUnityLaunchAsync\(project, cancellationToken: token\)/u);
   assert.match(unitySource, /UnityPathStrategy\.PrepareAsync\(project\)/u);
-  assert.match(unitySource, /Process\.Start\);/u);
-  assert(revalidateIndex >= 0 && revalidateIndex < refreshIndex);
-  assert(refreshIndex >= 0 && refreshIndex < preparePathIndex);
-  assert(preparePathIndex >= 0 && preparePathIndex < startInfoIndex);
-  assert(startInfoIndex >= 0 && startInfoIndex < processIndex);
-  assert(processIndex >= 0 && processIndex < clearIndex);
-  assert.match(launchBody, /catch[\s\S]*DeleteRefreshedHandoff\(launchProject\)/u);
   assert.doesNotMatch(source, /AppendDiagnostic\([^\n]*pendingAccessCode/u);
   assert.match(source, /var interactive\s*=\s*!_closing/u);
   assert.match(source, /AccessCodeBox\.IsEnabled\s*=\s*interactive\s*&&\s*!_receiving\s*&&\s*_readyProject is null/u);
@@ -163,5 +150,5 @@ test("WP4 Launcher retains the optional access code only in memory until exact U
   const controlSendIndex = controlBody.indexOf("SendRequestAsync(command,");
   assert(cancelClearIndex >= 0 && controlSendIndex > cancelClearIndex);
   assert.match(source, /Window_Closing[\s\S]*ClearPendingAccessCode\(\)/u);
-  assert.match(launchBody, /startInfo\.Environment\.Remove\(UnityLaunchPolicy\.GuestAuthenticationEnvironmentVariable\)/u);
+  assert.match(core, /info\.Environment\.Remove\(GuestAuthenticationEnvironmentVariable\)/u);
 });

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 using TeamForge.Launcher.Core;
 using static TeamForge.Launcher.Core.LauncherLanguage;
 
@@ -128,13 +129,143 @@ public partial class MainWindow
         }
     }
 
-    private void ShowLastOpenedProject_Click(object sender, RoutedEventArgs e)
+    private void ShowLastOpenedRetainedProject(string canonicalActivePath)
     {
-        var path = LastOpenedProjectPath.Text;
+        LastOpenedRetainedProjectPath.Text = canonicalActivePath;
+        LastOpenedRetainedProjectMessage.Text = string.Empty;
+        LastOpenedRetainedProjectPanel.Visibility = Visibility.Visible;
+    }
+
+    private void RememberLastOpenedRetainedProject(string canonicalActivePath)
+    {
+        ShowLastOpenedRetainedProject(canonicalActivePath);
+        try
+        {
+            _stateStore.Save(_stateStore.Load() with { LastOpenedRetainedProjectPath = canonicalActivePath });
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            LastOpenedRetainedProjectMessage.Text = Of("TeamForge could not remember this folder for the next Launcher session. Copy the path before closing.");
+        }
+    }
+
+    // This is a location receipt only. An unresolved process or its marker
+    // cannot be declared gone from a remembered path, a restart, or a timer.
+    private void ShowStartupCheck(string canonicalActivePath)
+    {
+        StartupCheckPath.Text = canonicalActivePath;
+        StartupCheckMessage.Text = string.Empty;
+        StartupCheckPanel.Visibility = Visibility.Visible;
+        UpdateSavedWorkRecoveryActions();
+    }
+
+    private void RememberStartupCheck(string canonicalActivePath)
+    {
+        ShowStartupCheck(canonicalActivePath);
+        try { _stateStore.Save(_stateStore.Load() with { UnconfirmedStartupPath = canonicalActivePath }); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        { StartupCheckMessage.Text = Of("TeamForge could not remember this folder for the next Launcher session. Copy the path before closing."); }
+    }
+
+    private void UpdateStartupCheckAfterLaunch(GuestLaunchCommit commit, string canonicalActivePath)
+    {
+        if (!commit.RecoveryRecorded) RememberStartupCheck(canonicalActivePath);
+        else if (string.Equals(StartupCheckPath.Text, canonicalActivePath, StringComparison.OrdinalIgnoreCase))
+            ForgetStartupCheck();
+    }
+
+    private void ForgetStartupCheck()
+    {
+        try
+        {
+            // Clear only this local reminder. Never edit a startup record or
+            // touch the project merely because the user hides its path.
+            _stateStore.Save(_stateStore.Load() with { UnconfirmedStartupPath = null });
+            StartupCheckPath.Text = string.Empty;
+            StartupCheckMessage.Text = string.Empty;
+            StartupCheckPanel.Visibility = Visibility.Collapsed;
+            UpdateSavedWorkRecoveryActions();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        { StartupCheckMessage.Text = Of("The reminder could not be removed. The startup record was not changed."); }
+    }
+
+    private void ShowStartupCheckFolder_Click(object sender, RoutedEventArgs e) =>
+        ShowOpenedProjectFolder(StartupCheckPath.Text, StartupCheckMessage);
+
+    private void HideStartupCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (CanMutateRecovery) ForgetStartupCheck();
+    }
+
+    private async void OpenRememberedProject_Click(object sender, RoutedEventArgs e)
+    {
+        var bridge = _bridge;
+        if (bridge is null || !OpenRememberedProjectButton.IsEnabled || !CanMutateRecovery ||
+            _previewOperation is not null || _savedWorkRecoveryRunning) return;
+        var operation = BeginUnityOperation();
+        if (operation is null) return;
+        try
+        {
+            var committed = await UnityLaunchPolicy.CommitRememberedWindowsAsync(LastOpenedProjectPath.Text, _userPaths.StateDirectory,
+                (root, state, active, prepare, token) => _unityLaunchOperations.InspectLocal(bridge, root, state, active, false, prepare, token),
+                async (version, token) =>
+                {
+                    var editor = await _unityLaunchOperations.FindEditor(version, token);
+                    if (editor is not null || !IsCurrentUnityOperation(operation)) return editor;
+                    var dialog = new OpenFileDialog { Title = T($"Select Unity {version}", $"Unity {version} 선택"),
+                        Filter = "Unity Editor (Unity.exe)|Unity.exe", CheckFileExists = true };
+                    if (dialog.ShowDialog(this) != true || !IsCurrentUnityOperation(operation)) return null;
+                    return await _unityLaunchOperations.VerifyEditor(dialog.FileName, version, token);
+                }, _unityLaunchOperations.PrepareExisting, _unityLaunchOperations.AcquireLaunchLease,
+                _unityLaunchOperations.StartProcess, operation.Token);
+            if (committed is null) return;
+            ObserveGuestLaunch(committed);
+            if (!IsCurrentUnityOperation(operation)) return;
+            UpdateStartupCheckAfterLaunch(committed, LastOpenedProjectPath.Text);
+            LastOpenedProjectMessage.Text = T("Unity started for the local copy. No session invitation was sent.",
+                "이 로컬 프로젝트로 Unity를 시작했습니다. 런처는 세션 참가 초대를 전달하지 않았습니다.") + RecoveryReceiptNotice(committed);
+        }
+        catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
+        catch (GuestStartupOutcomeUnknownException)
+        {
+            if (IsCurrentUnityOperation(operation))
+            {
+                RememberStartupCheck(LastOpenedProjectPath.Text);
+                LastOpenedProjectMessage.Text = UnknownStartupMessage();
+            }
+        }
+        catch (GuestStartupBlockedException)
+        {
+            if (IsCurrentUnityOperation(operation))
+            {
+                RememberStartupCheck(LastOpenedProjectPath.Text);
+                LastOpenedProjectMessage.Text = BlockedStartupMessage();
+            }
+        }
+        catch (Exception ex) when (ex is BridgeException or IOException or InvalidDataException or UnauthorizedAccessException
+            or InvalidOperationException or TimeoutException or Win32Exception or ArgumentException)
+        {
+            if (!IsCurrentUnityOperation(operation)) return;
+            LastOpenedProjectMessage.Text = T("Couldn't safely open that local copy. Show the remembered folder if it still exists, find the moved folder yourself, or receive the current project with a fresh invite.",
+                "이 로컬 사본을 안전하게 열 수 없습니다. 기억된 폴더가 남아 있다면 확인하고, 옮겼다면 직접 찾거나 새 초대로 현재 프로젝트를 받으세요.");
+            AppendDiagnostic("remembered_local_open_failed");
+        }
+        finally { FinishUnityOperation(operation); }
+    }
+
+    private void ShowLastOpenedProject_Click(object sender, RoutedEventArgs e) =>
+        ShowOpenedProjectFolder(LastOpenedProjectPath.Text, LastOpenedProjectMessage);
+
+    private void ShowLastOpenedRetainedProject_Click(object sender, RoutedEventArgs e) =>
+        ShowOpenedProjectFolder(LastOpenedRetainedProjectPath.Text, LastOpenedRetainedProjectMessage);
+
+    private void ShowOpenedProjectFolder(string path, TextBlock message)
+    {
         if (_closing || string.IsNullOrEmpty(path)) return;
         if (!Directory.Exists(path))
         {
-            LastOpenedProjectMessage.Text = Of("The last project folder is no longer available at this location.");
+            message.Text = Of("The last project folder is no longer available at this location.");
             return;
         }
         try
@@ -146,11 +277,11 @@ public partial class MainWindow
             { UseShellExecute = false };
             info.ArgumentList.Add(path);
             using var explorer = Process.Start(info);
-            LastOpenedProjectMessage.Text = string.Empty;
+            message.Text = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
         {
-            LastOpenedProjectMessage.Text = Of("Windows could not show the project folder. You can copy its path instead.");
+            message.Text = Of("Windows could not show the project folder. You can copy its path instead.");
         }
     }
 
@@ -173,23 +304,53 @@ public partial class MainWindow
             var existing = await _unityLaunchOperations.ValidateExisting(source, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             if (IsAlreadyOpen(existing.ActivePath)) return;
+            var (descriptor, _) = await UnityLaunchPolicy.InspectSelectedRevisionAsync(existing,
+                token => _unityLaunchOperations.InspectLocal(_bridge, existing.ProjectsRoot, _userPaths.StateDirectory,
+                    existing.ActivePath, true, true, token), operation.Token);
+            if (!IsCurrentUnityOperation(operation)) return;
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(existing.UnityVersion, operation, existingProject: true);
             if (!IsCurrentUnityOperation(operation) || editor is null) return;
             StatusText.Text = Of("Preparing the existing project without joining the session…");
             var preparedPath = await _unityLaunchOperations.PrepareExisting(existing, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
-            var startInfo = UnityLaunchPolicy.CreateExistingProjectOpenStartInfo(editor, existing, preparedPath);
-            using var unity = _unityLaunchOperations.StartProcess(startInfo) ?? throw new InvalidOperationException("Unity did not start.");
-            RememberLastOpenedProject(existing.ActivePath);
+            var (committed, isCurrent) = await UnityLaunchPolicy.CommitExistingWindowsAsync(existing, _userPaths.StateDirectory,
+                descriptor, editor, preparedPath,
+                token => _unityLaunchOperations.InspectLocal(_bridge, existing.ProjectsRoot, _userPaths.StateDirectory,
+                    existing.ActivePath, true, false, token), _unityLaunchOperations.AcquireLaunchLease,
+                _unityLaunchOperations.StartProcess, operation.Token);
+            ObserveGuestLaunch(committed);
+            if (!IsCurrentUnityOperation(operation)) return;
+            if (isCurrent) RememberLastOpenedProject(existing.ActivePath);
+            else RememberLastOpenedRetainedProject(existing.ActivePath);
+            UpdateStartupCheckAfterLaunch(committed, existing.ActivePath);
             ClearPendingAccessCode();
             StatusText.Text = T($"Unity {existing.UnityVersion} started for the existing verified project. Wait for Unity to finish loading. This launch does not join the failed session.",
-                $"Unity {existing.UnityVersion}을(를) 켰습니다. 이미 받은 Project가 다 열릴 때까지 기다리세요. 세션에는 참가하지 않습니다.");
+                $"Unity {existing.UnityVersion}을(를) 켰습니다. 이미 받은 Project가 다 열릴 때까지 기다리세요. 세션에는 참가하지 않습니다.") + RecoveryReceiptNotice(committed);
             _diagnosticContext = _diagnosticContext with { Operation = "existing_active_opened", StableErrorCode = "none" };
             AppendDiagnostic("existing_verified_active_open_started");
             ClearFailure();
         }
         catch (OperationCanceledException) when (!IsCurrentUnityOperation(operation)) { }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
+        catch (GuestStartupOutcomeUnknownException)
+        {
+            if (IsCurrentUnityOperation(operation))
+            {
+                ClearPendingAccessCode();
+                // A possible offline start does not replace either confirmed receipt.
+                RememberStartupCheck(source.ActivePath);
+                ShowFailure(UnknownStartupMessage(), "unity_startup_unknown", UnknownStartupMessage());
+            }
+        }
+        catch (GuestStartupBlockedException)
+        {
+            if (IsCurrentUnityOperation(operation))
+            {
+                ClearPendingAccessCode();
+                RememberStartupCheck(source.ActivePath);
+                ShowFailure(BlockedStartupMessage(), "unity_startup_unresolved", BlockedStartupMessage());
+            }
+        }
+        catch (Exception exception) when (exception is BridgeException or IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
         {
             if (!IsCurrentUnityOperation(operation)) return;
             var status = exception is ExecutionAliasUnavailableException
@@ -211,6 +372,7 @@ public partial class MainWindow
         VerifiedActiveProject? sourceProject = null;
         VerifiedActiveProject? launchProject = null;
         var started = false;
+        var startupOutcomeUnknown = false;
         try
         {
             StatusText.Text = Of("Checking the received project before opening Unity…");
@@ -221,23 +383,39 @@ public partial class MainWindow
             var editor = selectedEditor ?? await FindVerifiedUnityEditorAsync(sourceProject.UnityVersion, operation, existingProject: false);
             if (!IsCurrentUnityOperation(operation) || editor is null) return;
             StatusText.Text = Of("Preparing the received project for Unity…");
+            // A short existing Node lock preflight may reclaim only a
+            // recognized stale Node owner, before the one-shot handoff is
+            // refreshed/retired. It never gives permission to start.
+            await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(sourceProject, operation.Token);
+            try
+            {
+                await _unityLaunchOperations.InspectLocal(_bridge, sourceProject.ProjectsRoot, _userPaths.StateDirectory,
+                    sourceProject.ActivePath, false, true, operation.Token);
+            }
+            catch (BridgeException)
+            {
+                await UnityLaunchPolicy.RequireCurrentOnlineProjectAsync(sourceProject, operation.Token);
+                throw;
+            }
+            if (!IsCurrentUnityOperation(operation)) return;
             launchProject = await _unityLaunchOperations.RefreshHandoff(sourceProject, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
             var preparedPath = await _unityLaunchOperations.PrepareActive(launchProject, operation.Token);
             if (!IsCurrentUnityOperation(operation)) return;
-            var startInfo = UnityLaunchPolicy.CreateUnityOpenStartInfo(editor, launchProject, _pendingAccessCode, preparedPath);
-            try
-            {
-                using var unity = _unityLaunchOperations.StartProcess(startInfo) ?? throw new InvalidOperationException("Unity did not start.");
-                started = true;
-            }
-            finally { startInfo.Environment.Remove(UnityLaunchPolicy.GuestAuthenticationEnvironmentVariable); }
+            var committed = await UnityLaunchPolicy.CommitOnlineWindowsAsync(launchProject, editor, preparedPath,
+                _pendingAccessCode, token => _unityLaunchOperations.InspectLocal(_bridge, launchProject.ProjectsRoot,
+                    _userPaths.StateDirectory, launchProject.ActivePath, false, false, token),
+                _unityLaunchOperations.AcquireLaunchLease, _unityLaunchOperations.StartProcess, operation.Token);
+            started = true;
+            ObserveGuestLaunch(committed);
+            if (!IsCurrentUnityOperation(operation)) return;
             var openedVersion = sourceProject.UnityVersion;
             ClearPendingAccessCode();
             InvalidateReadyProject();
             RememberLastOpenedProject(launchProject.ActivePath);
+            UpdateStartupCheckAfterLaunch(committed, launchProject.ActivePath);
             StatusText.Text = T($"Unity {openedVersion} started for the verified project. Wait for Unity to finish loading, then check the collaboration connection in TeamForge Home.",
-                $"Unity {openedVersion}을(를) 켰습니다. 다 불러올 때까지 기다린 뒤, TeamForge 창에서 협업이 연결됐는지 확인하세요.");
+                $"Unity {openedVersion}을(를) 켰습니다. 다 불러올 때까지 기다린 뒤, TeamForge 창에서 협업이 연결됐는지 확인하세요.") + RecoveryReceiptNotice(committed);
             _diagnosticContext = _diagnosticContext with { Operation = "unity_open_started", StableErrorCode = "none" };
             AppendDiagnostic("unity_open_started");
             ClearFailure();
@@ -273,7 +451,34 @@ public partial class MainWindow
             ShowFailure(Of("This project is no longer the current version. Receive it again to join online."),
                 "guest_online_project_superseded", exception.Message);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
+        catch (BridgeException exception) when (launchProject is null && exception.Code == "activation_busy")
+        {
+            if (IsCurrentUnityOperation(operation))
+                ShowFailure(T("Another activation is in progress. Wait briefly and open Unity again.",
+                    "다른 프로젝트 활성화가 진행 중입니다. 잠시 후 Unity를 다시 여세요."), "activation_busy", exception.UserMessage);
+        }
+        catch (GuestStartupOutcomeUnknownException)
+        {
+            // A child might already consume this handoff. Retain it, but
+            // retire ready state and access-code copies; never start again.
+            startupOutcomeUnknown = true;
+            if (!IsCurrentUnityOperation(operation)) return;
+            ClearPendingAccessCode();
+            InvalidateReadyProject();
+            if (launchProject is not null) RememberStartupCheck(launchProject.ActivePath);
+            ShowFailure(UnknownStartupMessage(), "unity_startup_unknown", UnknownStartupMessage());
+        }
+        catch (GuestStartupBlockedException)
+        {
+            if (!IsCurrentUnityOperation(operation)) return;
+            // No new Process.Start was called. Only this attempt's verified
+            // refreshed handoff may be retired by the existing finally block.
+            ClearPendingAccessCode();
+            InvalidateReadyProject();
+            if (launchProject is not null) RememberStartupCheck(launchProject.ActivePath);
+            ShowFailure(BlockedStartupMessage(), "unity_startup_unresolved", BlockedStartupMessage());
+        }
+        catch (Exception exception) when (exception is BridgeException or IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or TimeoutException or Win32Exception)
         {
             if (!IsCurrentUnityOperation(operation)) return;
             try
@@ -299,7 +504,7 @@ public partial class MainWindow
         {
             try
             {
-                if (!started && launchProject is not null) UnityLaunchPolicy.DeleteRefreshedHandoff(launchProject);
+                if (!started && !startupOutcomeUnknown && launchProject is not null) UnityLaunchPolicy.DeleteRefreshedHandoff(launchProject);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
             {
@@ -325,6 +530,38 @@ public partial class MainWindow
                 }
             }
             finally { FinishUnityOperation(operation); }
+        }
+    }
+
+    private static string UnknownStartupMessage() => T(
+        "Unity may already be starting. The project and startup record were kept; check the existing Unity window, do not start the same copy again.",
+        "Unity가 이미 시작 중일 수 있습니다. 프로젝트와 시작 기록은 보존했습니다. 기존 Unity 창을 확인하고 같은 사본을 다시 열지 마세요.");
+
+    private static string BlockedStartupMessage() => T(
+        "No new Unity was started. TeamForge could not confirm that the previous startup ended. Check the existing Unity window and the project folder below.",
+        "새 Unity를 실행하지 않았습니다. 이전 시작이 끝났는지 확인하지 못했습니다. 기존 Unity 창과 아래 Project 폴더를 확인하세요.");
+
+    private static string RecoveryReceiptNotice(GuestLaunchCommit commit) => commit.RecoveryRecorded ? string.Empty : T(
+        " The startup recovery record could not be confirmed.", " 시작 복구 기록을 확인하지 못했습니다.");
+
+    private void ObserveGuestLaunch(GuestLaunchCommit commit)
+    {
+        if (commit.RetireAfterExit is null) { commit.Process.Dispose(); return; }
+        _ = RetireWhenExitedAsync(commit);
+    }
+
+    private async Task RetireWhenExitedAsync(GuestLaunchCommit commit)
+    {
+        using var process = commit.Process;
+        try
+        {
+            await process.WaitForExitAsync();
+            commit.RetireAfterExit!();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or Win32Exception)
+        {
+            // A busy/unknown reservation remains protected for next launch.
+            if (!_closing) AppendDiagnostic("unity_startup_receipt_retirement_deferred");
         }
     }
 
@@ -401,7 +638,9 @@ public partial class MainWindow
         Func<VerifiedActiveProject, CancellationToken, Task<VerifiedActiveProject>> RefreshHandoff,
         Func<VerifiedActiveProject, CancellationToken, Task<PreparedUnityLaunchPath>> PrepareActive,
         Func<VerifiedExistingProject, CancellationToken, Task<PreparedUnityLaunchPath>> PrepareExisting,
-        Func<ProcessStartInfo, Process?> StartProcess)
+        Func<ProcessStartInfo, Process?> StartProcess,
+        Func<BridgeClient?, string, string, string, bool, bool, CancellationToken, Task<JsonElement>> InspectLocal,
+        Func<VerifiedExistingProject, string, IGuestLaunchLease> AcquireLaunchLease)
     {
         public static UnityLaunchOperations Production { get; } = new(
             (projects, state, result, token) => UnityLaunchPolicy.ValidateActiveResultAsync(projects, state, result, token),
@@ -422,7 +661,17 @@ public partial class MainWindow
                 return prepared;
             },
             (project, _) => UnityPathStrategy.PrepareAsync(project),
-            Process.Start);
+            Process.Start, InspectLocalAsync, WindowsPrivateStorage.AcquireGuestLaunchLease);
+
+        private static Task<JsonElement> InspectLocalAsync(BridgeClient? bridge, string root, string state, string active,
+            bool retained, bool prepare, CancellationToken token)
+        {
+            if (bridge is null) throw new InvalidOperationException("The local Guest runtime is unavailable.");
+            var values = new Dictionary<string, object?> { ["managedRoot"] = root, ["stateRoot"] = state, ["activePath"] = active };
+            if (prepare) values["allowRetained"] = retained;
+            var command = prepare ? "prepare_local_launch" : retained ? "inspect_local_revision" : "inspect_local_active";
+            return bridge.SendRequestAsync(command, values, token, finishStartedFrameOnCancellation: !prepare);
+        }
 
         private static async Task<VerifiedUnityEditor?> FindEditorAsync(string version, CancellationToken token)
         {

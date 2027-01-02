@@ -9,11 +9,12 @@ import { validateDescriptor } from "./descriptor.mjs";
 import { fail, throwIfDownloadCancelled } from "./errors.mjs";
 import { assertNoRedirectedDirectorySegments, assertOrdinaryLocalPathSyntax, isPathInsideOrEqual } from "./filesystem-safety.mjs";
 import { ManagedProjectStore, materializeProjectFiles } from "./managed-project.mjs";
-import { assertPortableSourceTree, buildManifest, validateManifest } from "./manifest.mjs";
+import { assertPortableSourceTree, validateManifest } from "./manifest.mjs";
 import { readPublicationMetadata } from "./publication-metadata.mjs";
 import { duplicateAssetGuids, inspectRecoveryAssetIdentities, isAssetMetadata } from "./recovery-asset-identity.mjs";
 import { inspectPrefabDependencyConflicts } from "./recovery-prefab-dependencies.mjs";
 import { createRecoveryMaterializationReader } from "./recovery-materialization-reader.mjs";
+import { captureSavedProjectSnapshot, rejectProjectIdentity } from "./saved-project-snapshot.mjs";
 import { applyRecoverySceneChoices } from "./recovery-scene-choices.mjs";
 import { createRecoveryReviewGuide } from "./recovery-review-guide.mjs";
 import { reviewRecoveryReferences } from "./recovery-reference-review.mjs";
@@ -452,13 +453,6 @@ async function mergeSavedUnityFiles(plan, store, localStore, captured, chunkSize
   return { merged, unresolved };
 }
 
-function rejectProjectIdentity(files) {
-  // The detached draft must never carry a signed Active identity marker.
-  if (files.some(file => /^projectsettings\/teamforgeproject\.json(?:\.lock)?$/iu.test(file.path))) {
-    fail("recovery_identity_present", "A recovery candidate cannot contain a TeamForge Project identity marker.");
-  }
-}
-
 // The same signed historical identity check is used by discovery and recovery.
 export async function validateRetainedRecoveryRevision({ managed, current, previousRevision,
   previousManifestHash, previousDescriptorHash }) {
@@ -545,48 +539,13 @@ export async function recoverDetachedSavedWork({ managedRoot, projectUuid, previ
   const localCache = path.join(output, "temporary-chunks");
   const localStore = new ChunkStore(localCache);
   try {
-    // Hash actual saved bytes regardless of reuse. Only borrow content
-    // already addressed by the current signed manifest and verified in
-    // the managed store. Never put unpublished content into that store.
-    const signedHashes = new Set();
-    for (const file of current.manifest.files)
-      for (const chunk of file.chunks) signedHashes.add(chunk.hash);
-    const captured = new Set(), borrowed = new Set();
-    const captureStorage = { stagedChunks:0, stagedBytes:0, reusedSignedChunks:0,
-      reusedSignedBytes:0, duplicateChunks:0, duplicateBytes:0 };
-    const { manifest: local, assertSourceUnchanged } = await buildManifest({
+    const { manifest: local, assertSourceUnchanged, captured, captureStorage, combinedStore } = await captureSavedProjectSnapshot({
       projectRoot: oldPath, projectUuid, baselineRevision: previousRevision,
-      chunkSize: current.manifest.chunkSize, checkPublicationBudget: true, signal, retainSourceCheck: true,
-      store: { async put(bytes, hash) {
-        throwIfDownloadCancelled(signal);
-        if (captured.has(hash) || borrowed.has(hash)) {
-          captureStorage.duplicateChunks++;
-          captureStorage.duplicateBytes+=bytes.length;
-          return hash;
-        }
-        if (signedHashes.has(hash) && await store.has(hash,bytes.length,true)) {
-          throwIfDownloadCancelled(signal);
-          borrowed.add(hash);
-          captureStorage.reusedSignedChunks++;
-          captureStorage.reusedSignedBytes+=bytes.length;
-        } else {
-          throwIfDownloadCancelled(signal);
-          await localStore.put(bytes,hash);
-          captured.add(hash);
-          captureStorage.stagedChunks++;
-          captureStorage.stagedBytes+=bytes.length;
-        }
-        return hash;
-      } },
+      signedManifest: current.manifest, signedStore: store, localStore, checkPublicationBudget: true, signal,
     });
     throwIfDownloadCancelled(signal);
     const oldAfter = await readUnityProjectDescriptor(oldPath, { expectedProjectUuid: projectUuid, required: true });
     if (oldAfter.digest !== digest) fail("recovery_source_changed", "The retained Project identity changed during capture.");
-    // All reads still verify the addressed bytes. If a borrowed chunk
-    // disappears later, fail rather than reread a mutable Unity project.
-    const combinedStore = { read(hash, size) {
-      return captured.has(hash) ? localStore.read(hash, size) : store.read(hash, size);
-    } };
     const identityReview = await inspectRecoveryAssetIdentities({
       host: current.manifest, local, base: previous.manifest,
     }, combinedStore, signal);

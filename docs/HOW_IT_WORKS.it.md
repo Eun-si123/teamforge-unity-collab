@@ -61,6 +61,10 @@ La **Collaboration Invite firmata standard** non contiene il codice di accesso a
 
 Una directory parzialmente scaricata non diventa il progetto corrente. L'Active precedente verificato può restare disponibile durante ricezione o fallimento dell'attivazione.
 
+### Riaprire un progetto già ricevuto
+
+Nel codice sorgente attuale, dopo che il Launcher ha confermato l'avvio del processo Unity Editor per il progetto ricevuto, il Launcher ricorda la cartella locale del progetto, non un invito di sessione o un codice di accesso. Scegli **Last project sent to Unity → Open this local project in Unity** per lavorare sulla copia attualmente approvata senza scaricarla di nuovo. Il Launcher ricontrolla l'approvazione salvata, la revisione corrente firmata, l'identità del progetto e l'esatta versione di Unity; non sovrascrive le modifiche locali né fornisce credenziali di sessione. Questo avvio locale non partecipa di per sé a una sessione in corso e non garantisce che Unity rimanga offline: le impostazioni Unity esistenti e il pacchetto installato possono ancora riconnettersi. Un percorso ricordato obsoleto o spostato non viene sostituito automaticamente con un altro progetto. Consulta la [guida del Launcher](../launcher/README.md#reopen-the-last-received-guest-project) per le azioni supportate. Se l'avvio di Unity non può essere confermato, **Create copy of saved work…** permette di copiare il contenuto Unity salvato in una cartella separata scelta dall'utente, senza modificare il progetto originale, avviare Unity o partecipare a una sessione. Non è un backup completo e non include il lavoro non salvato; controlla la copia in Unity prima di utilizzarla.
+
 ### Ripresa consapevole della verifica
 
 Si riutilizzano solo contenuti già verificati dove il contratto lo permette. Non significa fidarsi di qualunque file sul disco: hash e contratto d'attivazione restano vincolanti.

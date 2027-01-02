@@ -18,6 +18,8 @@ public partial class MainWindow
     {
         RecoverSavedWorkButton.IsEnabled = CanMutateRecovery && _runtimeReady &&
             _bridge is not null && _previewOperation is null;
+        CreateSavedCopyButton.IsEnabled = RecoverSavedWorkButton.IsEnabled &&
+            StartupCheckPanel.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(StartupCheckPath.Text);
         CancelSavedWorkRecoveryButton.Visibility = _savedWorkRecoveryRunning ? Visibility.Visible : Visibility.Collapsed;
         CancelSavedWorkRecoveryButton.IsEnabled = !_closing && _savedWorkRecoveryRunning && !_savedWorkCancelPending;
     }

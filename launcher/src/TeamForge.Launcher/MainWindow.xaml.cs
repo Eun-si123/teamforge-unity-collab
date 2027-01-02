@@ -67,6 +67,8 @@ public partial class MainWindow : Window
         var state = _stateStore.Load();
         DestinationTextBox.Text = state.LastProjectsRoot ?? _userPaths.DefaultProjectsRoot;
         if (state.LastOpenedProjectPath is { } lastPath) ShowLastOpenedProject(lastPath);
+        if (state.LastOpenedRetainedProjectPath is { } retained) ShowLastOpenedRetainedProject(retained);
+        if (state.UnconfirmedStartupPath is { } startup) ShowStartupCheck(startup);
         _diagnosticContext = _diagnosticContext with { ManagedRoot = DestinationTextBox.Text };
         ReceiveProgress.IsIndeterminate = true;
         UpdateButtons();
@@ -1258,6 +1260,8 @@ public partial class MainWindow : Window
         AccessCodeBox.IsEnabled = interactive && !_receiving && _readyProject is null;
         RememberCodeForRetriesCheckBox.IsEnabled = interactive && !_receiving;
         OpenUnityButton.IsEnabled = interactive && _readyProject is not null && !_receiving;
+        OpenRememberedProjectButton.IsEnabled = interactive && _runtimeReady && !_receiving &&
+            _previewOperation is null && !_savedWorkRecoveryRunning && LastOpenedProjectPanel.Visibility == Visibility.Visible;
         ChooseUnityButton.IsEnabled = interactive && (_readyProject is not null || _existingVerifiedProject is not null) && !_receiving;
         UpdateExistingRecoveryAction();
     }

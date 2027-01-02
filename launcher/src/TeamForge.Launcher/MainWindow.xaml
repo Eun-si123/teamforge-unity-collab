@@ -78,10 +78,44 @@
                     <TextBlock Text="Last project sent to Unity" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBox x:Name="LastOpenedProjectPath" Margin="0,5,0,0" IsReadOnly="True"
                              TextWrapping="Wrap" AutomationProperties.Name="Actual local Unity project folder" />
-                    <TextBlock Margin="0,5,0,0" Text="This is the actual local project folder. Unity may still be loading. TeamForge does not register projects in Unity Hub."
+                    <TextBlock Margin="0,5,0,0" Text="This remembers the project sent to Unity while it was current. It must still be current to reopen here. Unity may still be loading. TeamForge does not register projects in Unity Hub."
                                TextWrapping="Wrap" Foreground="#666" />
+                    <Button x:Name="OpenRememberedProjectButton" Content="Open this local project in Unity"
+                            Click="OpenRememberedProject_Click" IsEnabled="False" Margin="0,6,0,0" HorizontalAlignment="Left" />
                     <Button Content="Show project folder" Margin="0,6,0,0" HorizontalAlignment="Left" Click="ShowLastOpenedProject_Click" />
                     <TextBlock x:Name="LastOpenedProjectMessage" Margin="0,5,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel x:Name="LastOpenedRetainedProjectPanel" Margin="0,12,0,0" Visibility="Collapsed">
+                    <TextBlock Text="Last earlier project opened without joining" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBox x:Name="LastOpenedRetainedProjectPath" Margin="0,5,0,0" IsReadOnly="True"
+                             TextWrapping="Wrap" AutomationProperties.Name="Earlier local Unity project folder" />
+                    <TextBlock Margin="0,5,0,0" Text="This earlier copy is separate from the last current project. This saved path is for finding your local work; it does not reopen or join a session."
+                               TextWrapping="Wrap" Foreground="#666" />
+                    <Button Content="Show earlier project folder" Margin="0,6,0,0" HorizontalAlignment="Left" Click="ShowLastOpenedRetainedProject_Click" />
+                    <TextBlock x:Name="LastOpenedRetainedProjectMessage" Margin="0,5,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel x:Name="StartupCheckPanel" Margin="0,12,0,0" Visibility="Collapsed">
+                    <TextBlock Text="Last Unity startup that needed checking" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBox x:Name="StartupCheckPath" Margin="0,5,0,0" IsReadOnly="True" TextWrapping="Wrap"
+                             AutomationProperties.Name="Project folder with unconfirmed startup" />
+                    <TextBlock Margin="0,5,0,0" Text="Check the existing Unity window. If it is open, keep working there and save. This folder may contain your saved edits. Do not delete the startup record or open the same copy manually while its status is uncertain."
+                               TextWrapping="Wrap" Foreground="#666" />
+                    <TextBlock Margin="0,5,0,0" Text="If there is no usable Unity window, create a separate copy of saved work before trying a fresh receive. Keep the original. The saved copy is not a merge or a collaboration session."
+                               TextWrapping="Wrap" Foreground="#666" />
+                    <WrapPanel Margin="0,6,0,0">
+                        <Button Content="Show project folder" Click="ShowStartupCheckFolder_Click" />
+                        <Button x:Name="CreateSavedCopyButton" Content="Create copy of saved work…" Click="CreateSavedCopy_Click" IsEnabled="False" />
+                        <Button Content="Hide reminder (keeps startup record)" Margin="8,0,0,0" Click="HideStartupCheck_Click" />
+                    </WrapPanel>
+                    <TextBlock x:Name="StartupCheckMessage" Margin="0,5,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel x:Name="SavedCopyResultPanel" Margin="0,12,0,0" Visibility="Collapsed">
+                    <TextBlock Text="Last confirmed saved copy (Unity review required)" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBox x:Name="SavedCopyResultPath" Margin="0,5,0,0" IsReadOnly="True" TextWrapping="Wrap"
+                             AutomationProperties.Name="Saved copy project folder" />
+                    <TextBlock x:Name="SavedCopyResultSummary" Margin="0,5,0,0" TextWrapping="Wrap" />
+                    <Button Content="Show saved copy folder" Margin="0,6,0,0" HorizontalAlignment="Left" Click="ShowSavedCopyFolder_Click" />
+                    <TextBlock x:Name="SavedCopyResultMessage" Margin="0,5,0,0" TextWrapping="Wrap" />
                 </StackPanel>
                 <TextBlock x:Name="EarlierProjectsText" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
                 <Button x:Name="OpenEarlierProjectsButton" Content="Show the earlier versions" Margin="0,8,0,0" HorizontalAlignment="Left"

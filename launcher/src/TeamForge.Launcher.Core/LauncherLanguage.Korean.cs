@@ -53,10 +53,24 @@ public static partial class LauncherLanguage
         ["TeamForge creates the received project inside this folder and activates it only after every signed file is verified."] =
             "이 폴더 아래에 받은 Project를 만들고 서명된 파일을 모두 확인한 뒤에만 사용합니다.",
         ["Last project sent to Unity"] = "마지막으로 Unity에 연 Project",
+        ["Last earlier project opened without joining"] = "참가 없이 마지막에 연 이전 버전 Project",
+        ["Earlier local Unity project folder"] = "이전 로컬 Unity Project 폴더",
+        ["This earlier copy is separate from the last current project. This saved path is for finding your local work; it does not reopen or join a session."] =
+            "이전 버전 사본은 마지막 현재 버전과 별개입니다. 이 경로는 로컬 작업을 찾기 위한 것이며 Unity를 다시 열거나 세션에 참가하지 않습니다.",
+        ["Show earlier project folder"] = "이전 Project 폴더 보기",
         ["Actual local Unity project folder"] = "실제 로컬 Unity Project 폴더",
-        ["This is the actual local project folder. Unity may still be loading. TeamForge does not register projects in Unity Hub."] =
-            "실제 Project 폴더입니다. Unity가 아직 불러오는 중일 수 있습니다. TeamForge는 Unity Hub에 Project를 등록하지 않습니다.",
+        ["This remembers the project sent to Unity while it was current. It must still be current to reopen here. Unity may still be loading. TeamForge does not register projects in Unity Hub."] =
+            "현재 버전일 때 Unity에 연 Project 폴더를 기억합니다. 이 버튼으로 다시 열려면 여전히 현재 버전이어야 합니다. Unity가 아직 불러오는 중일 수 있습니다. TeamForge는 Unity Hub에 Project를 등록하지 않습니다.",
         ["TeamForge could not remember this folder for the next Launcher session. Copy the path before closing."] = "다음 실행을 위해 폴더를 기억하지 못했습니다. 창을 닫기 전에 경로를 복사하세요.",
+        ["Open this local project in Unity"] = "이 로컬 프로젝트를 Unity에서 열기",
+        ["Last Unity startup that needed checking"] = "확인이 필요했던 마지막 Unity 시작",
+        ["Project folder with unconfirmed startup"] = "시작을 확인하지 못한 Project 폴더",
+        ["Check the existing Unity window. If it is open, keep working there and save. This folder may contain your saved edits. Do not delete the startup record or open the same copy manually while its status is uncertain."] =
+            "기존 Unity 창을 확인하세요. 열려 있다면 그 창에서 작업을 계속하고 저장하세요. 이 폴더에 저장한 편집 내용이 남아 있을 수 있습니다. 상태를 확인하지 못한 동안 시작 기록을 지우거나 같은 사본을 직접 열지 마세요.",
+        ["If there is no usable Unity window, create a separate copy of saved work before trying a fresh receive. Keep the original. The saved copy is not a merge or a collaboration session."] =
+            "사용할 Unity 창이 없다면 다시 받기 전에 저장한 작업을 별도로 복사하세요. 원본은 그대로 두세요. 이 사본은 병합하거나 협업하는 세션이 아닙니다.",
+        ["Hide reminder (keeps startup record)"] = "안내 숨기기 (시작 기록 보존)",
+        ["The reminder could not be removed. The startup record was not changed."] = "안내를 지우지 못했습니다. 시작 기록은 바뀌지 않았습니다.",
         ["Show project folder"] = "Project 폴더 보기",
         ["The last project folder is no longer available at this location."] = "이 위치에서 마지막 Project 폴더를 찾을 수 없습니다.",
         ["Windows could not show the project folder. You can copy its path instead."] = "폴더를 열 수 없습니다. 대신 경로를 복사할 수 있습니다.",
@@ -282,6 +296,26 @@ public static partial class LauncherLanguage
         ["Unity handoff cleanup could not complete safely. Receive the project again."] =
             "Unity를 열 준비를 정리하지 못했습니다. Project를 다시 받으세요.",
         ["Unity version is not installed or cannot be found."] = "맞는 버전의 Unity가 없거나 찾을 수 없습니다.",
+
+        // Separate copy of a remembered signed revision's saved content
+        ["Create copy of saved work…"] = "저장한 작업 사본 만들기…",
+        ["Last confirmed saved copy (Unity review required)"] = "마지막으로 확인된 작업 사본 (Unity에서 확인 필요)",
+        ["Saved copy project folder"] = "저장한 사본 프로젝트 폴더",
+        ["Show saved copy folder"] = "저장한 사본 폴더 열기",
+        ["Choose a separate folder for the saved copy"] = "저장한 작업 사본을 만들 폴더 선택",
+        ["Save any open Unity work first, if possible. Copy saved Unity project content to a separate folder; unsaved changes, local settings, caches and excluded files are not included. This is not a full backup or merge. The original and startup record stay untouched. Nothing opens or joins automatically."] =
+            "가능하면 열려 있는 Unity 작업을 먼저 저장하세요. 저장한 Unity 프로젝트 내용을 별도 폴더에 복사합니다. 저장하지 않은 변경, 로컬 설정, 캐시와 제외된 파일은 들어가지 않습니다. 전체 백업이나 병합이 아닙니다. 원본과 시작 기록은 그대로 두고 Unity를 자동으로 열거나 협업에 참가하지 않습니다.",
+        ["Create a separate saved copy"] = "저장한 작업 사본 만들기",
+        ["Could not select the saved-copy folders. The original project was not changed."] = "폴더를 고르지 못했습니다. 원래 프로젝트는 바꾸지 않았습니다.",
+        ["Creating a separate copy of saved Unity work…"] = "저장한 Unity 작업의 사본을 만드는 중…",
+        ["Separate saved copy created. Review it before use; the original project was not changed."] = "작업 사본을 만들었습니다. 사용하기 전에 확인하세요. 원래 프로젝트는 바꾸지 않았습니다.",
+        ["This storage could not safely finish the saved copy. No copy was confirmed. Choose another folder or drive; keep the original."] = "이 저장 장치에서 사본을 안전하게 완료하지 못했습니다. 사본 완성을 확인하지 못했으니 다른 폴더나 드라이브를 고르세요. 원본은 그대로 두세요.",
+        ["Saved copy could not be confirmed. Inspect the selected folder and keep the original project."] = "사본이 제대로 만들어졌는지 확인하지 못했습니다. 고른 폴더를 확인하고 원래 프로젝트는 그대로 두세요.",
+
+        ["A referenced local Package is not included in the project files that TeamForge can copy. Keep the original. Use a Package folder inside the project outside excluded or generated folders, update the dependency reference, then retry."] =
+            "참조하는 로컬 Package가 TeamForge에서 복사할 수 있는 프로젝트 파일에 포함되지 않았습니다. 원본은 그대로 두세요. 제외되거나 자동 생성되는 폴더 밖의 프로젝트 내부 Package 폴더를 사용하고 의존성 경로를 바꾼 뒤 다시 시도하세요.",
+        ["This version cannot copy a referenced compressed local Package. Keep the original. Use its unpacked Package folder inside the project and update the dependency reference, then retry."] =
+            "현재 버전은 참조하는 압축 로컬 Package를 복사할 수 없습니다. 원본은 그대로 두세요. 프로젝트 안에 압축을 푼 Package 폴더를 사용하고 의존성 경로를 바꾼 뒤 다시 시도하세요.",
 
         // Saved work of an older revision
         ["Choose the older TeamForge project containing your saved work"] = "저장한 작업이 들어 있는 이전 Project 선택",

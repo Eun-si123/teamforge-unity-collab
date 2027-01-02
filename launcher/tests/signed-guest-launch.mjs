@@ -2,8 +2,9 @@
 // project paths and handoff. Keep invitations and signer material out of logs.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { createBootstrapInvite, SESSION_JOIN_CODE_FORMAT, SESSION_JOIN_CODE_PREFIX } from "../../project-peer/src/bootstrap-invite.mjs";
 import { PRODUCT_VERSION } from "../../project-peer/src/constants.mjs";
 import { TeamForgeGuestOrchestrator } from "../../project-peer/src/guest-orchestrator.mjs";
@@ -16,8 +17,20 @@ const scenePath = "Assets/Main.unity";
 const sceneGuid = randomUUID().replaceAll("-", "");
 const scene = name => `%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &1531\nGameObject:\n  m_Name: ${name}\n`;
 const sha = value => createHash("sha256").update(value).digest("hex");
+const raceCacheFiles = ["SourceAssetDB", "ArtifactDB", "Artifacts/asset"];
 
-async function run(root) {
+async function run(root, race = false) {
+  const commands = race ? createInterface({ input: process.stdin }) : null;
+  const lines = commands?.[Symbol.asyncIterator]();
+  async function expectCommand(command) {
+    let timer;
+    try {
+      const next = await Promise.race([lines.next(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Concurrent fixture command timed out")), 120000);
+      })]);
+      assert.equal(next.value, command);
+    } finally { clearTimeout(timer); }
+  }
   await mkdir(root);
   const projectRoot = path.join(root, "host");
   const managedRoot = path.join(root, "Guest 작업");
@@ -67,28 +80,70 @@ async function run(root) {
       seeds.push(await engine.startSeed({ publication, sessionId: target.sessionId, publish: true,
         coordinatorOptions: { ...target, userId: "host-" + revision, userName: "Host" } }));
 
-      const guest = new TeamForgeGuestOrchestrator();
-      let reviews = 0;
-      guest.on("guestEvent", event => {
-        if (event.event === "trust") {
-          assert.equal(revision, 1);
-          assert.equal(event.ownerFingerprint, ownerKeyId);
-          assert.equal(event.publisherFingerprint, descriptor.publisherKeyId);
-          guest.trust({ challengeId: event.challengeId, approved: true });
+      async function receive() {
+        const guest = new TeamForgeGuestOrchestrator();
+        let reviews = 0, activating = false;
+        guest.on("guestEvent", event => {
+          if (event.event === "trust") {
+            assert.equal(revision, 1);
+            assert.equal(event.ownerFingerprint, ownerKeyId);
+            assert.equal(event.publisherFingerprint, descriptor.publisherKeyId);
+            guest.trust({ challengeId: event.challengeId, approved: true });
+          }
+          if (event.event === "project_update_review") {
+            assert.equal(++reviews, 1);
+            assert.equal(event.currentRevision, 1);
+            assert.equal(event.proposedRevision, 2);
+            assert.equal(event.currentManifestHash, earlier.manifestHash);
+            assert.equal(event.proposedManifestHash, manifestHash);
+            assert.equal(event.savedWork.differentOnBoth, 2);
+            review = event;
+            guest.reviewProjectUpdate({ challengeId: event.challengeId, approved: true });
+          }
+          if (event.event === "progress" && event.state === "Activating") activating = true;
+        });
+        try {
+          const result = await guest.start({ invite: JSON.stringify(invite), managedRoot, stateRoot, reviewProjectUpdate: true });
+          assert.equal(reviews, revision - 1);
+          return result;
+        } catch (error) {
+          if (!race || revision !== 2) throw error;
+          // A refusal before actual receiver activation is not a race test.
+          assert.equal(reviews, 1);
+          assert.equal(activating, true);
+          throw error;
         }
-        if (event.event === "project_update_review") {
-          assert.equal(++reviews, 1);
-          assert.equal(event.currentRevision, 1);
-          assert.equal(event.proposedRevision, 2);
-          assert.equal(event.currentManifestHash, earlier.manifestHash);
-          assert.equal(event.proposedManifestHash, manifestHash);
-          assert.equal(event.savedWork.differentOnBoth, 2);
-          review = event;
-          guest.reviewProjectUpdate({ challengeId: event.challengeId, approved: true });
+      }
+      if (race && revision === 2) {
+        const metadata = path.join(managedRoot, projectUuid, "metadata");
+        const pointer = path.join(metadata, "current.json");
+        const activeB = path.join(managedRoot, projectUuid, "active", `2-${manifestHash.slice(0, 12)}`);
+        const current = await readFile(pointer);
+        const localMeta = await readFile(path.join(earlier.activePath, scenePath + ".meta"));
+        // An eligible donor is required: an incomplete Library would never
+        // be moved even in the buggy unguarded implementation.
+        for (const file of raceCacheFiles) {
+          const cache = path.join(earlier.activePath, "Library", file);
+          await mkdir(path.dirname(cache), { recursive: true });
+          await writeFile(cache, "fixture A " + file);
         }
-      });
-      const result = await guest.start({ invite: JSON.stringify(invite), managedRoot, stateRoot, reviewProjectUpdate: true });
-      assert.equal(reviews, revision - 1);
+        const retained = async () => {
+          assert.equal(sha(await readFile(earlier.saved)), earlier.editHash);
+          assert.deepEqual(await readFile(path.join(earlier.activePath, scenePath + ".meta")), localMeta);
+          for (const file of raceCacheFiles)
+            assert.equal(await readFile(path.join(earlier.activePath, "Library", file), "utf8"), "fixture A " + file);
+        };
+        await writeFile(path.join(root, "race-before.json"), JSON.stringify({ earlier, activeB }), { flag: "wx", mode: 0o600 });
+        console.log("RACE_READY");
+        await expectCommand("ATTEMPT");
+        await assert.rejects(receive(), error => ["activation_busy", "EACCES", "EPERM", "EBUSY", "EEXIST"].includes(error?.code));
+        assert.deepEqual(await readFile(pointer), current);
+        await assert.rejects(access(activeB), { code: "ENOENT" });
+        await retained();
+        console.log("RACE_BLOCKED");
+        await expectCommand("RETRY");
+      }
+      const result = await receive();
       assert.equal(result.baselineRevision, revision);
       assert.equal(sha(await readFile(path.join(result.activePath, scenePath))), sceneHash);
       if (revision === 1) {
@@ -136,12 +191,22 @@ async function run(root) {
         result, earlier, approved: { activePath: result.activePath, projectUuid, manifestHash, descriptorHash, ownerKeyId, publisherKeyId, sceneHash,
           metaHash: fileHash(scenePath + ".meta"), joinHash: sha(sessionJoinCode) },
       }), { flag: "wx", mode: 0o600 });
+      if (race) {
+        // During the retry the real child is still in startup, with no
+        // UnityLockfile yet. Neither the receive nor B's reuse may move A's cache.
+        for (const file of raceCacheFiles)
+          assert.equal(await readFile(path.join(earlier.activePath, "Library", file), "utf8"), "fixture A " + file);
+        await assert.rejects(access(path.join(result.activePath, "Library")), { code: "ENOENT" });
+        console.log("RACE_COMMITTED");
+      }
       console.log("Guest reviewed a moved Scene and a separate Scene edit, then reopened B through a fresh Guest. Both local edits and the moved Scene metadata survived.");
     }
   } finally {
+    commands?.close();
     for (const seed of seeds.reverse()) await seed.stop();
     await server.stop();
   }
 }
 
-await run(process.argv[2]);
+assert.ok(process.argv.length === 3 || (process.argv.length === 4 && process.argv[3] === "--concurrent"));
+await run(process.argv[2], process.argv[3] === "--concurrent");

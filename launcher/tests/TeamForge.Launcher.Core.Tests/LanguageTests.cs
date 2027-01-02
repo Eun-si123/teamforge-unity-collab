@@ -64,6 +64,24 @@ internal static class LanguageTests
         return Task.CompletedTask;
     }
 
+    internal static Task RecoveryPackageMessagesAreInKorean()
+    {
+        foreach (var english in new[]
+        {
+            "A referenced local Package is not included in the project files that TeamForge can copy. Keep the original. Use a Package folder inside the project outside excluded or generated folders, update the dependency reference, then retry.",
+            "This version cannot copy a referenced compressed local Package. Keep the original. Use its unpacked Package folder inside the project and update the dependency reference, then retry.",
+        })
+        {
+            const string fallback = "일반 오류";
+            var korean = In(true, () => LauncherLanguage.OfRuntime(english, fallback));
+            Require(korean != fallback && Hangul.IsMatch(korean) && korean.Contains("Package") && korean.Contains("원본"),
+                "Package recovery guidance must be actionable Korean rather than generic fallback.");
+            Require(In(false, () => LauncherLanguage.OfRuntime(english, fallback)) == english,
+                "English recovery guidance must remain unchanged.");
+        }
+        return Task.CompletedTask;
+    }
+
     internal static Task ProgressAndTrustSayTheSameInKorean()
     {
         using var progress = JsonDocument.Parse("""{"state":"downloading","completedBytes":3072,"totalBytes":4096,"resumedBytes":1024,"transferredBytes":2048,"completedChunks":3,"totalChunks":4,"resumedChunks":1}""");

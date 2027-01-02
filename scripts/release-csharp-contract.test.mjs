@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { assertVerifiedActiveLaunchFailureContract, removeCSharpStringsAndComments, validateCSharpSource } from "./release-csharp-contract.mjs";
+import { assertVerifiedActiveLaunchFailureContract, assertVerifiedActiveLaunchWiringContract, removeCSharpStringsAndComments, validateCSharpSource } from "./release-csharp-contract.mjs";
 
 const root = resolve(".");
 const file = resolve(root, "Fixture.cs");
@@ -50,6 +50,32 @@ test("the exact source Active-launch failure path satisfies the packaged safety 
     assert(body.includes(before), "negative control must change the real source: " + before);
     const mutated = source.slice(0, start) + body.replace(before, after) + source.slice(end);
     assert.throws(() => assertVerifiedActiveLaunchFailureContract(mutated), /WP4 Active launch failure/);
+  }
+});
+
+test("online launch contract follows the shared lease and rejects missing invariants", () => {
+  const window = readFileSync(resolve(root, "launcher/src/TeamForge.Launcher/MainWindow.UnityLaunch.cs"), "utf8");
+  const policy = readFileSync(resolve(root, "launcher/src/TeamForge.Launcher.Core/UnityLaunchPolicy.Remembered.cs"), "utf8");
+  const storage = readFileSync(resolve(root, "launcher/src/TeamForge.Launcher.Core/WindowsPrivateStorage.GuestLaunch.cs"), "utf8");
+  const sources = [window, policy, storage];
+  assert.doesNotThrow(() => assertVerifiedActiveLaunchWiringContract(...sources));
+  for (const [index, before, after] of [
+    [0, "UnityLaunchPolicy.CommitOnlineWindowsAsync(launchProject", "SkipCommit(launchProject"],
+    [0, "Process.Start, InspectLocalAsync, WindowsPrivateStorage.AcquireGuestLaunchLease", "StartFake, InspectLocalAsync, WindowsPrivateStorage.AcquireGuestLaunchLease"],
+    [0, "!started && !startupOutcomeUnknown && launchProject is not null", "!started && launchProject is not null"],
+    [0, "startupOutcomeUnknown = true;", "startupOutcomeUnknown = false;"],
+    [1, "using var lease = acquire(selected, stateRoot);", "var lease = acquire(selected, stateRoot);"],
+    [1, "descriptor != expectedDescriptor || (online is not null && !isCurrent)", "descriptor != expectedDescriptor"],
+    [1, "online.HandoffSha256", "null"],
+    [1, "CreateUnityOpenStartInfo(editor, online, authenticationToken, prepared)", "CreateUnityOpenStartInfo(editor, online, null, prepared)"],
+    [1, "lease.ReserveAndStart(selected, descriptor, info, start)", "start(info)"],
+    [1, "info.Environment.Remove(GuestAuthenticationEnvironmentVariable);", "/* no cleanup */"],
+    [2, "stream.Flush(flushToDisk: true);", "stream.Flush();"],
+  ]) {
+    assert(sources[index].includes(before), "negative control must match current source: " + before);
+    const mutated = sources.slice();
+    mutated[index] = mutated[index].replace(before, after);
+    assert.throws(() => assertVerifiedActiveLaunchWiringContract(...mutated), /WP4/);
   }
 });
 

@@ -4,11 +4,14 @@ import { PRODUCT_VERSION } from "./constants.mjs";
 import { TeamForgePeerError, fail } from "./errors.mjs";
 import { guestErrorInfo, TeamForgeGuestOrchestrator } from "./guest-orchestrator.mjs";
 
-import { listGuestSavedWork, recoverGuestSavedWork, recoveryActionError } from "./guest-recovery-action.mjs";
+import { inspectLocalActive, listGuestSavedWork, recoverGuestSavedWork, copyGuestSavedProject, recoveryActionError } from "./guest-recovery-action.mjs";
 
 const MAXIMUM_FRAME_BYTES = 1_048_576;
 const FRAME_KEYS = Object.freeze({
   health: ["id", "type"],
+  inspect_local_active: ["id", "managedRoot", "stateRoot", "activePath", "type"],
+  inspect_local_revision: ["id", "managedRoot", "stateRoot", "activePath", "type"],
+  prepare_local_launch: ["id", "managedRoot", "stateRoot", "activePath", "allowRetained", "type"],
   inspect: ["id", "invite", "managedRoot", "stateRoot", "type"],
   start: ["authenticationToken", "id", "invite", "managedRoot", "reviewProjectUpdate", "selectedMatchingCopy", "stateRoot", "type"],
   trust: ["approved", "challengeId", "id", "type"],
@@ -27,6 +30,7 @@ function exactKeys(frame, expected) {
 
 const RECOVERY_FRAME_KEYS = Object.freeze({
   list_saved_work: ["id", "type", "managedRoot", "stateRoot"],
+  copy_saved_project: ["id", "type", "managedRoot", "stateRoot", "activePath", "outputParent"],
   recover_listed_work: ["id", "type", "managedRoot", "stateRoot", "previousProjectPath", "outputParent", "expectedCurrentDescriptorHash", "expectedPreviousDescriptorHash"],
   recover_saved_work: ["id", "type", "managedRoot", "stateRoot", "previousProjectPath", "outputParent"],
   cancel_saved_work_recovery: ["id", "type"],
@@ -43,6 +47,8 @@ function validateFrame(frame) {
       (![frame.invite, frame.managedRoot, frame.stateRoot].every((value) => typeof value === "string"))) {
     fail("invalid_guest_request", "Guest inspect/start request values are invalid.");
   }
+  if (frame.type === "prepare_local_launch" && typeof frame.allowRetained !== "boolean")
+    fail("invalid_guest_request", "The local launch selection must specify whether a retained revision is allowed.");
   if (frame.type === "start" && Object.hasOwn(frame, "reviewProjectUpdate") &&
       typeof frame.reviewProjectUpdate !== "boolean") {
     fail("invalid_guest_request", "Guest Project update review option must be a boolean.");
@@ -161,20 +167,24 @@ export async function runGuestBridge({
     error: guestErrorInfo(error, { secrets, diagnostics: orchestrator.diagnostics?.() ?? {} }),
   });
   const command = (frame) => {
-    if (["list_saved_work", "recover_saved_work", "recover_listed_work"].includes(frame.type)) {
+    if (["inspect_local_active", "inspect_local_revision", "prepare_local_launch", "list_saved_work", "recover_saved_work", "recover_listed_work", "copy_saved_project"].includes(frame.type)) {
       if (activeStartId || activeRecovery) {
         write({ id: frame.id, event: "error", error: recoveryActionError({ code: "guest_operation_busy" }) });
         return;
       }
       const recovery = { controller: new AbortController(), committing: false };
       activeRecovery = recovery;
-      const action = frame.type === "list_saved_work"
+      const localInspection = ["inspect_local_active", "inspect_local_revision", "prepare_local_launch"].includes(frame.type);
+      const action = localInspection ? inspectLocalActive(frame, forbiddenRoots, recovery.controller.signal) : frame.type === "list_saved_work"
         ? listGuestSavedWork(frame, forbiddenRoots, recovery.controller.signal)
-        : recoverGuestSavedWork(frame, forbiddenRoots, recovery.controller.signal, () => { recovery.committing = true; });
+        : frame.type === "copy_saved_project"
+          ? copyGuestSavedProject(frame, forbiddenRoots, recovery.controller.signal, () => { recovery.committing = true; })
+          : recoverGuestSavedWork(frame, forbiddenRoots, recovery.controller.signal, () => { recovery.committing = true; });
       track(action.then(result => {
         write({ id: frame.id, event: "complete", result });
       }).catch(error => {
-        write({ id: frame.id, event: "error", error: recoveryActionError(error) });
+        write({ id: frame.id, event: "error", error: recoveryActionError(localInspection && !["download_cancelled", "activation_busy"].includes(error?.code)
+          ? { code: "local_open_unavailable" } : error) });
       }).finally(() => {
         if (activeRecovery === recovery) activeRecovery = null;
       }));

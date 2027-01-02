@@ -39,7 +39,9 @@ test("WP5.1 Launcher manifest and router replace receive-time path rejection", a
   const unity = await readFile(path.join(repositoryRoot, "launcher/src/TeamForge.Launcher/MainWindow.UnityLaunch.cs"), "utf8");
   assert.match(unity, /_unityLaunchOperations\.PrepareActive\(launchProject,/u);
   assert.match(unity, /UnityPathStrategy\.PrepareAsync\(project\)/u);
-  assert.match(unity, /CreateUnityOpenStartInfo\(editor, launchProject, _pendingAccessCode, preparedPath\)/u);
+  assert.match(unity, /CommitOnlineWindowsAsync\(launchProject, editor, preparedPath,\s*_pendingAccessCode,/u);
+  const policy = await readFile(path.join(repositoryRoot, "launcher/src/TeamForge.Launcher.Core/UnityLaunchPolicy.Remembered.cs"), "utf8");
+  assert.match(policy, /CreateUnityOpenStartInfo\(editor, online, authenticationToken, prepared\)/u);
 });
 
 test("WP5.1 execution aliases remain separate from external reparse rejection", async () => {

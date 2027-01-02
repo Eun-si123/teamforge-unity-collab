@@ -3,6 +3,7 @@ import test from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough, Readable } from "node:stream";
 import { TeamForgePeerError } from "../src/errors.mjs";
+import { recoveryActionError } from "../src/guest-recovery-action.mjs";
 import { runGuestBridge } from "../src/guest-orchestrator-cli.mjs";
 
 async function bridgeFrames(lines, orchestrator = undefined) {
@@ -16,6 +17,33 @@ async function bridgeFrames(lines, orchestrator = undefined) {
   });
   return text.trim().split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
 }
+
+test("Guest bridge serializes local inspection against a following receive before EOF cancellation", async () => {
+  const read = { id: "local", type: "inspect_local_active", managedRoot: import.meta.dirname,
+    stateRoot: import.meta.dirname, activePath: import.meta.dirname };
+  const frames = await bridgeFrames([read, { id: "receive", type: "start", managedRoot: import.meta.dirname,
+    stateRoot: import.meta.dirname, invite: "{}" }, { id: "health", type: "health" }]);
+  assert.equal(frames.find(f => f.id === "receive")?.error?.code, "guest_operation_busy");
+  assert.equal(frames.find(f => f.id === "health")?.result?.ready, true);
+  assert.equal(frames.filter(f => f.id === "local" && f.event === "error").length, 1);
+  // EOF deliberately cancels the pending inspection. The signed valid-route
+  // success test in guest-local-open.test.mjs keeps the bridge connected.
+  assert.equal(frames.find(f => f.id === "local")?.error?.code, "download_cancelled");
+});
+
+test("local Package recovery diagnostics are actionable and do not disclose source paths", () => {
+  for (const [code, expected] of [
+    ["local_package_missing_from_manifest", "A referenced local Package is not included in the project files that TeamForge can copy. Keep the original. Use a Package folder inside the project outside excluded or generated folders, update the dependency reference, then retry."],
+    ["local_package_archive_unsupported", "This version cannot copy a referenced compressed local Package. Keep the original. Use its unpacked Package folder inside the project and update the dependency reference, then retry."],
+  ]) {
+    const privatePath = "fixture private local folder";
+    const error = recoveryActionError({ code, message: privatePath, details: { packagePath: privatePath } });
+    assert.equal(error.code, code);
+    assert.equal(error.userMessage, expected);
+    assert.equal(error.technicalDetail, code);
+    assert.ok(!JSON.stringify(error).includes(privatePath));
+  }
+});
 
 test("Guest bridge health is read-only and reports bundled-only runtime strategy", async () => {
   const frames = await bridgeFrames([

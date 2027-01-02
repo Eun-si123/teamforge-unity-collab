@@ -17,7 +17,16 @@ internal static partial class UnityLaunchTests
         if (args is not ["-projectPath", var project] || project != Environment.GetEnvironmentVariable(ExpectedProject))
             return 2;
         if (Environment.GetEnvironmentVariable(ExpectedOfflineFiles) is { } offline)
-            return CheckOfflineFiles(project, offline);
+        {
+            var result = CheckOfflineFiles(project, offline);
+            if (result != OfflineFilesVerified || Environment.GetEnvironmentVariable(HoldSignedOfflineChild) != "1") return result;
+            Console.WriteLine("CHILD_READY");
+            Console.Out.Flush();
+            if (Console.ReadLine() != "VERIFY") return 15;
+            result = CheckOfflineFiles(project, offline);
+            if (result == OfflineFilesVerified) { Console.WriteLine("CHILD_UNCHANGED"); Console.Out.Flush(); }
+            return result;
+        }
         if (Environment.GetEnvironmentVariable(ExpectedFile) is not { Length: > 0 } path ||
             Environment.GetEnvironmentVariable("TEAMFORGE_GUEST_HANDOFF_PATH") != path)
             return 3;

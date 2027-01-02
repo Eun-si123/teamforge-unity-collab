@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using TeamForge.Launcher.Core;
 
 /// <summary>A folder that a sync app keeps, made the way OneDrive makes one, is no link. A junction still is.</summary>
@@ -10,8 +11,16 @@ internal static class CloudFolderTests
             "every tag of a synced folder");
         Require(!CloudFolder.IsCloudTag(0xA0000003) && !CloudFolder.IsCloudTag(0xA000000C) && !CloudFolder.IsCloudTag(0) &&
             !CloudFolder.IsCloudTag(0x8000001B), "a junction, a symbolic link, nothing, a store app alias");
+        GuestDirectoryTagCases();
         if (!OperatingSystem.IsWindows()) return;
+        await RunWindowsAsync();
+    }
 
+    // The guarded native portion includes synchronous callbacks which the
+    // analyzer cannot infer inherit the outer platform guard.
+    [SupportedOSPlatform("windows")]
+    private static async Task RunWindowsAsync()
+    {
         var root = Path.Combine(Path.GetTempPath(), "tf-cloud-" + Guid.NewGuid().ToString("N"));
         var synced = Path.Combine(root, "OneDrive");
         var project = Path.Combine(synced, "Desktop", "Launcher");
@@ -55,10 +64,41 @@ internal static class CloudFolderTests
             Directory.CreateDirectory(earlier);
             Require(Offered() == earlier, "the folder that already has Projects");
 
+            // Same fixture (no real OneDrive account): the new Guest
+            // activation lease must preserve the ordinary synced legacy
+            // Projects route. Both metadata/Active and independent state
+            // may have the benign Cloud Files ancestor.
+            var state = Path.Combine(synced, "LocalState");
+            Directory.CreateDirectory(state);
+            var uuid = Guid.NewGuid().ToString();
+            var manifest = new string('a', 64);
+            var received = Path.Combine(earlier, uuid);
+            var active = Path.Combine(received, "active", "1-" + manifest[..12]);
+            var metadata = Path.Combine(received, "metadata");
+            Directory.CreateDirectory(active);
+            Directory.CreateDirectory(metadata);
+            var guest = new VerifiedExistingProject(earlier, active, "6000.3.21f1", uuid, 1, manifest);
+            using (var lease = WindowsPrivateStorage.AcquireGuestLaunchLease(guest, state))
+            {
+                NativeRefused(() => WindowsPrivateStorage.AcquireGuestLaunchLease(guest, state).Dispose());
+            }
+            Require(!File.Exists(Path.Combine(metadata, "activation.lock")), "cloud parent lease releases own lock");
+
             var inside = Path.Combine(synced, "junction");
             WindowsJunction.Create(inside, project);
             Refused(() => PathSafety.RequireNoReparsePointsOnExistingPath(inside));
+            // The exact native path pin must not weaken junction refusal in
+            // either destination or state; normal Cloud Files is NOT a link.
+            var redirectedProject = Path.Combine(project, uuid);
+            Directory.CreateDirectory(Path.Combine(redirectedProject, "metadata"));
+            Directory.CreateDirectory(Path.Combine(redirectedProject, "active", "1-" + manifest[..12]));
+            var redirected = new VerifiedExistingProject(inside,
+                Path.Combine(inside, uuid, "active", "1-" + manifest[..12]), "6000.3.21f1", uuid, 1, manifest);
+            NativeRefused(() => WindowsPrivateStorage.AcquireGuestLaunchLease(redirected, state).Dispose());
+            NativeRefused(() => WindowsPrivateStorage.AcquireGuestLaunchLease(guest, inside).Dispose());
+            Require(!File.Exists(Path.Combine(redirectedProject, "metadata", "activation.lock")), "junction rejected before creating any lock");
             Directory.Delete(inside);
+            Console.WriteLine("PASS ordinary cloud Guest path acquired native activation lease; redirected destination/state refused");
         }
         finally
         {
@@ -69,6 +109,38 @@ internal static class CloudFolderTests
             }
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void GuestDirectoryTagCases()
+    {
+        var plain = FileAttributes.Directory;
+        var flagged = plain | FileAttributes.ReparsePoint;
+        Require(CloudFolder.IsOrdinaryGuestDirectory(plain, plain, 0), "ordinary directory");
+        for (uint variant = 0; variant < 16; variant++)
+        {
+            uint tag = 0x9000001Au | (variant << 12);
+            Require(CloudFolder.IsOrdinaryGuestDirectory(flagged, flagged, tag), "exact cloud directory tag");
+            Require(CloudFolder.IsOrdinaryGuestDirectory(plain, flagged, tag), "first attribute query hides cloud flag");
+            Require(CloudFolder.IsOrdinaryGuestDirectory(flagged, plain, tag), "second attribute query hides cloud flag");
+            Require(CloudFolder.IsOrdinaryGuestDirectory(plain, plain, tag), "tag resolves benign hidden cloud flag");
+        }
+        foreach (uint tag in new uint[] { 0xA0000003, 0xA000000C, 0x8000001B, 0x9000001B, 0xB000001A, 0x8000001A })
+        {
+            Require(!CloudFolder.IsOrdinaryGuestDirectory(flagged, flagged, tag), "not a supported cloud tag");
+            Require(!CloudFolder.IsOrdinaryGuestDirectory(plain, plain, tag), "hidden noncloud tag still rejected");
+        }
+        Require(!CloudFolder.IsOrdinaryGuestDirectory(flagged, flagged, 0), "unknown reparse tag");
+        Require(!CloudFolder.IsOrdinaryGuestDirectory(plain, flagged, 0), "reported reparse without tag");
+        Require(!CloudFolder.IsOrdinaryGuestDirectory(flagged, plain, 0), "inconsistent reparse without tag");
+        Require(!CloudFolder.IsOrdinaryGuestDirectory(FileAttributes.Normal, flagged, 0x9000001A), "identity is not directory");
+        Require(!CloudFolder.IsOrdinaryGuestDirectory(flagged, FileAttributes.Normal, 0x9000001A), "tag object is not directory");
+    }
+
+    private static void NativeRefused(Action action)
+    {
+        try { action(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { return; }
+        throw new InvalidOperationException("A native Guest path was not refused.");
     }
 
     private static async Task<string> NodeSaysAsync(string root)
