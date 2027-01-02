@@ -96,6 +96,16 @@ namespace EunSung.TeamForge
 #endif
         }
 
+        // What Unity calls it while it is open, also of what a reference says that is gone.
+        internal static string IdOf(Object target) => target == null ? string.Empty
+#if UNITY_6000_4_OR_NEWER
+            : target.GetEntityId().ToString();
+        internal static string IdOf(SerializedProperty reference) => reference.objectReferenceEntityIdValue.ToString();
+#else
+            : target.GetInstanceID().ToString();
+        internal static string IdOf(SerializedProperty reference) => reference.objectReferenceInstanceIDValue.ToString();
+#endif
+
         // One of these that is gone by now. Undo can bring it back, so the value still says which it was.
         internal static bool IsTo(SerializedProperty property, ICollection<Component> gone)
         {

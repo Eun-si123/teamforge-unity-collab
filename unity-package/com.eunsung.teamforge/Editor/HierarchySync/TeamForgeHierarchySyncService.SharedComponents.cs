@@ -75,6 +75,8 @@ namespace EunSung.TeamForge
                 shared.Camera = row.Camera;
                 shared.HierarchyRevision = row.HierarchyRevision;
                 Authoritative.Upsert(shared);
+                if (isOurs || message.replayed) Noting.Writers.Remove(key);
+                else Noting.Writers[key] = message.userId;
                 // A name or checkbox held for the end of Play Mode is still the shared one.
                 if (playEdit != null) playEdit.Latest = shared;
                 if (!isOurs && TracksComponentEdits && !TeamForgeAnimationPreview.IsOn) MergeWhileSent(key, shared);
@@ -204,7 +206,9 @@ namespace EunSung.TeamForge
             return ApplyRemotely(() =>
             {
                 var had = target.GetComponents<Component>();
+                var before = ComponentsBefore(target, counts);
                 var failed = TeamForgeComponentStructure.Build(target, counts);
+                NoteTeammatesComponents(state, target, counts, before);
                 // What waits for one of these can be written now. Not when none came: those that wait
                 // for a script would have each other tried again without end.
                 if (Array.Exists(target.GetComponents<Component>(), component => component != null && Array.IndexOf(had, component) < 0)) RetryWaitingComponentEdits();

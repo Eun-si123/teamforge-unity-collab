@@ -137,6 +137,7 @@ namespace EunSung.TeamForge
         {
             ObjectChangeEvents.changesPublished += NoteComponentChanges;
             Selection.selectionChanged += ObserveSelectedComponents;
+            ComponentEdits.Tracker.BeforeSharedWrite = NoteTeammatesValues;
             PrefabUtility.prefabInstanceUpdated += ForgetPrefabInstance;
             EditorApplication.projectChanged += RetryWaitingComponentEdits;
             InitializeKeptEdits();

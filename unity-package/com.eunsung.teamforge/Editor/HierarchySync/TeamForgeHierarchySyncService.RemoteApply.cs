@@ -40,8 +40,13 @@ namespace EunSung.TeamForge
                     var deleted = new List<KeyValuePair<string, string>>();
                     foreach (var deletedObjectId in message.deletedObjectIds)
                         deleted.Add(new KeyValuePair<string, string>(message.sceneId, deletedObjectId));
-                    if (!TryDestroyDeletedObjects(deleted, "Remote delete target changed Scene ownership locally.",
-                            out _, out error)) return false;
+                    Noting.Deleting = message.replayed ? null : message.userId ?? string.Empty;
+                    try
+                    {
+                        if (!TryDestroyDeletedObjects(deleted, "Remote delete target changed Scene ownership locally.",
+                                out _, out error)) return false;
+                    }
+                    finally { Noting.Deleting = null; }
 
                     TryFindLoadedScene(message.sceneId, out var scene);
                     foreach (var state in GetRemotePlacementApplyOrder(message, changed))

@@ -616,6 +616,8 @@ namespace EunSung.TeamForge
                 message.userId,
                 TeamForgeConnectionService.Settings.UserId?.Trim(),
                 StringComparison.Ordinal);
+            if (!protectInitiallyDirtyScene && !ownLastEdit)
+                TeamForgeHierarchySyncService.NoteTeammatesPose(message.userId, message.sceneId, message.objectId, target, state);
             if (!TeamForgeTransformState.ApplyRemote(target, state, ownLastEdit))
             {
                 TeamForgeDiagnostics.Warning($"Could not apply Transform for {target.name}.");

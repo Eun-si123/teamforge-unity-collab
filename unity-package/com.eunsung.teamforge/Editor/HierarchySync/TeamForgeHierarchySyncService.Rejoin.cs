@@ -181,6 +181,7 @@ namespace EunSung.TeamForge
                 _isPauseFinal = false;
                 RestoreKeptScenes();
                 var session = SessionOfSettings();
+                TeamForgeTeammateChanges.Join(session);
                 if (!TeamForgeConnectionService.IsSameSession(session, LastShared.Session))
                 {
                     LastShared.Clear();

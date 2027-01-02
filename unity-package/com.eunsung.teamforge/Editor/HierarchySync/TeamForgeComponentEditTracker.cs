@@ -57,6 +57,8 @@ namespace EunSung.TeamForge
         private readonly Func<GameObject, string> _sharedIdOf;
         private readonly Func<string, GameObject> _objectOf;
         private readonly Predicate<Component> _sharesMaterialsApart;
+        // With what a teammate's edit is about to write, and what the Component has until then.
+        internal Action<Component, TeamForgeComponentEditDto, List<TeamForgeComponentValueDto>, Dictionary<string, TeamForgePropertyValue>> BeforeSharedWrite;
 
         internal TeamForgeComponentEditTracker(Func<GameObject, string> sharedIdOf, Func<string, GameObject> objectOf,
             Predicate<Component> sharesMaterialsApart)
@@ -552,6 +554,7 @@ namespace EunSung.TeamForge
                 return null;
             }
 
+            BeforeSharedWrite?.Invoke(component, shared, write, current);
             var refused = TeamForgeComponentProperties.Write(component, write, _objectOf, out var changed);
             TeamForgeScriptFields.Forget(refused);
             if (changed) afterWrite(component);

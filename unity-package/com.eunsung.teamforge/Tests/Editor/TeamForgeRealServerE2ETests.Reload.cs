@@ -162,6 +162,12 @@ namespace EunSung.TeamForge.Tests
                 earlier.transform.localPosition = new Vector3(3f, 0f, 0f);
                 EditorSceneManager.MarkSceneDirty(scene);
                 if (!play) StageReferenceBeforeReload(crate, GameObject.Find("Shelf"));
+                // What a teammate deleted before.
+                TeamForgeTeammateChanges.Add(new TeamForgeTeammateChanges.Change
+                {
+                    Kind = TeamForgeTeammateChanges.Kind.Deleted, UserId = "someone", At = TeamForgeTeammateChanges.Now, SceneId = sceneId, ObjectId = "tf:deleted before",
+                    Name = "Deleted before", Objects = 1, IsActive = true, Copy = TeamForgeTeammateChanges.PutAway(new GameObject("Deleted before")),
+                });
             }
 
             if (play)
@@ -220,6 +226,11 @@ namespace EunSung.TeamForge.Tests
                 Assert.That(GameObject.Find("Old") == null && GameObject.Find("Box") == null, Is.True);
                 Assert.That(SharedRow(GameObject.Find("Mine earlier")).ObjectId, Is.EqualTo(Kept("earlier")),
                     "It is still the same object, not a new one in its place.");
+
+                // Both can still be brought back.
+                Assert.That(TeamForgeTeammateChanges.Changes.Select(change => (change.Name, change.Copy != null, TeamForgeTeammateChanges.Who(change, false))),
+                    Is.SupersetOf(new[] { ("Deleted before", true, "A teammate"), ("Old", true, "While you were away") }));
+                Assert.That(GameObject.Find("Deleted before"), Is.Null);
 
                 // Offered, and nothing more.
                 yield return Until(() => TeamForgeSharedScripts.Offers.Count == 1, "the teammate's script to be offered");

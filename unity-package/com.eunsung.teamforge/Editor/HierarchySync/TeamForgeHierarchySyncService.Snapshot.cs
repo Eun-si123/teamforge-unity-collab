@@ -308,9 +308,15 @@ namespace EunSung.TeamForge
             var rows = new List<KeyValuePair<string, string>>();
             foreach (var tombstone in tombstones ?? Array.Empty<TeamForgeHierarchyTombstoneRecord>())
                 rows.Add(new KeyValuePair<string, string>(tombstone.sceneId, tombstone.objectId));
-            if (!TryDestroyDeletedObjects(rows,
-                    "Tombstone target Scene identity does not match the authoritative snapshot.",
-                    out var destroyedIds, out error)) return false;
+            List<string> destroyedIds;
+            Noting.Deleting = _receivedSnapshot ? null : string.Empty;
+            try
+            {
+                if (!TryDestroyDeletedObjects(rows,
+                        "Tombstone target Scene identity does not match the authoritative snapshot.",
+                        out destroyedIds, out error)) return false;
+            }
+            finally { Noting.Deleting = null; }
             foreach (var objectId in destroyedIds) TeamForgeHierarchyIdentityRegistry.ForgetLiveObject(objectId);
             return true;
         }
@@ -399,6 +405,7 @@ namespace EunSung.TeamForge
                 }
                 if (!ValidateNativeDeletion(target, deletionIdsByScene[sceneId], out error)) return false;
             }
+            NoteDeletions(targets);
             foreach (var target in targets)
             {
                 if (target == null || removedWithAncestor.Contains(target)) continue;

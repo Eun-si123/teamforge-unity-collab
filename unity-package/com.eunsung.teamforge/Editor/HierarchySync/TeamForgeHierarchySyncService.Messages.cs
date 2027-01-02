@@ -387,6 +387,7 @@ namespace EunSung.TeamForge
                 TeamForgeDiagnostics.Warning(prefabError);
                 return;
             }
+            var note = ownPending || duplicatePrimitive ? null : NoteOf(message, changed);
             // A primitive made with Unity's own menu, or copied, is in the Scene
             // already, among whatever else was made there since. As after any
             // other edit made here, the next scan shares what still differs.
@@ -408,6 +409,7 @@ namespace EunSung.TeamForge
                 }
             }
 
+            if (note != null) TeamForgeTeammateChanges.Add(note);
             if (!duplicatePrimitive) AcceptApplied(message, changed, ownPending, playEdit, isWritten: !deferWrite);
         }
 
