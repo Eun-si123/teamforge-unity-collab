@@ -93,6 +93,7 @@ namespace EunSung.TeamForge
                         if (isEdited || (isChangedHere && merged?.HasOverlap != false)) KeepCopy(here, isEdited);
                         KeepText(guid, text);
                         ForgetUndoOf(here);
+                        var was = file.by != null || before != null ? ReadText(here) : null;
                         if (merged == null) WriteNamed(here, file.asset, text, hash);
                         else
                         {
@@ -100,6 +101,7 @@ namespace EunSung.TeamForge
                             File.WriteAllText(here, Named(merged.Text, file.asset, here));
                             TeamForgeTeammateNews.TellMerged(here);
                         }
+                        if (was != null) NoteTeammatesFile(file.by, guid, here, was);
                         paths.Add(here);
                         replaced |= IsPrefab(here);
                         continue;

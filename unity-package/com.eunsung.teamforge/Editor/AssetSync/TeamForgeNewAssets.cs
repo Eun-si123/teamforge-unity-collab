@@ -976,7 +976,7 @@ namespace EunSung.TeamForge
                     if (applied.connectionId != connection && !IsHere(GuidOf(applied.asset))) Offered.Remove(GuidOf(applied.asset));
                 }
                 if (applied.connectionId != connection)
-                    Receive(new TeamForgeAssetFileDto { asset = applied.asset, path = applied.path, data = applied.data, replaces = applied.replaces });
+                    Receive(new TeamForgeAssetFileDto { asset = applied.asset, path = applied.path, data = applied.data, replaces = applied.replaces, by = applied.userId });
                 else if (SentByRequest.TryGetValue(applied.requestId, out var sent))
                 {
                     SentByRequest.Remove(applied.requestId);

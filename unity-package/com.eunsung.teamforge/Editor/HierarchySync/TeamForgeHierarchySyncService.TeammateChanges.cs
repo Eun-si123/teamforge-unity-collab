@@ -40,7 +40,7 @@ namespace EunSung.TeamForge
             return string.Empty;
         }
 
-        private static TeamForgeComponentValueDto[] One(string path, string value) => new[] { new TeamForgeComponentValueDto { path = path, kind = TeamForgeComponentEdits.Text, value = value } };
+        internal static TeamForgeComponentValueDto[] One(string path, string value) => new[] { new TeamForgeComponentValueDto { path = path, kind = TeamForgeComponentEdits.Text, value = value } };
 
         // Before it is brought in. Null when it is nothing that the user would look for.
         private static Change NoteOf(HierarchyAppliedMessage message, List<TeamForgeHierarchyState> changed)
@@ -208,7 +208,8 @@ namespace EunSung.TeamForge
         }
 
         // The object or asset of it as it is now, or null.
-        internal static UnityEngine.Object FindChanged(Change change) => change.Kind == Kind.Asset ? TeamForgeAssetEditService.FindChanged(change) : change.Kind == Kind.Deleted ? (change.Back != null ? change.Back : null)
+        internal static UnityEngine.Object FindChanged(Change change) => change.Kind == Kind.Asset ? TeamForgeAssetEditService.FindChanged(change)
+            : change.Kind == Kind.File ? AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GUIDToAssetPath(change.ObjectId)) : change.Kind == Kind.Deleted ? (change.Back != null ? change.Back : null)
             : TeamForgeObjectIdentity.TryResolveGameObject(change.ObjectId, out var target) && target != null ? target : null;
 
         internal static bool IsAnyHere(List<Change> changes) => changes.Exists(change => FindChanged(change) != null);
@@ -224,7 +225,7 @@ namespace EunSung.TeamForge
         }
 
         // The one that says most when it did not go for all.
-        internal enum TakeBackResult { Done, ChangedSince, Failed, NoObject, InUse, NoScene, NotNow }
+        internal enum TakeBackResult { Done, ChangedSince, Failed, NoObject, InUse, Unsaved, NoScene, NotNow }
 
         internal static TakeBackResult TakeBack(Change change, bool isSure) => TakeBack(new[] { change }, isSure);
 
@@ -244,10 +245,12 @@ namespace EunSung.TeamForge
                 if (change.IsTakenBack) continue;
                 var one = !TeamForgeTeammateChanges.CanTakeBack(change) ? TakeBackResult.Failed
                     : change.Kind == Kind.Asset ? TeamForgeAssetEditService.TakeBack(change, isSure)
+                    : change.Kind == Kind.File ? TeamForgeNewAssets.TakeBack(change, isSure)
                     : !TryFindLoadedScene(change.SceneId, out var scene) || !scene.isLoaded ? TakeBackResult.NoScene
                     : change.Kind == Kind.Deleted ? TakeBackDeletion(change, scene, back) : TakeBackEdit(change, isSure);
                 change.IsTakenBack = one == TakeBackResult.Done;
-                if (change.IsTakenBack) change.UndoGroup = Undo.GetCurrentGroup();
+                // Undo does not go for files.
+                if (change.IsTakenBack && change.Kind != Kind.File) change.UndoGroup = Undo.GetCurrentGroup();
                 if (one > result) result = one;
             }
             if (back.Count != 0) AimAgain(back);

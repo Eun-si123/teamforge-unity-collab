@@ -154,6 +154,46 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // A Prefab or an animation as a whole, with its name of now.
+        [UnityTest]
+        public IEnumerator RealServer_AFileThatATeammateChangedCanBePutBack()
+        {
+            using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-changed-files");
+                yield return Until(() => TeamForgeAssetEditService.IsReady && SharedRow(GameObject.Find("Ground")) != null, "the Session");
+                var clip = NewAsset(new AnimationClip { frameRate = 60f }, "Walk.anim");
+                var path = AssetDatabase.GetAssetPath(clip);
+                var id = TeamForgeAssetReference.Of(clip);
+                string Latest() => teammate.Files.FindLast(file => file.asset == id) is { } last ? TeamForgeNewAssets.Unpack(last.data) : string.Empty;
+                float Rate() => AssetDatabase.LoadAssetAtPath<AnimationClip>(path).frameRate;
+                yield return Until(() => Latest().Contains("m_SampleRate: 60"), "the new file");
+                var mine = Latest();
+                var (first, second) = (mine.Replace("m_SampleRate: 60", "m_SampleRate: 30"), mine.Replace("m_SampleRate: 60", "m_SampleRate: 12"));
+                teammate.MakeAsset(id, path, first, TeamForgeNewAssets.HashOf(mine));
+                yield return Until(() => teammate.IsAnswered && Rate() == 30f, "the teammate's change");
+                teammate.MakeAsset(id, path, second, TeamForgeNewAssets.HashOf(first));
+                yield return Until(() => teammate.IsAnswered && Rate() == 12f, "the one after it");
+                var change = TeamForgeTeammateChanges.Changes.Single();
+                Assert.That((change.Kind, change.Name, change.By.Length != 0), Is.EqualTo((Kind.File, "Walk.anim", true)));
+
+                clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+                clip.frameRate = 24f;
+                EditorUtility.SetDirty(clip);
+                Assert.That(TeamForgeHierarchySyncService.TakeBack(change, false), Is.EqualTo(TakeBackResult.Unsaved));
+                AssetDatabase.SaveAssets();
+                yield return Until(() => Latest().Contains("m_SampleRate: 24"), "the user's own change");
+                Assert.That(TeamForgeHierarchySyncService.TakeBack(change, false), Is.EqualTo(TakeBackResult.ChangedSince));
+                Assert.That(TeamForgeHierarchySyncService.TakeBack(change, true), Is.EqualTo(TakeBackResult.Done));
+                Assert.That(Rate(), Is.EqualTo(60f));
+                yield return Until(() => Latest().Contains("m_SampleRate: 60"), "everyone to have the first one again");
+                Assert.That(teammate.Refusals, Is.Empty);
+                AssetDatabase.DeleteAsset(path);
+            }
+        }
+
         // With everything in it, as the Prefab instance that it was, and with what referred to it.
         [UnityTest]
         public IEnumerator RealServer_WhatATeammateDeletedCanBeBroughtBack()

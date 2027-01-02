@@ -72,14 +72,18 @@ namespace EunSung.TeamForge
             foreach (var line in _shown) line.Reverse();
             _status.text = _shown.Count == 0
                 ? T("Nothing yet. What teammates change in the Scenes that you have open, in Materials and in settings is listed here.", "아직 없어요. 열어 둔 Scene과 Material, 설정에서 팀원이 바꾼 것이 여기에 나와요.")
-                : T("What teammates changed, until you close Unity. Taking one back is an edit of yours, so everyone gets it, and Ctrl+Z undoes it.",
-                    "팀원이 바꾼 것이에요. Unity를 끄면 비워져요. 되돌리면 내가 고친 것처럼 모두에게 가고, Ctrl+Z로 취소할 수 있어요.");
+                : T("What teammates changed, until you close Unity. Taking one back is an edit of yours, so everyone gets it, and Ctrl+Z undoes it, except for files.",
+                    "팀원이 바꾼 것이에요. Unity를 끄면 비워져요. 되돌리면 내가 고친 것처럼 모두에게 가고, 파일이 아니면 Ctrl+Z로 취소할 수 있어요.");
             _list.RefreshItems();
         }
 
         private void TakeBack(List<Change> changes)
         {
             var isKorean = TeamForgeEditorLanguage.UseKorean();
+            if (changes.Exists(change => change.Kind == TeamForgeTeammateChanges.Kind.File) &&
+                !EditorUtility.DisplayDialog(T("Take back a file", "파일 되돌리기"), TeamForgeTeammateChanges.Describe(changes, isKorean) + "\n\n" +
+                    T("The whole file becomes what it was before that, for everyone. Ctrl+Z does not undo this.", "파일 전체가 그 전 내용으로 돌아가고, 모두에게 그렇게 가요. Ctrl+Z로는 취소할 수 없어요."),
+                    T("Take back", "되돌리기"), T("Leave it", "그대로 두기"))) return;
             var result = TeamForgeHierarchySyncService.TakeBack(changes, isSure: false);
             if (result == Result.ChangedSince && EditorUtility.DisplayDialog(T("Changed again since", "그 뒤로 또 바뀌었어요"),
                     TeamForgeTeammateChanges.Describe(changes, isKorean) + "\n\n" +
@@ -97,6 +101,7 @@ namespace EunSung.TeamForge
                 case Result.NoScene: return T("Open the Scene that it was in first.", "그것이 있던 Scene을 먼저 열어 주세요.");
                 case Result.NoObject: return T("It is not there any more.", "지금은 없어요.");
                 case Result.InUse: return T("A teammate has it selected. Try again when they are done.", "팀원이 지금 고르고 있어요. 끝나면 다시 눌러 주세요.");
+                case Result.Unsaved: return T("You have unsaved changes in that file. Save them first.", "그 파일에 저장하지 않은 변경이 있어요. 먼저 저장해 주세요.");
                 case Result.NotNow: return T("Leave Play Mode or the animation preview first.", "Play Mode나 애니메이션 미리보기를 먼저 끝내 주세요.");
                 case Result.Failed: return T("It could not be taken back here.", "여기서는 되돌릴 수 없어요.");
                 default: return null;

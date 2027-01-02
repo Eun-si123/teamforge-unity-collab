@@ -14,7 +14,7 @@ namespace EunSung.TeamForge
     // edit of this user like any other, so Undo and the locks go for it too.
     internal sealed class TeamForgeTeammateChanges : ScriptableSingleton<TeamForgeTeammateChanges>
     {
-        internal enum Kind { Deleted, Made, Renamed, Switched, Settings, Placed, Posed, Values, Materials, ComponentAdded, ComponentRemoved, Asset }
+        internal enum Kind { Deleted, Made, Renamed, Switched, Settings, Placed, Posed, Values, Materials, ComponentAdded, ComponentRemoved, Asset, File }
 
         [Serializable]
         internal sealed class Change
@@ -27,7 +27,7 @@ namespace EunSung.TeamForge
             // The same for what was done to several objects at once.
             public int Together;
             public string SceneId = string.Empty;
-            // Of an asset, the reference to it.
+            // Of an asset the reference to it, and of a file its GUID.
             public string ObjectId = string.Empty;
             public string Name = string.Empty;
             // Which Component, as in TeamForgeComponentEditDto.
@@ -301,6 +301,8 @@ namespace EunSung.TeamForge
                     return isKorean ? $"{name}{them} Hierarchy에서 다른 곳으로 옮겼어요" : $"Moved {name} to another place in the Hierarchy";
                 case Kind.Posed:
                     return isKorean ? $"{name}의 {PosedParts(change, true)}을(를) 바꿨어요" : $"Changed the {PosedParts(change, false)} of {name}";
+                case Kind.File:
+                    return isKorean ? $"{name} 파일을 바꿨어요" : $"Changed the file {name}";
                 case Kind.Materials:
                     return isKorean ? $"{name}의 Material을 바꿨어요" : $"Changed the Materials of {name}";
                 case Kind.ComponentAdded:

@@ -903,6 +903,8 @@ namespace EunSung.TeamForge
         // What data holds, once it was checked, and the assets it names, by GUID.
         [NonSerialized] public string text;
         [NonSerialized] public HashSet<string> uses;
+        // Who sent it. Null for what came while this Editor was away.
+        [NonSerialized] public string by;
     }
 
     // Empty data takes the file back.
