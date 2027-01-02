@@ -26,6 +26,9 @@ namespace EunSung.TeamForge
         private TeamForgeConnectionService.PingProbe _twoPcPingProbe;
         private TeamForgeConnectionService.PingProbe _twoPcPassedProbe;
         private List<(string UserId, string ConnectionId)> _twoPcPassedPeers;
+        private string _twoPcPassedText;
+
+        private static string T(string english, string korean) => TeamForgeEditorLanguage.T(english, korean);
 
         [MenuItem("Window/TeamForge/Test Lab", priority = 130)]
         public static void Open()
@@ -123,46 +126,58 @@ namespace EunSung.TeamForge
 
         private void AddTwoPcControls()
         {
-            var heading = new Label("Two-PC Test Lab (inside Unity)");
+            var heading = new Label(T("Two-PC Test Lab (inside Unity)",
+                    "두 PC 시험 (Unity 안에서)"));
             heading.style.fontSize = 16;
             heading.style.unityFontStyleAndWeight = FontStyle.Bold;
             heading.style.marginTop = 10;
             _content.Add(heading);
 
             var note = new HelpBox(
-                "Open Test Lab on both PCs. No Git, Node.js or SSH setup is needed for this Editor-only smoke check. " +
-                "Both Editors must have the same saved Host Project/Scene and TeamForge package. " +
-                "Host uses existing verified Publish/Start; Guest joins through TF1 session code " +
-                "and separately shared access code, only if not already connected through the Launcher. " +
-                "Connected Guests can Run checks without another invite. " +
-                "This checks networking/presence, not full Transform/Lock or Launcher E2E.",
+                T("Open Test Lab on both PCs. No Git, Node.js or SSH setup is needed for this Editor-only smoke check. " +
+                  "Both Editors must have the same saved Host Project/Scene and TeamForge package. " +
+                  "Host uses existing verified Publish/Start; Guest joins through TF1 session code " +
+                  "and separately shared access code, only if not already connected through the Launcher. " +
+                  "Connected Guests can Run checks without another invite. " +
+                  "This checks networking/presence, not full Transform/Lock or Launcher E2E.",
+                  "두 PC에서 모두 이 창을 여세요. Git, Node.js, SSH는 필요 없어요. " +
+                  "두 Editor에 같은 Project와 Scene(저장한 것), 같은 TeamForge 패키지가 있어야 해요. " +
+                  "Launcher로 이미 참가한 사람은 초대 코드 없이 바로 3번을 누르면 돼요. " +
+                  "아니라면 Host가 준 TF1 코드와 접속 코드를 따로 받아 넣으세요. " +
+                  "여기서는 연결과 접속자만 확인해요. 오브젝트가 실제로 같이 움직이는지는 직접 봐 주세요."),
                 HelpBoxMessageType.Info);
             note.style.marginTop = 5;
             _content.Add(note);
 
             var visualNote = new HelpBox(
-                "A Hierarchy match does not prove a visual match. Supported shared primitives can be reconstructed " +
-                "with their expected components. Other objects may have only identity, name and Transform. " +
-                "Custom materials and components are not generally copied. " +
-                "Inspect the selected object on each PC using the actual package and session capabilities.",
+                T("The same Hierarchy does not prove that both PCs look the same. " +
+                  "Select the same object on each PC and compare what its Inspector shows.",
+                  "Hierarchy가 같아도 두 PC의 화면이 똑같다는 뜻은 아니에요. " +
+                  "각 PC에서 같은 오브젝트를 선택하고 Inspector에 나오는 내용을 비교해 보세요."),
                 HelpBoxMessageType.Warning);
             visualNote.style.marginTop = 5;
             _content.Add(visualNote);
 
             var hostRow = new VisualElement { style = { flexDirection = FlexDirection.Row, marginTop = 6 } };
             _content.Add(hostRow);
-            AddFlexButton(hostRow, new Button(StartTwoPcHost) { text = "1. Host: Start" });
-            AddFlexButton(hostRow, new Button(CopyTwoPcSessionCode) { text = "Copy TF1" });
-            AddFlexButton(hostRow, new Button(CopyTwoPcHostAccessCode) { text = "Copy access code" });
+            AddFlexButton(hostRow, new Button(StartTwoPcHost) { text = T("1. Host: Start",
+                    "1. Host: 시작") });
+            AddFlexButton(hostRow, new Button(CopyTwoPcSessionCode) { text = T("Copy TF1",
+                    "TF1 복사") });
+            AddFlexButton(hostRow, new Button(CopyTwoPcHostAccessCode) { text = T("Copy access code",
+                    "접속 코드 복사") });
 
-            _twoPcJoinCode = new TextField("2. Guest: TF1 code") { isDelayed = false };
+            _twoPcJoinCode = new TextField(T("2. Guest: TF1 code",
+                    "2. Guest: TF1 코드")) { isDelayed = false };
             _twoPcJoinCode.style.marginTop = 6;
             _content.Add(_twoPcJoinCode);
-            _twoPcAccessCode = new TextField("Guest: access code")
+            _twoPcAccessCode = new TextField(T("Guest: access code",
+                    "Guest: 접속 코드"))
             {
                 isPasswordField = true,
                 isDelayed = false,
-                tooltip = "Share separately from the TF1 session code. Not written to disk or diagnostics by Test Lab.",
+                tooltip = T("Share separately from the TF1 session code. Not written to disk or diagnostics by Test Lab.",
+                    "TF1 코드와 따로 전하세요. 이 창은 접속 코드를 디스크나 진단 기록에 남기지 않아요."),
             };
             _content.Add(_twoPcAccessCode);
 
@@ -170,12 +185,16 @@ namespace EunSung.TeamForge
             _content.Add(guestRow);
             AddFlexButton(guestRow, new Button(() => _twoPcJoinCode.value = EditorGUIUtility.systemCopyBuffer)
             {
-                text = "Paste TF1",
+                text = T("Paste TF1",
+                    "TF1 붙여넣기"),
             });
-            AddFlexButton(guestRow, new Button(JoinTwoPcSession) { text = "Guest: Join & check" });
-            AddFlexButton(guestRow, new Button(RunTwoPcSmokeCheck) { text = "3. Run checks" });
+            AddFlexButton(guestRow, new Button(JoinTwoPcSession) { text = T("Guest: Join & check",
+                    "Guest: 참가하고 확인") });
+            AddFlexButton(guestRow, new Button(RunTwoPcSmokeCheck) { text = T("3. Run checks",
+                    "3. 확인하기") });
 
-            _twoPcStatus = new Label("NOT RUN — Start Host on PC A, then join from PC B.");
+            _twoPcStatus = new Label(T("NOT RUN — Start Host on PC A, then join from PC B.",
+                    "NOT RUN — PC A에서 Host를 시작하고 PC B에서 참가하세요."));
             _twoPcStatus.style.whiteSpace = WhiteSpace.Normal;
             _twoPcStatus.style.marginTop = 5;
             _content.Add(_twoPcStatus);
@@ -184,10 +203,13 @@ namespace EunSung.TeamForge
             _content.Add(visualRow);
             AddFlexButton(visualRow, new Button(InspectSelectedVisuals)
             {
-                text = "Inspect selected object's visuals (local)"
+                text = T("Inspect selected object's visuals (local)",
+                    "선택한 오브젝트 살펴보기 (이 PC)")
             });
-            AddFlexButton(visualRow, new Button(TeamForgeEditComparisonWindow.Open) { text = "Compare edits between Editors" });
-            _twoPcVisualStatus = new Label("NOT RUN — select the same Scene object on each PC to compare Inspector components.");
+            AddFlexButton(visualRow, new Button(TeamForgeEditComparisonWindow.Open) { text = T("Compare edits between Editors",
+                    "두 Editor의 편집 비교") });
+            _twoPcVisualStatus = new Label(T("NOT RUN — select the same Scene object on each PC to compare Inspector components.",
+                    "NOT RUN — 각 PC에서 같은 Scene 오브젝트를 선택해 비교하세요."));
             _twoPcVisualStatus.style.whiteSpace = WhiteSpace.Normal;
             _twoPcVisualStatus.style.marginTop = 4;
             _content.Add(_twoPcVisualStatus);
@@ -198,12 +220,14 @@ namespace EunSung.TeamForge
             CancelTwoPcCheck();
             if (TeamForgeHostFlow.State == TeamForgeHostFlowState.Ready)
             {
-                _twoPcStatus.text = "Host is already Ready. Copy TF1 and access code separately to the Guest.";
+                _twoPcStatus.text = T("Host is already Ready. Copy TF1 and access code separately to the Guest.",
+                    "Host가 이미 준비됐어요. TF1과 접속 코드를 따로 복사해 Guest에게 전하세요.");
                 return;
             }
             if (TeamForgeHostFlow.IsBusy)
             {
-                _twoPcStatus.text = "Host preparation is already running. Follow the Publish review dialogs.";
+                _twoPcStatus.text = T("Host preparation is already running. Follow the Publish review dialogs.",
+                    "Host를 이미 준비하고 있어요. 나오는 올리기 확인 창을 따라가세요.");
                 return;
             }
             if (TeamForgeHostFlow.MustConfirmTimedOutStart)
@@ -211,7 +235,8 @@ namespace EunSung.TeamForge
                 _twoPcStatus.text = TeamForgeHostFlow.Detail;
                 return;
             }
-            _twoPcStatus.text = "Opening the existing secure Host setup. Approve Publish review to start.";
+            _twoPcStatus.text = T("Opening the existing secure Host setup. Approve Publish review to start.",
+                    "Host를 준비해요. 올리기 확인 창에서 승인하면 시작돼요.");
             TeamForgeHostFlow.StartCollaboration();
         }
 
@@ -219,33 +244,39 @@ namespace EunSung.TeamForge
         {
             if (TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready)
             {
-                _twoPcStatus.text = "Host is not Ready. Start Host and finish Publish review first.";
+                _twoPcStatus.text = T("Host is not Ready. Start Host and finish Publish review first.",
+                    "Host가 아직 준비되지 않았어요. 먼저 Host를 시작하고 올리기 확인을 마치세요.");
                 return;
             }
             if (!TeamForgeJoinCode.TryCreateFresh(out var code, out var error))
             {
-                _twoPcStatus.text = "Cannot create TF1 code: " + error;
+                _twoPcStatus.text = T("Cannot create TF1 code: ",
+                    "TF1 코드를 만들지 못했어요: ") + error;
                 return;
             }
             EditorGUIUtility.systemCopyBuffer = code;
-            _twoPcStatus.text = "TF1 code copied. Share with Guest, then copy access code separately.";
+            _twoPcStatus.text = T("TF1 code copied. Share with Guest, then copy access code separately.",
+                    "TF1 코드를 복사했어요. Guest에게 전한 뒤 접속 코드를 따로 복사하세요.");
         }
 
         private void CopyTwoPcHostAccessCode()
         {
             if (TeamForgeHostFlow.State != TeamForgeHostFlowState.Ready)
             {
-                _twoPcStatus.text = "Host must be Ready before sharing access code.";
+                _twoPcStatus.text = T("Host must be Ready before sharing access code.",
+                    "Host가 준비된 뒤에 접속 코드를 복사할 수 있어요.");
                 return;
             }
             var token = TeamForgeConnectionService.Settings.EffectiveAuthenticationToken;
             if (string.IsNullOrWhiteSpace(token))
             {
-                _twoPcStatus.text = "No Host access code. LAN Host setup must enable authentication.";
+                _twoPcStatus.text = T("No Host access code. LAN Host setup must enable authentication.",
+                    "Host의 접속 코드가 없어요. LAN으로 Host를 열 때 인증을 켜야 해요.");
                 return;
             }
             EditorGUIUtility.systemCopyBuffer = token;
-            _twoPcStatus.text = "Access code copied separately. Treat it like a password; not included in TF1.";
+            _twoPcStatus.text = T("Access code copied separately. Treat it like a password; not included in TF1.",
+                    "접속 코드를 복사했어요. TF1에는 들어 있지 않으니 비밀번호처럼 다루세요.");
         }
 
         private void JoinTwoPcSession()
@@ -258,7 +289,8 @@ namespace EunSung.TeamForge
                 if (!string.IsNullOrWhiteSpace(_twoPcJoinCode.value) ||
                     !string.IsNullOrWhiteSpace(_twoPcAccessCode.value))
                 {
-                    _twoPcStatus.text = "Already connected. Use Run checks; disconnect before joining a different session.";
+                    _twoPcStatus.text = T("Already connected. Use Run checks; disconnect before joining a different session.",
+                    "이미 연결돼 있어요. 3번 확인하기를 누르세요. 다른 세션에 참가하려면 먼저 연결을 끊으세요.");
                     return;
                 }
                 RunTwoPcSmokeCheck();
@@ -268,7 +300,8 @@ namespace EunSung.TeamForge
             var token = _twoPcAccessCode.value ?? string.Empty;
             if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(token))
             {
-                _twoPcStatus.text = "Guest needs TF1 code AND separate Host access code.";
+                _twoPcStatus.text = T("Guest needs TF1 code AND separate Host access code.",
+                    "TF1 코드와 Host의 접속 코드가 둘 다 필요해요.");
                 return;
             }
             var settings = TeamForgeConnectionService.Settings;
@@ -276,26 +309,31 @@ namespace EunSung.TeamForge
             var useOneShotOverride = !string.IsNullOrWhiteSpace(existingCode) &&
                 !string.Equals(existingCode, token, StringComparison.Ordinal);
             if (useOneShotOverride && !EditorUtility.DisplayDialog(
-                    "Use a one-time Guest access code?",
-                    "A different manual access code is saved for this Unity Project. " +
-                    "Use the supplied Host code ONLY for the session being joined? " +
-                    "The existing saved credential will remain unchanged. " +
-                    "A different target or explicit Disconnect clears the temporary authorization.",
-                    "Use for this join", "Cancel"))
+                    T("Use a one-time Guest access code?", "이번에만 이 접속 코드를 쓸까요?"),
+                    T("A different manual access code is saved for this Unity Project. " +
+                      "Use the supplied Host code ONLY for the session being joined? " +
+                      "The existing saved credential will remain unchanged. " +
+                      "A different target or explicit Disconnect clears the temporary authorization.",
+                      "이 Unity Project에는 다른 접속 코드가 저장돼 있어요. 방금 넣은 코드를 이번 참가에만 쓸까요? " +
+                      "저장된 코드는 그대로 남아요. 다른 곳에 연결하거나 연결을 끊으면 방금 넣은 코드는 지워져요."),
+                    T("Use for this join", "이번에만 쓰기"), T("Cancel", "취소")))
             {
-                _twoPcStatus.text = "Join cancelled. The saved manual access code was not changed.";
+                _twoPcStatus.text = T("Join cancelled. The saved manual access code was not changed.",
+                    "참가를 취소했어요. 저장된 접속 코드는 그대로예요.");
                 return;
             }
             if (!TeamForgeQuickStartUtility.TryJoinCode(code, true, out var error))
             {
-                _twoPcStatus.text = "Join refused (Project/Scene identity must match): " + error;
+                _twoPcStatus.text = T("Join refused (Project/Scene identity must match): ",
+                    "참가하지 못했어요 (Project와 Scene이 같아야 해요): ") + error;
                 return;
             }
             if (!(useOneShotOverride
                     ? TeamForgeConnectionSettings.TrySetTestLabGuestAuthenticationOverride(settings, token, out error)
                     : TeamForgeConnectionSettings.TrySetGuestTransientAuthenticationToken(token, out error)))
             {
-                _twoPcStatus.text = "Access code rejected: " + error;
+                _twoPcStatus.text = T("Access code rejected: ",
+                    "접속 코드를 쓸 수 없어요: ") + error;
                 return;
             }
             _twoPcAccessCode.SetValueWithoutNotify(string.Empty);
@@ -308,7 +346,8 @@ namespace EunSung.TeamForge
             CancelTwoPcCheck();
             if (TeamForgeConnectionService.State != TeamForgeConnectionState.Connected)
             {
-                _twoPcStatus.text = "NOT RUN — connect to a verified Host session first.";
+                _twoPcStatus.text = T("NOT RUN — connect to a verified Host session first.",
+                    "NOT RUN — 먼저 Host의 세션에 연결하세요.");
                 return;
             }
             BeginTwoPcCheck();
@@ -323,7 +362,8 @@ namespace EunSung.TeamForge
             _twoPcCheckConnectionId = TeamForgeConnectionService.ConnectionId;
             EditorApplication.update -= UpdateTwoPcCheck;
             EditorApplication.update += UpdateTwoPcCheck;
-            _twoPcStatus.text = "RUNNING — waiting for authenticated connection, snapshot, Ping/Pong and remote peer…";
+            _twoPcStatus.text = T("RUNNING — waiting for authenticated connection, snapshot, Ping/Pong and remote peer…",
+                    "확인 중: 연결, Hierarchy, 서버 응답, 다른 사람을 기다리고 있어요…");
         }
 
         private void UpdateTwoPcCheck()
@@ -335,7 +375,8 @@ namespace EunSung.TeamForge
 
             if (now >= _twoPcCheckDeadline)
             {
-                _twoPcStatus.text = "FAILED [check_timed_out] — the 90-second check deadline expired; restart check.";
+                _twoPcStatus.text = T("FAILED [check_timed_out] — the 90-second check deadline expired; restart check.",
+                    "실패 [check_timed_out]: 90초가 지났어요. 다시 확인해 주세요.");
                 CancelTwoPcCheck();
                 return;
             }
@@ -349,21 +390,24 @@ namespace EunSung.TeamForge
             if (!string.IsNullOrWhiteSpace(_twoPcCheckConnectionId) &&
                 !string.Equals(_twoPcCheckConnectionId, currentConnection, StringComparison.Ordinal))
             {
-                _twoPcStatus.text = "FAILED — connection changed during test; restart check.";
+                _twoPcStatus.text = T("FAILED — connection changed during test; restart check.",
+                    "실패: 확인하는 동안 연결이 바뀌었어요. 다시 확인해 주세요.");
                 CancelTwoPcCheck();
                 return;
             }
 
             if (_twoPcPingProbe != null && !_twoPcPingProbe.IsCurrent)
             {
-                _twoPcStatus.text = "FAILED — connection changed during test; restart check.";
+                _twoPcStatus.text = T("FAILED — connection changed during test; restart check.",
+                    "실패: 확인하는 동안 연결이 바뀌었어요. 다시 확인해 주세요.");
                 CancelTwoPcCheck();
                 return;
             }
             if (_twoPcPingProbe == null && TeamForgeConnectionService.State == TeamForgeConnectionState.Connected &&
                 !TeamForgeConnectionService.TryPing(out _twoPcPingProbe))
             {
-                _twoPcStatus.text = "FAILED — could not send server Ping; restart check.";
+                _twoPcStatus.text = T("FAILED — could not send server Ping; restart check.",
+                    "실패: 서버에 신호를 보내지 못했어요. 다시 확인해 주세요.");
                 CancelTwoPcCheck();
                 return;
             }
@@ -377,11 +421,12 @@ namespace EunSung.TeamForge
                 _twoPcPassedPeers = peers.ConvertAll(peer => (peer.userId, peer.connectionId));
                 TeamForgeConnectionService.Changed += InvalidatePassedTwoPcCheck;
                 TeamForgePresenceService.Registry.Changed += InvalidatePassedTwoPcCheck;
-                _twoPcStatus.text = "PASS (connection smoke only) — " + report.Detail;
+                _twoPcPassedText = T("PASS (connection smoke only) — ", "통과 (연결만 확인): ") + report.Detail;
+                _twoPcStatus.text = _twoPcPassedText;
                 return;
             }
 
-            _twoPcStatus.text = "RUNNING [" + report.Code + "] — " + report.Detail;
+            _twoPcStatus.text = T("RUNNING [", "확인 중 [") + report.Code + T("] — ", "]: ") + report.Detail;
         }
 
         private void InspectSelectedVisuals()
@@ -409,10 +454,12 @@ namespace EunSung.TeamForge
             ClearPassedTwoPcCheck();
             // An unrelated action (such as copying an invite) may already
             // have replaced the label; do not overwrite that feedback.
-            if (_twoPcStatus != null && _twoPcStatus.text.StartsWith("PASS (connection smoke only)", StringComparison.Ordinal))
+            if (_twoPcStatus != null && _twoPcStatus.text == _twoPcPassedText)
                 _twoPcStatus.text = localCurrent
-                    ? "NOT RUN — the remote connections from the last check are no longer in Presence. Run checks again with a peer."
-                    : "NOT RUN — the connection changed after the last check. Run checks on the current session.";
+                    ? T("NOT RUN — the remote connections from the last check are no longer in Presence. Run checks again with a peer.",
+                    "NOT RUN — 지난번에 확인한 사람이 나갔어요. 다른 사람이 있을 때 다시 확인하세요.")
+                    : T("NOT RUN — the connection changed after the last check. Run checks on the current session.",
+                    "NOT RUN — 확인한 뒤에 연결이 바뀌었어요. 지금 세션에서 다시 확인하세요.");
         }
 
         private void ClearPassedTwoPcCheck()

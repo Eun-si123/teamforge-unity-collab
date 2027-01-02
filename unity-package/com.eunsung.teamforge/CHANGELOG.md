@@ -2,6 +2,7 @@
 
 ## Unreleased source-only Host lifecycle (#663)
 
+- On a Korean Editor the Test Lab window says in Korean how to check two PCs and what it found. Its note that materials and components are not copied was out of date and is gone. Unity EditMode CI only; physical two-PC and packaged-build evidence pending (#1143).
 - On a Korean Editor the TeamForge window says in Korean what waits for a teammate, what could not be shared and why. Before, a Guest saw an English sentence there, often about TeamForge's own steps such as sending a change again; those are in the Advanced window only now. A Host sees there what is for the user as well. Unity EditMode CI only; the look of the window NOT checked. (#1143)
 - A new object stays what it is when something you deleted still waits for a teammate, also after you saved the Scene. Unity can give the new one the number of the deleted one, and after a save TeamForge took it for that, so for everyone the new one was gone and the deleted one had its name. Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
 - Deleting the file of a Prefab that a shared Scene uses no longer deletes its instances, with everything in them, for everyone. Unity leaves one broken object for each, and TeamForge took the rest for deleted. Now nothing is deleted for teammates: the TeamForge window says what is missing, and sharing of objects goes on once the file is back, or once you delete the broken objects too. Real server and Unity EditMode CI only; physical two-PC checks NOT RUN. (#1143)
