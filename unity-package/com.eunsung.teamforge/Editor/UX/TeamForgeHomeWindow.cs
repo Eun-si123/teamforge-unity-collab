@@ -218,7 +218,7 @@ namespace EunSung.TeamForge
             var changes = new Button(TeamForgeTeammateChangesWindow.Open)
             {
                 text = T("Teammates' changes", "팀원이 바꾼 것 보기"),
-                tooltip = T("Lists who changed what in your open Scenes, and can take it back.", "열어 둔 Scene에서 누가 무엇을 바꿨는지 보고, 되돌릴 수 있습니다."),
+                tooltip = T("Lists which teammate changed what, and can take it back.", "팀원 가운데 누가 무엇을 바꿨는지 보고, 되돌릴 수 있습니다."),
                 style = { alignSelf = Align.FlexStart, marginTop = 6 },
             };
             statusCard.Add(changes);

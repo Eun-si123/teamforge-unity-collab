@@ -273,6 +273,7 @@ namespace EunSung.TeamForge
             Entries.Clear();
             _unanswered = null;
             Waiting.Clear();
+            Writers.Clear();
             Environments.Clear();
             Notices.Clear();
             TeamForgeDifferences.Clear();
@@ -623,7 +624,11 @@ namespace EunSung.TeamForge
                 if (_unanswered != null && Array.Find(edits, edit => edit.asset == _unanswered.Reference) is { values: { } } last && HasArrived(_unanswered, last.values))
                     SettleTaken(_unanswered);
                 MakeParts(edits);
-                foreach (var edit in edits) Apply(edit, true);
+                foreach (var edit in edits)
+                {
+                    Writers.Remove(edit.asset);
+                    Apply(edit, true);
+                }
                 if (snapshot == null || snapshot.more) return;
                 _unanswered = null;
                 _ready = true;
@@ -642,7 +647,10 @@ namespace EunSung.TeamForge
                 _inFlight = null;
             }
             else if (applied.connectionId != _connection)
+            {
+                Writers[applied.asset] = applied.userId;
                 Apply(new TeamForgeAssetEditDto { asset = applied.asset, assetType = applied.assetType, values = applied.values }, false);
+            }
         }
 
         private static void OnRefused(ProtocolErrorMessage error)
@@ -849,7 +857,11 @@ namespace EunSung.TeamForge
             }
             objects.AddShared(write);
             write.AddRange(additions.Write);
-            if (write.Count != 0) Write(edit, entry, now, write);
+            if (write.Count != 0)
+            {
+                if (!snapshot) NoteTeammatesValues(edit, asset, now, write);
+                Write(edit, entry, now, write);
+            }
             if (additions.Any && TeamForgeAssetEdits.Read(asset) is { } together)
             {
                 additions.SetShared(entry.Shared, together);

@@ -8,13 +8,13 @@ using UnityEngine.SceneManagement;
 
 namespace EunSung.TeamForge
 {
-    // What teammates did in the open Scenes while this Editor was there, so that
+    // What teammates did in the open Scenes and to shared assets while this Editor was there, so that
     // the user sees who changed what and can take one of it back (#1143, #650).
     // It is known only here, and until Unity is closed. Taking something back is an
     // edit of this user like any other, so Undo and the locks go for it too.
     internal sealed class TeamForgeTeammateChanges : ScriptableSingleton<TeamForgeTeammateChanges>
     {
-        internal enum Kind { Deleted, Made, Renamed, Switched, Settings, Placed, Posed, Values, Materials, ComponentAdded, ComponentRemoved }
+        internal enum Kind { Deleted, Made, Renamed, Switched, Settings, Placed, Posed, Values, Materials, ComponentAdded, ComponentRemoved, Asset }
 
         [Serializable]
         internal sealed class Change
@@ -27,6 +27,7 @@ namespace EunSung.TeamForge
             // The same for what was done to several objects at once.
             public int Together;
             public string SceneId = string.Empty;
+            // Of an asset, the reference to it.
             public string ObjectId = string.Empty;
             public string Name = string.Empty;
             // Which Component, as in TeamForgeComponentEditDto.
@@ -181,6 +182,23 @@ namespace EunSung.TeamForge
             into.Size = SizeOf(into);
         }
 
+        // What `write` is about to replace, with what a shorter list leaves out.
+        internal static TeamForgeComponentValueDto[] Replaced(List<TeamForgeComponentValueDto> write, Dictionary<string, TeamForgePropertyValue> current)
+        {
+            var before = new List<TeamForgeComponentValueDto>();
+            foreach (var value in write)
+            {
+                if (!current.TryGetValue(value.path, out var now)) continue;
+                before.Add(new TeamForgeComponentValueDto { path = value.path, kind = now.Kind, value = now.Text });
+                if (!value.path.EndsWith(".Array.size", StringComparison.Ordinal) || now.Text == value.value) continue;
+                var item = value.path.Substring(0, value.path.Length - 4) + "data[";
+                foreach (var pair in current)
+                    if (pair.Key.StartsWith(item, StringComparison.Ordinal) && !write.Exists(other => other.path == pair.Key))
+                        before.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text });
+            }
+            return before.ToArray();
+        }
+
         private static bool Same(TeamForgeComponentValueDto[] left, TeamForgeComponentValueDto[] right) => left.Length == right.Length &&
             Array.TrueForAll(left, value => Array.Exists(right, other => other.path == value.path && other.kind == value.kind && other.value == value.value));
 
@@ -258,6 +276,8 @@ namespace EunSung.TeamForge
         private static string Describe(Change change, bool isKorean, int others, int objects)
         {
             string Value(TeamForgeComponentValueDto[] values, string path) => Array.Find(values, value => value.path == path)?.value ?? string.Empty;
+            // The settings of a Project and of a Scene have no name of their own.
+            if (change.Name.Length == 0) return (isKorean ? $"{ShortType(change.Type)} 값을 바꿨어요" : $"Changed {ShortType(change.Type)}") + ValuesText(change, isKorean);
             var name = others == 0 ? $"'{change.Name}'" : isKorean ? $"'{change.Name}' 외 {others}개" : $"'{change.Name}' and {others} more";
             var them = others == 0 ? "을(를)" : "를";
             var component = change.Type.Length == 0 ? string.Empty : ShortType(change.Type);
@@ -329,7 +349,9 @@ namespace EunSung.TeamForge
                 var before = Array.Find(change.Before, value => value.path == after.path);
                 if (before != null && before.kind == after.kind && before.value == after.value) continue;
                 if (count++ >= shown) continue;
-                var label = ObjectNames.NicifyVariableName(after.path.StartsWith("m_", StringComparison.Ordinal) ? after.path : after.path.Replace(".Array.data", string.Empty).Replace(".Array.size", " size"));
+                // A Material says "color:_BaseColor.r".
+                var path = after.path.Substring(after.path.IndexOf(':') + 1);
+                var label = ObjectNames.NicifyVariableName(path.StartsWith("m_", StringComparison.Ordinal) ? path : path.Replace(".Array.data", string.Empty).Replace(".Array.size", " size"));
                 lines.Add(TryShow(before, isKorean, out var was) && TryShow(after, isKorean, out var now) ? $"{label} {was} → {now}" : label);
             }
             if (count > shown) lines.Add(isKorean ? $"외 {count - shown}개" : $"and {count - shown} more");

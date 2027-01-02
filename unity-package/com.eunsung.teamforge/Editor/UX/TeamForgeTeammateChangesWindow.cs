@@ -8,7 +8,7 @@ using Result = EunSung.TeamForge.TeamForgeHierarchySyncService.TakeBackResult;
 
 namespace EunSung.TeamForge
 {
-    // Who changed what in the open Scenes, newest first, each with a button that
+    // Who changed what in the open Scenes and in shared assets, newest first, each with a button that
     // shows the object and one that takes the change back (#1143, #650).
     internal sealed class TeamForgeTeammateChangesWindow : EditorWindow
     {
@@ -71,9 +71,9 @@ namespace EunSung.TeamForge
             }
             foreach (var line in _shown) line.Reverse();
             _status.text = _shown.Count == 0
-                ? T("Nothing yet. What teammates change in the Scenes that you have open is listed here.", "아직 없어요. 열어 둔 Scene에서 팀원이 바꾼 것이 여기에 나와요.")
-                : T("What teammates changed in your open Scenes, until you close Unity. Taking one back is an edit of yours, so everyone gets it, and Ctrl+Z undoes it.",
-                    "열어 둔 Scene에서 팀원이 바꾼 것이에요. Unity를 끄면 비워져요. 되돌리면 내가 고친 것처럼 모두에게 가고, Ctrl+Z로 취소할 수 있어요.");
+                ? T("Nothing yet. What teammates change in the Scenes that you have open, in Materials and in settings is listed here.", "아직 없어요. 열어 둔 Scene과 Material, 설정에서 팀원이 바꾼 것이 여기에 나와요.")
+                : T("What teammates changed, until you close Unity. Taking one back is an edit of yours, so everyone gets it, and Ctrl+Z undoes it.",
+                    "팀원이 바꾼 것이에요. Unity를 끄면 비워져요. 되돌리면 내가 고친 것처럼 모두에게 가고, Ctrl+Z로 취소할 수 있어요.");
             _list.RefreshItems();
         }
 
@@ -95,7 +95,7 @@ namespace EunSung.TeamForge
             switch (result)
             {
                 case Result.NoScene: return T("Open the Scene that it was in first.", "그것이 있던 Scene을 먼저 열어 주세요.");
-                case Result.NoObject: return T("The object is not there any more.", "그 오브젝트가 지금은 없어요.");
+                case Result.NoObject: return T("It is not there any more.", "지금은 없어요.");
                 case Result.InUse: return T("A teammate has it selected. Try again when they are done.", "팀원이 지금 고르고 있어요. 끝나면 다시 눌러 주세요.");
                 case Result.NotNow: return T("Leave Play Mode or the animation preview first.", "Play Mode나 애니메이션 미리보기를 먼저 끝내 주세요.");
                 case Result.Failed: return T("It could not be taken back here.", "여기서는 되돌릴 수 없어요.");
@@ -137,7 +137,7 @@ namespace EunSung.TeamForge
                 _what.text = TeamForgeTeammateChanges.Describe(changes, isKorean);
                 _who.text = $"{TeamForgeTeammateChanges.Who(change, isKorean)} · {TeamForgeTeammateChanges.Ago(change.At, TeamForgeTeammateChanges.Now, isKorean)}";
                 _look.text = isKorean ? "보기" : "Show";
-                _look.tooltip = isKorean ? "Hierarchy에서 골라서 보여 줘요." : "Selects it in the Hierarchy.";
+                _look.tooltip = isKorean ? "골라서 보여 줘요." : "Selects it.";
                 _look.SetEnabled(TeamForgeHierarchySyncService.IsAnyHere(changes));
                 _back.text = isDone ? (isKorean ? "되돌림" : "Taken back") : isKorean ? "되돌리기" : "Take back";
                 _back.SetEnabled(canTakeBack);

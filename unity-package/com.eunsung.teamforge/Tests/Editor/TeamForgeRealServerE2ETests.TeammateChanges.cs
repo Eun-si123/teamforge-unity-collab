@@ -107,6 +107,53 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // So is what they change in a Material, in an asset with settings and in the Scene's own.
+        [UnityTest]
+        public IEnumerator RealServer_WhatATeammateChangedInAnAssetCanBeTakenBack()
+        {
+            Material paint = null;
+            TeamForgeAssetEditProbe tuning = null;
+            using (var live = new SavedSceneSession(() =>
+            {
+                paint = NewAsset(new Material(Shader.Find("Standard")), "Paint.mat");
+                tuning = NewAsset(ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>(), "Tuning.asset");
+                tuning.numbers = new[] { 1, 2, 3 };
+                EditorUtility.SetDirty(tuning);
+                AssetDatabase.SaveAssetIfDirty(tuning);
+                RenderSettings.fogDensity = 0.5f;
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-changed-assets");
+                yield return Until(() => TeamForgeAssetEditService.IsReady, "the assets of the Session");
+                var (paintId, tuningId) = (TeamForgeAssetReference.Of(paint), TeamForgeAssetReference.Of(tuning));
+                TeamForgeSceneEnvironment.Current(TeamForgeSceneEnvironment.LocalFileIds[0], out var fogId);
+
+                teammate.EditAsset(paintId, typeof(Material), ("float:_Metallic", TeamForgeComponentEdits.Number, "0.75"), ("float:_TeamForgeNew", TeamForgeComponentEdits.Number, "4"));
+                yield return Until(() => teammate.IsAnswered && paint.GetFloat("_Metallic") == 0.75f, "the teammate's Material");
+                teammate.EditAsset(tuningId, typeof(TeamForgeAssetEditProbe), ("title", TeamForgeComponentEdits.Text, "theirs"), ("numbers.Array.size", TeamForgeComponentEdits.Integer, "1"));
+                yield return Until(() => teammate.IsAnswered && tuning.title == "theirs", "the teammate's settings");
+                teammate.EditAsset(fogId, typeof(RenderSettings), ("m_FogDensity", TeamForgeComponentEdits.Number, "0.75"));
+                yield return Until(() => teammate.IsAnswered && RenderSettings.fogDensity == 0.75f, "the teammate's fog");
+                var changes = TeamForgeTeammateChanges.Changes.Where(change => change.Kind == Kind.Asset).ToArray();
+                foreach (var change in changes) Debug.Log($"CHANGE {change.By}: {TeamForgeTeammateChanges.Describe(change, true)} | {TeamForgeTeammateChanges.Describe(change, false)}");
+                Assert.That(changes.Select(change => (change.Name, change.By.Length != 0)), Is.EqualTo(new[] { ("Paint", true), ("Tuning", true), (string.Empty, true) }));
+
+                foreach (var change in changes) Assert.That(TeamForgeHierarchySyncService.TakeBack(change, false), Is.EqualTo(TakeBackResult.Done), change.Name);
+                Assert.That((paint.GetFloat("_Metallic"), TeamForgeMaterialValues.Read(paint).ContainsKey("float:_TeamForgeNew"), RenderSettings.fogDensity), Is.EqualTo((0f, false, 0.5f)));
+                Assert.That((tuning.title, string.Join(" ", tuning.numbers)), Is.EqualTo((ScriptableObject.CreateInstance<TeamForgeAssetEditProbe>().title, "1 2 3")));
+                yield return Until(() => teammate.AssetValue(paintId, "float:_Metallic") == "0" && teammate.AssetValue(tuningId, "numbers.Array.data[2]") == "3" &&
+                    teammate.AssetValue(fogId, "m_FogDensity") == "0.5", "everyone to have what was there before");
+
+                Undo.PerformUndo();
+                Assert.That(RenderSettings.fogDensity, Is.EqualTo(0.75f));
+                Assert.That(changes[2].IsTakenBack, Is.False);
+                yield return Until(() => teammate.AssetValue(fogId, "m_FogDensity") == "0.75", "the Undo to be shared");
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // With everything in it, as the Prefab instance that it was, and with what referred to it.
         [UnityTest]
         public IEnumerator RealServer_WhatATeammateDeletedCanBeBroughtBack()

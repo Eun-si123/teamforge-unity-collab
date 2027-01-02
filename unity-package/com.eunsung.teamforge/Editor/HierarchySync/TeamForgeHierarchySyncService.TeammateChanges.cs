@@ -26,7 +26,7 @@ namespace EunSung.TeamForge
             internal static string Deleting;
         }
 
-        private static Change NewChange(Kind kind, string userId, string sceneId, string objectId, string name) => new Change
+        internal static Change NewChange(Kind kind, string userId, string sceneId, string objectId, string name) => new Change
         {
             Kind = kind, UserId = userId ?? string.Empty, By = TeammateName(userId), At = TeamForgeTeammateChanges.Now,
             SceneId = sceneId, ObjectId = objectId, Name = name,
@@ -108,17 +108,7 @@ namespace EunSung.TeamForge
                 !Noting.Writers.TryGetValue(Key(row.SceneId, row.ObjectId), out var userId)) return;
             var change = NewChange(Kind.Values, userId, row.SceneId, row.ObjectId, row.Name);
             (change.Type, change.Index, change.Count) = (shared.type, shared.index, shared.count);
-            var before = new List<TeamForgeComponentValueDto>();
-            foreach (var value in write)
-            {
-                if (current.TryGetValue(value.path, out var now)) before.Add(new TeamForgeComponentValueDto { path = value.path, kind = now.Kind, value = now.Text });
-                // What a shorter list leaves out.
-                if (value.path.EndsWith(".Array.size", StringComparison.Ordinal) && now.Text != value.value)
-                    foreach (var pair in current)
-                        if (pair.Key.StartsWith(value.path.Substring(0, value.path.Length - 4) + "data[", StringComparison.Ordinal) && !write.Exists(other => other.path == pair.Key))
-                            before.Add(new TeamForgeComponentValueDto { path = pair.Key, kind = pair.Value.Kind, value = pair.Value.Text });
-            }
-            change.Before = before.ToArray();
+            change.Before = TeamForgeTeammateChanges.Replaced(write, current);
             change.After = write.ToArray();
             TeamForgeTeammateChanges.Add(change);
         }
@@ -217,8 +207,8 @@ namespace EunSung.TeamForge
             return parts;
         }
 
-        // The object of it as it is now, or null.
-        internal static GameObject FindChanged(Change change) => change.Kind == Kind.Deleted ? (change.Back != null ? change.Back : null)
+        // The object or asset of it as it is now, or null.
+        internal static UnityEngine.Object FindChanged(Change change) => change.Kind == Kind.Asset ? TeamForgeAssetEditService.FindChanged(change) : change.Kind == Kind.Deleted ? (change.Back != null ? change.Back : null)
             : TeamForgeObjectIdentity.TryResolveGameObject(change.ObjectId, out var target) && target != null ? target : null;
 
         internal static bool IsAnyHere(List<Change> changes) => changes.Exists(change => FindChanged(change) != null);
@@ -253,6 +243,7 @@ namespace EunSung.TeamForge
                 var change = changes[index];
                 if (change.IsTakenBack) continue;
                 var one = !TeamForgeTeammateChanges.CanTakeBack(change) ? TakeBackResult.Failed
+                    : change.Kind == Kind.Asset ? TeamForgeAssetEditService.TakeBack(change, isSure)
                     : !TryFindLoadedScene(change.SceneId, out var scene) || !scene.isLoaded ? TakeBackResult.NoScene
                     : change.Kind == Kind.Deleted ? TakeBackDeletion(change, scene, back) : TakeBackEdit(change, isSure);
                 change.IsTakenBack = one == TakeBackResult.Done;
