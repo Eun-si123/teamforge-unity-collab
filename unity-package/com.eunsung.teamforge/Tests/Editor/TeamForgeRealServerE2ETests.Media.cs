@@ -593,7 +593,7 @@ namespace EunSung.TeamForge.Tests
         }
 
         [UnityTest]
-        public IEnumerator RealServer_AFileThatTwoPeopleWroteInHasTheWorkOfBoth([Values("Player.cs", "Notes.txt")] string name)
+        [Category("Trial")] public IEnumerator RealServer_AFileThatTwoPeopleWroteInHasTheWorkOfBoth([Values("Player.cs", "Notes.txt")] string name)
         {
             using (var live = new SavedSceneSession(() => new GameObject("Ground"), delayMilliseconds: 60))
             {
