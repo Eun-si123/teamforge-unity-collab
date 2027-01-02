@@ -259,6 +259,58 @@ namespace EunSung.TeamForge.Tests
             }
         }
 
+        // Unity can give what is new the number of what was deleted. That one is still there
+        // for the teammate who has it selected, and the new one was taken for it.
+        [UnityTest]
+        public IEnumerator RealServer_WhatIsNewStaysWhatItIsWhileADeletionWaits([Values] bool isSavedBefore)
+        {
+            using (var live = new SavedSceneSession(() =>
+            {
+                new GameObject("Rock");
+                for (var index = 0; index < 3; index++) new GameObject("Lamp " + index);
+            }, delayMilliseconds: 60))
+            {
+                var teammate = live.Teammate;
+                yield return live.JoinTeammate();
+                yield return live.Connect("ci-number-of-another");
+                var scene = GameObject.Find("Rock").scene;
+                yield return Until(() => SharedRow(GameObject.Find("Lamp 2")) != null && teammate.Rows.Count == 4, "the saved Scene to be shared");
+                teammate.SceneId = SharedRow(GameObject.Find("Rock")).SceneId;
+                var lamps = Enumerable.Range(0, 3).Select(index => SharedRow(GameObject.Find("Lamp " + index)).ObjectId).ToArray();
+                for (var index = 0; index < 3; index++)
+                {
+                    var (lampId, theirs, mine) = (lamps[index], "Theirs " + index, "Mine " + index);
+                    teammate.Select(lampId);
+                    yield return Until(() => teammate.IsAnswered, "the teammate's selection");
+                    Undo.DestroyObjectImmediate(GameObject.Find("Lamp " + index));
+                    if (isSavedBefore) Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    yield return null;
+                    teammate.Create(theirs, string.Empty);
+                    Undo.RegisterCreatedObjectUndo(new GameObject(mine), "Create");
+                    yield return Until(() => SharedRow(GameObject.Find(theirs)) != null && teammate.Rows.Values.Any(row => row.name == mine), "the new objects");
+                    var ids = new[] { theirs, mine }.Select(name => teammate.Rows.Values.Single(row => row.name == name).objectId).ToArray();
+                    Debug.Log("Numbers: " + string.Join(", ", new[] { theirs, mine }.Select(name => GlobalObjectId.GetGlobalObjectIdSlow(GameObject.Find(name)))) + " after " + lampId);
+                    Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                    for (var end = EditorApplication.timeSinceStartup + 1.0; EditorApplication.timeSinceStartup < end;) yield return null;
+                    teammate.Rename(ids[0], "Renamed " + index);
+                    yield return Until(() => teammate.IsAnswered && GameObject.Find("Renamed " + index) != null, "the teammate's name");
+                    Assert.That(teammate.Rows[lampId].name, Is.EqualTo("Lamp " + index));
+                    Assert.That(SharedRow(GameObject.Find("Renamed " + index)).ObjectId, Is.EqualTo(ids[0]));
+                    Assert.That(SharedRow(GameObject.Find(mine)).ObjectId, Is.EqualTo(ids[1]));
+                    teammate.Deselect(lampId);
+                    yield return Until(() => !teammate.Rows.ContainsKey(lampId), "the deletion to be shared");
+                    Assert.That(ids.All(teammate.Rows.ContainsKey), Is.True);
+                    yield return live.UntilSameAsServer(scene);
+                }
+                yield return live.LeaveAndReopen();
+                yield return live.Connect("ci-number-of-another");
+                yield return Until(() => TeamForgeHierarchySyncService.SnapshotReady, "the Hierarchy to be back");
+                yield return live.UntilSameAsServer(GameObject.Find("Rock").scene);
+                Assert.That(teammate.Rows.Count, Is.EqualTo(7));
+                Assert.That(teammate.Refusals, Is.Empty);
+            }
+        }
+
         // The file says that this was changed while disconnected. It was shared since.
         [UnityTest]
         public IEnumerator RealServer_WhatWasSharedAfterItWasSavedIsNotSharedAgainEachTimeTheSceneIsOpened([Values] bool isDirty)
